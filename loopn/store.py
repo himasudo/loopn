@@ -167,6 +167,9 @@ class Controller:
             self.db.executescript(SCHEMA)
             if self.db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise Conflict("database integrity check failed")
+            columns = {row[1] for row in self.db.execute("PRAGMA table_info(phases)")}
+            if "authorized_until" not in columns:
+                raise Conflict("incompatible local schema: migration required")
             with self.tx() as cursor:
                 cursor.execute("INSERT OR IGNORE INTO settings VALUES ('generation','0')")
                 cursor.execute("UPDATE settings SET v=CAST(v AS INTEGER)+1 WHERE k='generation'")
@@ -182,6 +185,13 @@ class Controller:
                     cursor.execute("UPDATE outbox SET state='HELD' WHERE operation_id IN (SELECT id FROM operations WHERE attempt_id=?) AND state='PENDING'",
                                    (attempt["id"],))
                     self.event(cursor, "attempt", attempt["id"], "interrupted_on_restart", {})
+                # Restarted or restored approval records cannot authorize
+                # work until controller reconciliation is implemented in M2.
+                cursor.execute("UPDATE phases SET state='PAUSED_RECOVERY',version=version+1 WHERE state='APPROVED'")
+                cursor.execute("""UPDATE tasks SET state='BLOCKED_RECONCILIATION'
+                    WHERE state='QUEUED' AND phase_id IN
+                    (SELECT id FROM phases WHERE state='PAUSED_RECOVERY')""")
+                cursor.execute("UPDATE approvals SET state='RECONCILIATION_REQUIRED' WHERE state='REQUESTED'")
         except BaseException:
             self.close()
             raise
@@ -274,6 +284,13 @@ class Controller:
                 raise Conflict("unknown approval or wrong principal")
             intended = "GRANTED" if grant else "REJECTED"
             if approval["state"] == intended:
+                if grant:
+                    active = cursor.execute("SELECT state,authorized_until FROM phases WHERE id=?",
+                                            (approval["phase_id"],)).fetchone()
+                    if (active is None or active["state"] != "APPROVED"
+                            or active["authorized_until"] is None
+                            or self.clock() >= active["authorized_until"]):
+                        raise Conflict("historical grant no longer authorizes work")
                 return intended
             if approval["state"] != "REQUESTED":
                 raise Conflict("conflicting replay")
