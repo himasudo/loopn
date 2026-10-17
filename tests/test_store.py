@@ -338,17 +338,17 @@ class ControllerTests(unittest.TestCase):
         self.controller.close()
         ready = Path(self.temp.name) / "child-ready"
         program = (
-            "import sys,time\\nfrom pathlib import Path\\nfrom loopn import Controller\\n"
-            "with Controller(sys.argv[1]) as c:\\n"
-            " p=c.project('KVStore',100,{'max_cost':0})\\n"
+            "import sys,time\nfrom pathlib import Path\nfrom loopn import Controller\n"
+            "with Controller(sys.argv[1]) as c:\n"
+            " p=c.project('KVStore',100,{'max_cost':0})\n"
             " m={'scope':{'paths':['src/**']},'limits':{'max_attempts':1,'runtime_seconds':60},"
-            "'tasks':[{'id':'probe','kind':'investigation','depends_on':[],'acceptance':'synthetic'}]}\\n"
-            " phase=c.phase(p,1,m)\\n"
-            " nonce=c.request_approval(phase,'owner')\\n"
-            " c.decide(nonce,'owner',grant=True)\\n"
-            " attempt=c.claim_fake(c.read('tasks')[0]['id'])\\n"
-            " c.intent_fake(attempt,'crash-probe','FAKE_PUSH',{'tree':'synthetic'})\\n"
-            " Path(sys.argv[2]).write_text('ready')\\n time.sleep(300)\\n"
+            "'tasks':[{'id':'probe','kind':'investigation','depends_on':[],'acceptance':'synthetic'}]}\n"
+            " phase=c.phase(p,1,m)\n"
+            " nonce=c.request_approval(phase,'owner')\n"
+            " c.decide(nonce,'owner',grant=True)\n"
+            " attempt=c.claim_fake(c.read('tasks')[0]['id'])\n"
+            " c.intent_fake(attempt,'crash-probe','FAKE_PUSH',{'tree':'synthetic'})\n"
+            " Path(sys.argv[2]).write_text('ready')\n time.sleep(300)\n"
         )
         child = subprocess.Popen([sys.executable, "-c", program, str(self.path), str(ready)],
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
