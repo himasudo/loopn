@@ -75,3 +75,20 @@ fixed diagnostic categories and event flags for a future explicitly approved
 trial. It changes no runtime/security setting, makes no automatic retry, and
 cannot reconstruct or certify the failed run from discarded logs. The original
 P04/F03 passes and partial C04 evidence remain credited.
+
+The r4 report now records sandbox_startup_failed, zero stdout and no JSON
+thread/turn/command events. It confirms pinned version/help prerequisites but
+does not establish an authenticated request or the actual native cause. Exact
+upstream inspection identified a tool defect: staging the executable alone
+omits relatively discovered installed bwrap resources. The trusted helper is
+now staged separately with unchanged trust guards, a 16 MiB bound and all
+setid bits stripped. That static defect is not yet proof of the laptop cause.
+
+The next requested local action is one authentication-free direct sandbox-helper
+probe using empty temporary CODEX_HOME/PATH, no host/setuid helper fallback,
+and the pinned restricted raw permission-profile contract. Results are scoped
+to that direct enforcer; they cannot prove client authentication, client
+environment filtering, actual high-level policy compilation or native runtime
+acceptance. Failed namespace/integrity observations will remain unresolved
+without installing software or changing host policy. No new owner result is
+claimed from Work fixtures and no further authenticated retry is requested now.

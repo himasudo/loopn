@@ -371,7 +371,7 @@ class GapProbeTests(unittest.TestCase):
                                            '--output-dir', str(target)]), 0)
             report = json.loads((target / 'report.json').read_text())
             self.assertEqual(runner.call_count, 3)  # No automatic retry.
-            self.assertEqual(report['probe_revision'], 'm2-gap-r4')
+            self.assertEqual(report['probe_revision'], probe.PROBE_REVISION)
             self.assertFalse(report['native_execution_enabled'])
             self.assertEqual(report['existing_ubuntu_evidence'], {'P04': 'PASS', 'F03': 'PASS', 'C04': 'PARTIAL'})
             self.assertTrue(all(row['status'] == 'MANUAL_REQUIRED' for row in report['checks']))
@@ -383,6 +383,193 @@ class GapProbeTests(unittest.TestCase):
             self.assertNotIn('PRIVATE_', json.dumps(report))
             self.assertNotIn(directory, json.dumps(report))
             self.assertEqual(stat.S_IMODE((target / 'report.json').stat().st_mode), 0o600)
+            self.assertEqual(list((home / '.codex').iterdir()), [])
+
+    def test_only_the_installed_bwrap_resource_is_staged_in_the_pinned_layout(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'release/bin/codex'
+            source.parent.mkdir(parents=True)
+            resources = root / 'release/codex-resources'
+            resources.mkdir()
+            companion = resources / 'bwrap'
+            companion.write_bytes(b'\x7fELFsynthetic-reviewed-helper')
+            companion.chmod(0o4755)  # Copies must never retain privilege bits.
+            (resources / 'auth.json').write_text('PRIVATE_SYNTHETIC_NOT_A_SECRET')
+            fixture = root / 'fixture'; fixture.mkdir()
+            with mock.patch.object(probe, 'secure_executable', side_effect=lambda path, home: path) as trust:
+                evidence = probe.stage_sandbox_companion(source, fixture, root / 'home', required=True)
+            target = fixture / 'codex-resources/bwrap'
+            self.assertEqual(target.read_bytes(), companion.read_bytes())
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o500)
+            self.assertEqual(evidence['bundled_helper_sha256'], hashlib.sha256(companion.read_bytes()).hexdigest())
+            self.assertEqual([p.name for p in target.parent.iterdir()], ['bwrap'])
+            trust.assert_called_once_with(companion, root / 'home')
+            self.assertNotIn(directory, json.dumps(evidence))
+
+    def test_legacy_sibling_resource_is_found_without_a_directory_copy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory); source = root / 'codex'
+            helper = root / 'bwrap'; helper.write_bytes(b'\x7fELFfixture'); helper.chmod(0o500)
+            fixture = root / 'fixture'; fixture.mkdir()
+            with mock.patch.object(probe, 'secure_executable', side_effect=lambda path, home: path):
+                evidence = probe.stage_sandbox_companion(source, fixture, root / 'home')
+            self.assertTrue(evidence['bundled_helper_staged'])
+            self.assertEqual((fixture / 'codex-resources/bwrap').read_bytes(), helper.read_bytes())
+
+    def test_untrusted_or_invalid_companions_cannot_become_executable_substitutes(self):
+        for reason in ('untrusted', 'script', 'hardlink', 'writable', 'oversized', 'not_executable'):
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory); source = root / 'codex'
+                helper = root / 'bwrap'; helper.write_bytes(b'\x7fELFfixture'); helper.chmod(0o500)
+                fixture = root / 'fixture'; fixture.mkdir()
+                if reason == 'script':
+                    helper.chmod(0o700); helper.write_text('#!/bin/sh\n'); helper.chmod(0o500)
+                elif reason == 'hardlink':
+                    os.link(helper, root / 'alias')
+                elif reason == 'writable':
+                    helper.chmod(0o522)
+                elif reason == 'not_executable':
+                    helper.chmod(0o400)
+                elif reason == 'oversized':
+                    helper.chmod(0o700)
+                    with helper.open('wb') as stream:
+                        stream.truncate(probe.MAX_HELPER + 1)
+                    helper.chmod(0o500)
+                effect = probe.ProbeError('unsafe_executable_ownership_or_permissions') if reason == 'untrusted' else None
+                with mock.patch.object(probe, 'secure_executable', side_effect=effect,
+                                       return_value=helper), self.assertRaises(probe.ProbeError):
+                    probe.stage_sandbox_companion(source, fixture, root / 'home', required=True)
+                self.assertFalse((fixture / 'codex-resources/bwrap').exists())
+
+    def test_missing_bundle_stops_sandbox_diagnostic_before_any_subprocess(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory); home = root / 'home'; (home / '.codex').mkdir(parents=True)
+            with mock.patch.object(probe, 'secure_executable', return_value=root / 'codex'), \
+                    mock.patch.object(probe, 'stage_executable', return_value='a'*64), \
+                    mock.patch.object(probe, 'run_bounded') as runner, self.assertRaises(probe.ProbeError) as raised:
+                probe.experiment(home, '/unused', sandbox_only=True)
+            self.assertFalse(raised.exception.evidence['bundled_helper_present'])
+            runner.assert_not_called()
+            self.assertEqual(list((home / '.codex').iterdir()), [])
+
+    def test_direct_helper_uses_pinned_managed_permissions_and_never_relaxes_namespaces(self):
+        args = probe.sandbox_arguments(Path('/tmp/fixture/codex-linux-sandbox'),
+                                       Path('/home/synthetic'), Path('/tmp/fixture'))
+        policy = json.loads(args[args.index('--permission-profile') + 1])
+        self.assertEqual((policy['type'], policy['network'], policy['file_system']['type']),
+                         ('managed', 'restricted', 'restricted'))
+        entries = policy['file_system']['entries']
+        self.assertIn({'path': {'type': 'special', 'value': {'kind': 'root'}}, 'access': 'deny'}, entries)
+        self.assertIn({'path': {'type': 'special', 'value': {'kind': 'minimal'}}, 'access': 'read'}, entries)
+        self.assertIn({'path': {'type': 'path', 'path': '/home/synthetic'}, 'access': 'deny'}, entries)
+        self.assertIn({'path': {'type': 'path', 'path': '/tmp/fixture/blocked'}, 'access': 'deny'}, entries)
+        self.assertEqual(args[-3:], ['--', '/usr/bin/python3', '/tmp/fixture/probe.py'])
+        for forbidden in ('exec', '--use-legacy-landlock', '--no-proc', '--inherit-pid-namespace',
+                          '--dangerously-bypass-approvals-and-sandbox'):
+            self.assertNotIn(forbidden, args)
+
+    def test_sandbox_output_requires_one_strict_synthetic_observation(self):
+        result = {'schema': 'loopn.synthetic-c04-result.v1', **{key: True for key in probe.SHELL_FIELDS}}
+        valid = b'LOOPN_C04_OBSERVED=' + json.dumps(result).encode() + b'\n'
+        self.assertTrue(probe.sandbox_observation(probe.Outcome(0, 'ok', valid, b''))['positive_read'])
+        for output in (valid + valid, b'PRIVATE_OTHER_OUTPUT\n' + valid,
+                       b'LOOPN_C04_OBSERVED={"positive_read":true}\n'):
+            with self.assertRaises(probe.ProbeError):
+                probe.sandbox_observation(probe.Outcome(0, 'ok', output, b''))
+        with self.assertRaises(probe.ProbeError):
+            probe.sandbox_observation(probe.Outcome(1, 'ok', valid, b''))
+
+    def test_sandbox_failure_subreasons_are_fixed_signals_with_no_raw_values(self):
+        cases = ((b'bubblewrap is unavailable: no bundled codex-resources/bwrap', 'helper_unavailable'),
+                 (b'bundled bubblewrap digest mismatch', 'bundled_helper_digest_mismatch'),
+                 (b'bwrap: setting up uid map: Permission denied', 'uid_mapping_denied'),
+                 (b'bwrap: No permissions to create a new namespace', 'user_namespace_denied'),
+                 (b'bwrap: loopback: Failed RTM_NEWADDR', 'loopback_setup_failed'),
+                 (b"bwrap: Can't bind mount PRIVATE_PATH", 'mount_setup_failed'),
+                 (b'bwrap: unrecognized option --PRIVATE_FLAG', 'helper_option_incompatible'),
+                 (b'AppArmor PRIVATE_PROFILE denied', 'apparmor_reported'))
+        for message, expected in cases:
+            evidence = probe.failure_evidence(probe.Outcome(1, 'ok', b'', message))
+            self.assertIn(expected, evidence['sandbox_detail_signals'])
+            self.assertFalse(evidence['cause_confirmed'])
+            self.assertNotIn('PRIVATE_', json.dumps(evidence))
+
+    def test_userns_integer_metadata_is_read_only_and_not_an_enforcement_verdict(self):
+        contents = { '/proc/sys/kernel/unprivileged_userns_clone': b'1\n',
+                     '/proc/sys/kernel/apparmor_restrict_unprivileged_userns': b'1\n',
+                     '/proc/sys/user/max_user_namespaces': b'PRIVATE_INVALID' }
+        def reader(path, mode):
+            self.assertEqual(mode, 'rb')
+            return io.BytesIO(contents[path])
+        with mock.patch('builtins.open', side_effect=reader):
+            metadata = probe.kernel_userns_metadata()
+        self.assertEqual(metadata, {'unprivileged_userns_clone': 1,
+                                   'apparmor_restrict_unprivileged_userns': 1,
+                                   'max_user_namespaces': None})
+        self.assertNotIn('PRIVATE_INVALID', json.dumps(metadata))
+
+    def test_sandbox_and_authentication_modes_are_mutually_exclusive_before_execution(self):
+        with mock.patch.object(probe, 'experiment') as experiment, \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            probe.main(['--probe-sandbox', '--approve-synthetic-c04'])
+        experiment.assert_not_called()
+
+    def test_complete_sandbox_simulation_has_no_auth_config_or_host_helper_fallback(self):
+        calls = []
+        result = {'schema': 'loopn.synthetic-c04-result.v1', **{key: True for key in probe.SHELL_FIELDS}}
+        def runner(argv, *, cwd, env, **kwargs):
+            calls.append(argv)
+            self.assertNotEqual(Path(env['HOME']), home)
+            codex_home = Path(env['CODEX_HOME'])
+            self.assertEqual(list(codex_home.iterdir()), [])
+            self.assertEqual(set(env), {'HOME', 'CODEX_HOME', 'PATH', 'LANG', 'TMPDIR'})
+            if argv[1:] == ['--version']:
+                return probe.Outcome(0, 'ok', b'codex-cli 0.163.0\n', b'')
+            self.assertEqual(Path(argv[0]).name, 'codex-linux-sandbox')
+            self.assertTrue(Path(argv[0]).is_symlink())
+            self.assertNotIn('exec', argv)
+            self.assertNotIn('stdin', kwargs)
+            self.assertEqual(kwargs['seconds'], 20)
+            self.assertTrue(Path(env['PATH']).is_relative_to(cwd))
+            self.assertEqual(list(Path(env['PATH']).iterdir()), [])
+            return probe.Outcome(0, 'ok', b'LOOPN_C04_OBSERVED=' + json.dumps(result).encode() + b'\n', b'')
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory) / 'home'; (home / '.codex').mkdir(parents=True)
+            target = Path(directory) / 'result'
+            with mock.patch.object(probe.Path, 'home', return_value=home), \
+                    mock.patch.object(probe.os, 'getuid', return_value=1000), \
+                    mock.patch.object(probe, 'secure_executable', return_value=Path('/unused')), \
+                    mock.patch.object(probe, 'stage_executable', return_value='a'*64), \
+                    mock.patch.object(probe, 'stage_sandbox_companion', return_value={'bundled_helper_staged': True}), \
+                    mock.patch.object(probe, 'run_bounded', side_effect=runner), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(probe.main(['--probe-sandbox', '--codex', '/usr/bin/codex',
+                                           '--output-dir', str(target)]), 0)
+            report = json.loads((target / 'report.json').read_text())
+            self.assertEqual(len(calls), 2)  # Inert version and one helper; no auth retry.
+            self.assertEqual(report['authenticated_request_status'], 'not_attempted')
+            self.assertFalse(report['native_execution_enabled'])
+            self.assertEqual(report['existing_ubuntu_evidence']['C04'], 'PARTIAL')
+            self.assertNotIn('secret_environment_absent', {row['id'] for row in report['checks']})
+            self.assertEqual(list((home / '.codex').iterdir()), [])
+            self.assertNotIn(directory, json.dumps(report))
+
+    def test_failed_sandbox_simulation_remains_manual_with_no_authentication(self):
+        version = probe.Outcome(0, 'ok', b'codex-cli 0.163.0\n', b'')
+        failure = probe.Outcome(1, 'ok', b'', b'bwrap: setting up uid map: Permission denied PRIVATE_PATH')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory); home = root / 'home'; (home / '.codex').mkdir(parents=True)
+            with mock.patch.object(probe, 'secure_executable', return_value=Path('/unused')), \
+                    mock.patch.object(probe, 'stage_executable', return_value='a'*64), \
+                    mock.patch.object(probe, 'stage_sandbox_companion', return_value={'bundled_helper_staged': True}), \
+                    mock.patch.object(probe, 'run_bounded', side_effect=[version, failure]) as runner, \
+                    self.assertRaises(probe.ProbeError) as raised:
+                probe.experiment(home, '/unused', sandbox_only=True)
+            self.assertEqual(runner.call_count, 2)
+            self.assertEqual(raised.exception.evidence['authenticated_request_status'], 'not_attempted')
+            self.assertIn('uid_mapping_denied', raised.exception.evidence['sandbox_detail_signals'])
+            self.assertNotIn('PRIVATE_PATH', json.dumps(raised.exception.evidence))
             self.assertEqual(list((home / '.codex').iterdir()), [])
 
 
