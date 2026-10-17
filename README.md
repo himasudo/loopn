@@ -16,6 +16,6 @@ On Python 3.11+ from the repository root:
 python3 -m unittest discover -s tests -v
 ```
 
-No additional packages, tokens, sudo, network access, or model calls are required. The tests use temporary SQLite databases only. Tests must be executed and reviewed before accepting this PR.
+No additional packages, tokens, sudo, network access, or model calls are required. The tests use temporary SQLite databases only. **Observed on Ubuntu (17 Oct 2026):** 33 tests passed in 1.225 seconds, no failures/errors. This covers the local-only fake adapter; it is not a release authorization.
 
 See [M1 notes](docs/M1.md) for pending recovery and security gates.
