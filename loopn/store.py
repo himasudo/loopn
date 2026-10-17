@@ -113,7 +113,7 @@ CREATE TABLE IF NOT EXISTS approvals(
 CREATE TABLE IF NOT EXISTS attempts(
  id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id),
  generation INTEGER NOT NULL, state TEXT NOT NULL, started REAL NOT NULL, ended REAL);
-CREATE UNIQUE INDEX IF NOT EXISTS one_active_attempt ON attempts((1)) WHERE state='RUNNING';
+CREATE UNIQUE INDEX IF NOT EXISTS one_active_attempt ON attempts(state) WHERE state='RUNNING';
 CREATE TABLE IF NOT EXISTS operations(
  id TEXT PRIMARY KEY, attempt_id TEXT NOT NULL REFERENCES attempts(id),
  idem_key TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, input_hash TEXT NOT NULL,
