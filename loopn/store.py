@@ -319,9 +319,15 @@ class Controller:
             if cursor.execute("SELECT 1 FROM operations WHERE attempt_id=? AND state!='CONFIRMED'",
                               (attempt_id,)).fetchone():
                 raise Conflict("unreconciled operation")
+            policy = cursor.execute("""SELECT p.state, p.policy_hash, pr.policy_hash AS current_policy
+                FROM tasks t JOIN phases p ON t.phase_id=p.id
+                JOIN projects pr ON p.project_id=pr.id WHERE t.id=?""",
+                (row["task_id"],)).fetchone()
+            unauthorized = policy["state"] != "APPROVED" or policy["policy_hash"] != policy["current_policy"]
             new_state = ("CANCELLED" if outcome == "cancelled" or row["task_state"] == "STOPPING"
-                         else ("AWAITING_MERGE" if outcome == "passed" and row["kind"] == "code"
-                               else "COMPLETED" if outcome == "passed" else "BLOCKED"))
+                         else ("BLOCKED" if unauthorized
+                               else ("AWAITING_MERGE" if outcome == "passed" and row["kind"] == "code"
+                                     else "COMPLETED" if outcome == "passed" else "BLOCKED")))
             cursor.execute("UPDATE attempts SET state=?,ended=? WHERE id=?",
                            (outcome.upper(), self.clock(), attempt_id))
             cursor.execute("UPDATE tasks SET state=? WHERE id=?", (new_state, row["task_id"]))
