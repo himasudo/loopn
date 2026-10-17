@@ -215,6 +215,73 @@ class ControllerTests(unittest.TestCase):
         task = next(t for t in self.controller.read("tasks") if t["local_id"] == "probe")
         self.assertEqual(task["state"], "BLOCKED")
 
+
+    def test_new_phase_supersedes_pending_approval(self):
+        project, first = self.prepare()
+        old_nonce = self.controller.request_approval(first, "owner")
+        second = self.controller.phase(project, 2, manifest())
+        self.assertEqual(next(x for x in self.controller.read("phases") if x["id"] == first)["state"], "SUPERSEDED")
+        with self.assertRaises(Conflict):
+            self.controller.decide(old_nonce, "owner", grant=True)
+        self.assertEqual(self.controller.read("tasks"), [])
+        new_nonce = self.controller.request_approval(second, "owner")
+        self.controller.decide(new_nonce, "owner", grant=True)
+        self.assertEqual(len(self.controller.read("tasks")), 2)
+        with self.assertRaises(Conflict):
+            self.controller.phase(project, 1, manifest())
+
+    def test_new_phase_blocks_old_queued_tasks(self):
+        project, first = self.approve()
+        old_task = self.task("probe")
+        self.controller.phase(project, 2, manifest())
+        self.assertEqual(next(t for t in self.controller.read("tasks") if t["id"] == old_task)["state"], "BLOCKED")
+        with self.assertRaises(Conflict):
+            self.controller.claim_fake(old_task)
+
+    def test_new_revision_fences_active_attempt(self):
+        project, first = self.approve()
+        task = self.task("probe")
+        attempt = self.controller.claim_fake(task)
+        self.controller.phase(project, 2, manifest())
+        with self.assertRaises(Conflict):
+            self.controller.intent_fake(attempt, "late", "FAKE_PR", {"x": 1})
+        self.controller.finish_fake(attempt, outcome="passed")
+        self.assertEqual(next(t for t in self.controller.read("tasks") if t["id"] == task)["state"], "BLOCKED")
+
+    def test_cancelled_attempt_cannot_intend_new_side_effect(self):
+        self.approve()
+        task = self.task("probe")
+        attempt = self.controller.claim_fake(task)
+        self.controller.cancel(task)
+        with self.assertRaises(Conflict):
+            self.controller.intent_fake(attempt, "too-late", "FAKE_PUSH", {"head": "x"})
+        self.controller.finish_fake(attempt, outcome="cancelled")
+
+    def test_policy_change_blocks_new_operation_intents(self):
+        project, phase = self.approve()
+        attempt = self.controller.claim_fake(self.task("probe"))
+        self.controller.change_policy(project, {"max_cost": 0, "scope": "changed"})
+        with self.assertRaises(Conflict):
+            self.controller.intent_fake(attempt, "late", "FAKE_NOTICE", {"message": "no"})
+        self.controller.finish_fake(attempt, outcome="passed")
+        self.assertEqual(self.controller.read("tasks")[0]["state"], "BLOCKED")
+
+    def test_phase_authorization_expires_without_reauthorizing(self):
+        self.approve()
+        self.now[0] += 7 * 86400
+        with self.assertRaises(Conflict):
+            self.controller.claim_fake(self.task("probe"))
+
+    def test_expiry_while_fake_attempt_active_blocks_completion(self):
+        self.approve()
+        task = self.task("probe")
+        attempt = self.controller.claim_fake(task)
+        self.now[0] += 7 * 86400
+        with self.assertRaises(Conflict):
+            self.controller.intent_fake(attempt, "expired", "FAKE_NOTICE", {"x": 1})
+        self.controller.finish_fake(attempt, outcome="passed")
+        self.assertEqual(next(t for t in self.controller.read("tasks") if t["id"] == task)["state"], "BLOCKED")
+
     def test_sql_table_allowlist(self):
         with self.assertRaises(ValueError):
             self.controller.read("projects;DROP TABLE projects")
