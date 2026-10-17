@@ -2,6 +2,9 @@
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
+import sys
+import time
 import stat
 import tempfile
 import unittest
@@ -317,6 +320,46 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(self.controller.read("phases")[0]["state"], "PAUSED_RECOVERY")
         with self.assertRaises(Conflict):
             self.controller.claim_fake(original_task)
+
+
+    def test_other_process_cannot_be_second_controller(self):
+        program = ("import sys\nfrom loopn import Controller, BusyController\n"
+                   "try:\n c=Controller(sys.argv[1]); c.close()\n"
+                   "except BusyController:\n print('BUSY')\n"
+                   "else:\n print('OPENED')\n")
+        child = subprocess.run([sys.executable, "-c", program, str(self.path)],
+                               capture_output=True, text=True, timeout=10, check=True)
+        self.assertEqual(child.stdout.strip(), "BUSY")
+
+    def test_sigkill_of_owned_synthetic_child_fences_restart(self):
+        self.approve()
+        task_id = self.task("probe")
+        self.controller.close()
+        ready = Path(self.temp.name) / "child-ready"
+        program = ("import sys,time\nfrom pathlib import Path\nfrom loopn import Controller\n"
+                   "with Controller(sys.argv[1]) as c:\n"
+                   " attempt=c.claim_fake(sys.argv[2])\n"
+                   " c.intent_fake(attempt,'crash-probe','FAKE_PUSH',{'tree':'synthetic'})\n"
+                   " Path(sys.argv[3]).write_text('ready')\n time.sleep(300)\n")
+        child = subprocess.Popen([sys.executable, "-c", program, str(self.path), task_id, str(ready)],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            deadline = time.monotonic() + 8
+            while not ready.exists() and time.monotonic() < deadline:
+                if child.poll() is not None:
+                    self.fail("synthetic child terminated before ready")
+                time.sleep(0.05)
+            self.assertTrue(ready.exists(), "synthetic child did not become ready")
+        finally:
+            if child.poll() is None:
+                child.kill()
+            child.wait(timeout=5)
+        self.controller = Controller(self.path, clock=lambda: self.now[0])
+        self.assertEqual(self.controller.read("attempts")[0]["state"], "INTERRUPTED")
+        self.assertEqual(self.controller.read("operations")[0]["state"], "UNKNOWN")
+        self.assertEqual(self.controller.read("outbox")[0]["state"], "HELD")
+        self.assertEqual(next(t for t in self.controller.read("tasks") if t["id"] == task_id)["state"],
+                         "BLOCKED_RECONCILIATION")
 
     def test_sql_table_allowlist(self):
         with self.assertRaises(ValueError):
