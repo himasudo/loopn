@@ -430,10 +430,16 @@ class ControllerTests(unittest.TestCase):
             CREATE TEMP TRIGGER simulated_storage_error BEFORE INSERT ON events
             BEGIN SELECT RAISE(ABORT, 'synthetic storage error'); END;
         """)
-        with self.assertRaises(sqlite3.OperationalError):
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "synthetic storage error"):
             self.controller.project("KVStore", 1234, {"max_cost": 0})
+        # Failure of the event insert must roll back the preceding project insert.
         self.assertEqual(self.controller.read("projects"), [])
         self.assertEqual(self.controller.read("events"), [])
+        # The connection must also remain usable after rolling back the failure.
+        self.controller.db.execute("DROP TRIGGER simulated_storage_error")
+        project_id = self.controller.project("KVStore", 1234, {"max_cost": 0})
+        self.assertEqual(self.controller.read("projects")[0]["id"], project_id)
+        self.assertEqual(self.controller.read("events")[0]["action"], "registered")
 
     def test_backup_from_wal_contains_committed_events(self):
         project, phase = self.prepare()
