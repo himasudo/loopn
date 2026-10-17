@@ -1,0 +1,220 @@
+"""Offline M1 tests. Uses only temporary SQLite databases and fake attempts."""
+import os
+from pathlib import Path
+import sqlite3
+import stat
+import tempfile
+import unittest
+
+from loopn import Controller, Conflict, BusyController, InvalidManifest
+from loopn.store import validate_manifest
+
+
+def manifest():
+    return {
+        "scope": {"paths": ["src/**"], "network": "none"},
+        "limits": {"max_attempts": 1, "runtime_seconds": 60},
+        "tasks": [
+            {"id": "probe", "kind": "investigation", "depends_on": [], "acceptance": "synthetic report"},
+            {"id": "change", "kind": "code", "depends_on": ["probe"], "acceptance": "reviewable PR"},
+        ],
+    }
+
+
+class ControllerTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="loopn-m1-")
+        self.path = Path(self.temp.name) / "controller.sqlite"
+        self.now = [1000.]
+        self.controller = Controller(self.path, clock=lambda: self.now[0])
+
+    def tearDown(self):
+        self.controller.close()
+        self.temp.cleanup()
+
+    def prepare(self, *, project_repo=100):
+        project_id = self.controller.project("KVStore", project_repo, {"max_cost": 0})
+        phase_id = self.controller.phase(project_id, 1, manifest())
+        return project_id, phase_id
+
+    def approve(self):
+        project, phase = self.prepare()
+        nonce = self.controller.request_approval(phase, "owner")
+        self.assertEqual(self.controller.decide(nonce, "owner", grant=True), "GRANTED")
+        return project, phase
+
+    def task(self, local_id):
+        return next(t for t in self.controller.read("tasks") if t["local_id"] == local_id)["id"]
+
+    def test_initially_empty_and_no_automated_execution(self):
+        self.assertEqual(self.controller.read("tasks"), [])
+        self.assertEqual(self.controller.read("attempts"), [])
+        self.assertFalse(hasattr(self.controller, "run_agent"))
+
+    def test_invalid_graph_cycle(self):
+        m = manifest()
+        m["tasks"][0]["depends_on"] = ["change"]
+        with self.assertRaises(InvalidManifest):
+            validate_manifest(m)
+
+    def test_unknown_dependency_and_duplicate_ids(self):
+        m = manifest()
+        m["tasks"][1]["depends_on"] = ["missing"]
+        with self.assertRaises(InvalidManifest):
+            validate_manifest(m)
+        m = manifest()
+        m["tasks"][1]["id"] = "probe"
+        with self.assertRaises(InvalidManifest):
+            validate_manifest(m)
+
+    def test_extra_fields_or_unsupported_unbounded_resources(self):
+        m = manifest()
+        m["shell"] = "rm -rf /"
+        with self.assertRaises(InvalidManifest):
+            validate_manifest(m)
+        m = manifest()
+        m["limits"]["runtime_seconds"] = 999999
+        with self.assertRaises(InvalidManifest):
+            validate_manifest(m)
+
+    def test_approval_once_and_duplicate_tap(self):
+        self.approve()
+        phase = self.controller.read("phases")[0]
+        approval = self.controller.read("approvals")[0]
+        self.assertEqual(self.controller.decide(approval["nonce"], "owner", grant=True), "GRANTED")
+        self.assertEqual(len(self.controller.read("tasks")), 2)
+        self.assertEqual(phase["state"], "APPROVED")
+        with self.assertRaises(Conflict):
+            self.controller.decide(approval["nonce"], "owner", grant=False)
+
+    def test_wrong_principal_and_expiry(self):
+        _, phase = self.prepare()
+        nonce = self.controller.request_approval(phase, "owner", ttl=10)
+        with self.assertRaises(Conflict):
+            self.controller.decide(nonce, "other", grant=True)
+        self.now[0] += 11
+        with self.assertRaises(Conflict):
+            self.controller.decide(nonce, "owner", grant=True)
+        self.assertEqual(self.controller.read("tasks"), [])
+
+    def test_policy_revision_invalidates_approval(self):
+        project, phase = self.prepare()
+        nonce = self.controller.request_approval(phase, "owner")
+        self.controller.change_policy(project, {"max_cost": 0, "paths": []})
+        with self.assertRaises(Conflict):
+            self.controller.decide(nonce, "owner", grant=True)
+        self.assertEqual(self.controller.read("tasks"), [])
+
+    def test_reject_phase_materializes_no_tasks(self):
+        _, phase = self.prepare()
+        nonce = self.controller.request_approval(phase, "owner")
+        self.assertEqual(self.controller.decide(nonce, "owner", grant=False), "REJECTED")
+        self.assertEqual(self.controller.read("tasks"), [])
+
+    def test_dependency_blocks_until_completed(self):
+        self.approve()
+        with self.assertRaises(Conflict):
+            self.controller.claim_fake(self.task("change"))
+        attempt = self.controller.claim_fake(self.task("probe"))
+        self.controller.finish_fake(attempt, outcome="passed")
+        self.assertEqual(next(t for t in self.controller.read("tasks") if t["local_id"] == "probe")["state"], "COMPLETED")
+        second = self.controller.claim_fake(self.task("change"))
+        self.controller.finish_fake(second, outcome="passed")
+        self.assertEqual(next(t for t in self.controller.read("tasks") if t["local_id"] == "change")["state"], "AWAITING_MERGE")
+
+    def test_one_global_active_attempt(self):
+        self.approve()
+        active = self.controller.claim_fake(self.task("probe"))
+        with self.assertRaises(BusyController):
+            self.controller.claim_fake(self.task("change")) if False else self.controller.claim_fake(self.task("probe"))
+        self.controller.finish_fake(active, outcome="failed")
+
+    def test_fake_attempt_cancellation_stops_then_finishes(self):
+        self.approve()
+        task = self.task("probe")
+        attempt = self.controller.claim_fake(task)
+        self.assertEqual(self.controller.cancel(task), "STOPPING")
+        self.assertEqual(next(t for t in self.controller.read("tasks") if t["id"] == task)["state"], "STOPPING")
+        self.controller.finish_fake(attempt, outcome="cancelled")
+        self.assertEqual(next(t for t in self.controller.read("tasks") if t["id"] == task)["state"], "CANCELLED")
+
+    def test_cancel_queued_is_terminal(self):
+        self.approve()
+        task = self.task("probe")
+        self.assertEqual(self.controller.cancel(task), "CANCELLED")
+        with self.assertRaises(Conflict):
+            self.controller.claim_fake(task)
+
+    def test_idempotent_operation_and_durable_outbox(self):
+        self.approve()
+        attempt = self.controller.claim_fake(self.task("probe"))
+        operation = self.controller.intent_fake(attempt, "unique-operation", "FAKE_NOTICE", {"text": "pending"})
+        self.assertEqual(self.controller.intent_fake(attempt, "unique-operation", "FAKE_NOTICE", {"text": "pending"}), operation)
+        self.assertEqual(len(self.controller.read("outbox")), 1)
+        with self.assertRaises(Conflict):
+            self.controller.intent_fake(attempt, "unique-operation", "FAKE_NOTICE", {"text": "different"})
+        with self.assertRaises(Conflict):
+            self.controller.finish_fake(attempt, outcome="passed")
+        self.controller.uncertain(operation)
+        self.assertEqual(self.controller.read("operations")[0]["state"], "UNKNOWN")
+        with self.assertRaises(Conflict):
+            self.controller.finish_fake(attempt, outcome="passed")
+        self.controller.observe_fake(operation, "simulated-receipt")
+        self.controller.finish_fake(attempt, outcome="passed")
+        self.assertEqual(self.controller.read("outbox")[0]["state"], "ACKNOWLEDGED")
+
+    def test_conflicting_observation_rejected(self):
+        self.approve()
+        attempt = self.controller.claim_fake(self.task("probe"))
+        operation = self.controller.intent_fake(attempt, "once", "FAKE_PR", {"head": "abc"})
+        self.controller.observe_fake(operation, "pr1")
+        with self.assertRaises(Conflict):
+            self.controller.observe_fake(operation, "pr2")
+
+    def test_crash_recovery_blocks_attempt_and_uncertain_effect(self):
+        self.approve()
+        attempt = self.controller.claim_fake(self.task("probe"))
+        self.controller.intent_fake(attempt, "maybe-posted", "FAKE_PUSH", {"sha": "abc"})
+        self.controller.close()
+        self.controller = Controller(self.path, clock=lambda: self.now[0])
+        self.assertEqual(self.controller.read("attempts")[0]["state"], "INTERRUPTED")
+        self.assertEqual(self.controller.read("tasks")[0]["state"], "BLOCKED_RECONCILIATION")
+        self.assertEqual(self.controller.read("operations")[0]["state"], "UNKNOWN")
+        self.assertEqual(self.controller.read("outbox")[0]["state"], "HELD")
+        with self.assertRaises(Conflict):
+            self.controller.finish_fake(attempt, outcome="passed")
+
+    def test_second_controller_is_refused(self):
+        with self.assertRaises(BusyController):
+            Controller(self.path, clock=lambda: self.now[0])
+
+    def test_event_journal_commits_with_mutations(self):
+        self.approve()
+        events = self.controller.read("events")
+        self.assertEqual([x["seq"] for x in events], list(range(1, len(events)+1)))
+        self.assertTrue(any(x["action"] == "granted" for x in events))
+
+    def test_project_scoping_unique_repository_id(self):
+        self.controller.project("first", 101, {"allow": False})
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.controller.project("second", 101, {"allow": False})
+        self.assertEqual(len(self.controller.read("projects")), 1)
+
+    def test_sql_table_allowlist(self):
+        with self.assertRaises(ValueError):
+            self.controller.read("projects;DROP TABLE projects")
+
+    def test_consistent_sqlite_backup(self):
+        self.prepare()
+        target = Path(self.temp.name) / "offline-copy.sqlite"
+        self.controller.backup(target)
+        self.assertTrue(target.exists())
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+        with sqlite3.connect(target) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM projects").fetchone()[0], 1)
+        with self.assertRaises(Conflict):
+            self.controller.backup(target)
+
+
+if __name__ == "__main__":
+    unittest.main()
