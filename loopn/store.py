@@ -100,6 +100,7 @@ CREATE TABLE IF NOT EXISTS phases(
  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
  revision INTEGER NOT NULL, hash TEXT NOT NULL, manifest TEXT NOT NULL,
  policy_hash TEXT NOT NULL, state TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1,
+ authorized_until REAL,
  UNIQUE(project_id,revision));
 CREATE TABLE IF NOT EXISTS tasks(
  id TEXT PRIMARY KEY, phase_id TEXT NOT NULL REFERENCES phases(id),
@@ -237,6 +238,16 @@ class Controller:
             project = cursor.execute("SELECT policy_hash FROM projects WHERE id=?", (project_id,)).fetchone()
             if project is None:
                 raise Conflict("unknown project")
+            previous = cursor.execute("SELECT MAX(revision) AS latest FROM phases WHERE project_id=?",
+                                      (project_id,)).fetchone()["latest"]
+            if previous is not None and revision <= previous:
+                raise Conflict("phase revision is stale")
+            cursor.execute("UPDATE phases SET state='SUPERSEDED',version=version+1 WHERE project_id=? AND state IN ('AWAITING_APPROVAL','APPROVED')",
+                           (project_id,))
+            cursor.execute("UPDATE tasks SET state='BLOCKED' WHERE state='QUEUED' AND phase_id IN (SELECT id FROM phases WHERE project_id=? AND state='SUPERSEDED')",
+                           (project_id,))
+            cursor.execute("UPDATE approvals SET state='SUPERSEDED' WHERE state='REQUESTED' AND phase_id IN (SELECT id FROM phases WHERE project_id=? AND state='SUPERSEDED')",
+                           (project_id,))
             cursor.execute("INSERT INTO phases(id,project_id,revision,hash,manifest,policy_hash,state) VALUES(?,?,?,?,?,?,?)",
                            (ident, project_id, revision, fingerprint(manifest), encode(manifest), project["policy_hash"], "AWAITING_APPROVAL"))
             self.event(cursor, "phase", ident, "proposed", {"hash": fingerprint(manifest)})
@@ -274,8 +285,8 @@ class Controller:
                 raise Conflict("expired, stale or invalidated approval")
             cursor.execute("UPDATE approvals SET state=?, decided=? WHERE nonce=?",
                            (intended, self.clock(), nonce))
-            cursor.execute("UPDATE phases SET state=?,version=version+1 WHERE id=?",
-                           ("APPROVED" if grant else "REJECTED", phase["id"]))
+            cursor.execute("UPDATE phases SET state=?,version=version+1,authorized_until=? WHERE id=?",
+                           ("APPROVED" if grant else "REJECTED", self.clock() + 7 * 86400 if grant else None, phase["id"]))
             if grant:
                 for task in json.loads(phase["manifest"])["tasks"]:
                     cursor.execute("INSERT INTO tasks VALUES(?,?,?,?,?,?)",
@@ -287,9 +298,10 @@ class Controller:
     def claim_fake(self, task_id):
         """Test adapter only. No actual job, external API, or network call."""
         with self.tx() as cursor:
-            task = cursor.execute("""SELECT t.*,p.project_id,p.policy_hash,p.state AS phase_state
+            task = cursor.execute("""SELECT t.*,p.project_id,p.policy_hash,p.state AS phase_state,p.authorized_until
                 FROM tasks t JOIN phases p ON t.phase_id=p.id WHERE t.id=?""", (task_id,)).fetchone()
-            if task is None or task["state"] != "QUEUED" or task["phase_state"] != "APPROVED":
+            if (task is None or task["state"] != "QUEUED" or task["phase_state"] != "APPROVED"
+                    or task["authorized_until"] is None or self.clock() >= task["authorized_until"]):
                 raise Conflict("task not approved and queued")
             current = cursor.execute("SELECT policy_hash FROM projects WHERE id=?", (task["project_id"],)).fetchone()
             if current["policy_hash"] != task["policy_hash"]:
@@ -319,11 +331,13 @@ class Controller:
             if cursor.execute("SELECT 1 FROM operations WHERE attempt_id=? AND state!='CONFIRMED'",
                               (attempt_id,)).fetchone():
                 raise Conflict("unreconciled operation")
-            policy = cursor.execute("""SELECT p.state, p.policy_hash, pr.policy_hash AS current_policy
+            policy = cursor.execute("""SELECT p.state, p.policy_hash, p.authorized_until,
+                       pr.policy_hash AS current_policy
                 FROM tasks t JOIN phases p ON t.phase_id=p.id
                 JOIN projects pr ON p.project_id=pr.id WHERE t.id=?""",
                 (row["task_id"],)).fetchone()
-            unauthorized = policy["state"] != "APPROVED" or policy["policy_hash"] != policy["current_policy"]
+            unauthorized = (policy["state"] != "APPROVED" or policy["policy_hash"] != policy["current_policy"]
+                            or policy["authorized_until"] is None or self.clock() >= policy["authorized_until"])
             new_state = ("CANCELLED" if outcome == "cancelled" or row["task_state"] == "STOPPING"
                          else ("BLOCKED" if unauthorized
                                else ("AWAITING_MERGE" if outcome == "passed" and row["kind"] == "code"
@@ -363,9 +377,18 @@ class Controller:
                 if (prev["attempt_id"], prev["kind"], prev["input_hash"]) != (attempt_id, kind, value_hash):
                     raise Conflict("idempotency mismatch")
                 return prev["id"]
-            attempt = cursor.execute("SELECT state,generation FROM attempts WHERE id=?", (attempt_id,)).fetchone()
-            if attempt is None or attempt["state"] != "RUNNING" or attempt["generation"] != self.generation:
-                raise Conflict("stale attempt")
+            attempt = cursor.execute("""SELECT a.state, a.generation, t.state AS task_state,
+                       p.state AS phase_state, p.authorized_until, p.policy_hash,
+                       pr.policy_hash AS current_policy
+                FROM attempts a JOIN tasks t ON a.task_id=t.id
+                JOIN phases p ON t.phase_id=p.id
+                JOIN projects pr ON p.project_id=pr.id WHERE a.id=?""", (attempt_id,)).fetchone()
+            if (attempt is None or attempt["state"] != "RUNNING"
+                    or attempt["generation"] != self.generation or attempt["task_state"] != "ACTIVE"
+                    or attempt["phase_state"] != "APPROVED"
+                    or attempt["policy_hash"] != attempt["current_policy"]
+                    or attempt["authorized_until"] is None or self.clock() >= attempt["authorized_until"]):
+                raise Conflict("attempt is stale, cancelled or unauthorized")
             operation_id = secrets.token_hex(16)
             cursor.execute("INSERT INTO operations VALUES(?,?,?,?,?,?,?)",
                            (operation_id, attempt_id, key, kind, value_hash, "INTENT", None))
