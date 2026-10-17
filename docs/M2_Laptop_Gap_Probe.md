@@ -25,11 +25,27 @@ options after `exec`, and passes `approval_policy="never"` explicitly. A root
 interactive approval flag is not used as evidence about non-interactive policy.
 The metadata-only mode remains available for future troubleshooting.
 
+The next Ubuntu run passed copying, the pinned version and the advertised exec
+flags, then the opt-in invocation exited with code 1. The former report retained
+only diagnostic_hint=unknown. It does **not** establish the cause, whether a
+model request started, successful authentication, or any new denial result.
+Do not repeat the launcher inspection or infer a containment failure from that
+exit code. The r4 revision corrects this reporting gap; it is not a claimed fix
+for an unidentified native runtime failure.
+
+On failures, r4 keeps only fixed error-category signals, event-stage booleans,
+bounded byte counts, confirmed prerequisites and the staged executable hash.
+Messages, event IDs, command text, outputs and private values are discarded.
+Signals describe matches in CLI stderr/error events; they are diagnostic hints,
+not a confirmed root cause, permission verdict or model-transport proof.
+Model prose cannot supply those error-category signals. A failure remains
+MANUAL_REQUIRED even if some completion events were present.
+
 The script can be downloaded by itself; it does not require a merged PR or an
 installed Loopn package. From the directory containing the reviewed script:
 
 ```bash
-python3 m2_laptop_gap_probe.py --approve-synthetic-c04 --output-dir loopn-m2-gap-results-r3
+python3 m2_laptop_gap_probe.py --approve-synthetic-c04 --output-dir loopn-m2-gap-results-r4
 ```
 
 Use a new output directory. An existing destination prevents the experiment from
@@ -83,8 +99,8 @@ unknown/MANUAL_REQUIRED, not a confirmed unsafe network or a successful denial.
 
 ## Share exactly these results
 
-Attach **`loopn-m2-gap-results-r3/report.json` and
-`loopn-m2-gap-results-r3/summary.txt`**. Both contain fixed labels, booleans, safe
+Attach **`loopn-m2-gap-results-r4/report.json` and
+`loopn-m2-gap-results-r4/summary.txt`**. Both contain fixed labels, booleans, safe
 version/hash metadata and scoped limitations. Do not share auth files, config,
 raw Codex logs, shell environment, home paths, device addresses or screenshots.
 The JSON status fields are authoritative; a zero script exit means a report
@@ -104,6 +120,11 @@ Work tests exercise event parsing, opt-in/no-execution defaults, input/output
 limits, private report creation, trusted executable rejection and disposable
 Python child supervision. No real Codex authentication experiment was run in
 Work. See [the security ledger](M2_Security_Evidence.md).
+
+The next opt-in run is needed only because the prior process discarded the
+diagnostic detail and Work cannot inspect the installed runtime. It makes at
+most the same one supervised turn, never an automatic retry or a relaxed
+configuration. Review r4 before approving it; no raw-log collection is needed.
 
 Reference checked: [Codex permission profiles](https://learn.chatgpt.com/docs/permissions).
 Current documentation does not replace compatibility evidence for 0.163.0.

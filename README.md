@@ -13,7 +13,7 @@ pinned Codex JSONL/report ingestion. Subsequent increments add exact-revision CI
 policy and a durable publication/reconciliation protocol with fixture transports.
 The read-only CI collector, advisory history importer and separately reviewed
 opt-in laptop feasibility tool bring the complete offline Work batch to
-**206 tests**, including all 40 unchanged
+**214 tests**, including all 40 unchanged
 M1 regressions. Native agent execution, verification and publication remain
 unavailable; recorded results cannot establish laptop security or authorize live
 publication. See [M2 scope and gates](docs/M2.md) and the

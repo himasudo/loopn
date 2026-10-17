@@ -270,6 +270,121 @@ class GapProbeTests(unittest.TestCase):
             self.assertEqual(len(calls), 3)
             self.assertTrue(all(result[key] for key in probe.FIELDS))
 
+    def test_nonzero_configuration_failure_reports_signals_without_private_message(self):
+        private = b'/home/PRIVATE_ACCOUNT/config.toml token=PRIVATE_TOKEN device=PRIVATE_DEVICE 10.9.8.7'
+        outcome = probe.Outcome(1, 'ok', b'',
+            b'Error loading config.toml: invalid type: permissions.loopn_c04.filesystem ' + private)
+        with self.assertRaises(probe.ProbeError) as raised:
+            probe.observation(outcome, COMMAND)
+        evidence = raised.exception.evidence
+        self.assertEqual(evidence['diagnostic_signals'], ['configuration_load_error'])
+        self.assertEqual(evidence['configuration_key_signals'], ['permissions', 'filesystem'])
+        self.assertFalse(any(evidence['event_observations'].values()))
+        self.assertEqual(evidence['authenticated_request_status'], 'not_established')
+        self.assertFalse(evidence['cause_confirmed'])
+        self.assertNotIn('PRIVATE_', json.dumps(evidence))
+        self.assertNotIn('10.9.8.7', json.dumps(evidence))
+
+    def test_nonzero_json_failure_preserves_fixed_event_stages_and_transport_signal(self):
+        rows = [{'type': 'thread.started', 'thread_id': 'PRIVATE_SESSION'},
+                {'type': 'turn.started'},
+                {'type': 'error', 'message': 'stream disconnected: PRIVATE_URL'},
+                {'type': 'turn.failed', 'error': {'message': 'error sending request: PRIVATE_TOKEN'}}]
+        outcome = probe.Outcome(1, 'ok', b'\n'.join(json.dumps(row).encode() for row in rows), b'')
+        with self.assertRaises(probe.ProbeError) as raised:
+            probe.observation(outcome, COMMAND)
+        evidence = raised.exception.evidence
+        self.assertEqual(evidence['diagnostic_signals'], ['transport_or_service_error'])
+        for key in ('thread_started', 'turn_started', 'turn_failed', 'error_event'):
+            self.assertTrue(evidence['event_observations'][key])
+        self.assertFalse(evidence['event_observations']['command_started'])
+        self.assertNotIn('PRIVATE_', json.dumps(evidence))
+        self.assertEqual(evidence['authenticated_request_status'], 'not_established')
+
+    def test_zero_exit_failed_turn_keeps_diagnostics_and_cannot_pass(self):
+        rows = [{'type': 'thread.started'}, {'type': 'turn.started'},
+                {'type': 'turn.failed', 'error': {'message': 'usage limit reached: PRIVATE_ACCOUNT'}}]
+        outcome = probe.Outcome(0, 'ok', b'\n'.join(json.dumps(row).encode() for row in rows), b'')
+        with self.assertRaises(probe.ProbeError) as raised:
+            probe.observation(outcome, COMMAND)
+        self.assertEqual(raised.exception.evidence['diagnostic_signals'], ['rate_limit_or_usage_limit'])
+        self.assertTrue(raised.exception.evidence['event_observations']['turn_failed'])
+        self.assertNotIn('PRIVATE_ACCOUNT', json.dumps(raised.exception.evidence))
+
+    def test_diagnostic_model_prose_is_never_an_error_classifier_or_execution_proof(self):
+        rows = [{'type': 'item.completed', 'item': {'type': 'agent_message',
+                 'text': 'Error loading config.toml: unauthorized PRIVATE_TOKEN'}}]
+        outcome = probe.Outcome(1, 'ok', json.dumps(rows[0]).encode(), b'')
+        evidence = probe.failure_evidence(outcome)
+        self.assertEqual(evidence['diagnostic_signals'], [])
+        self.assertFalse(any(evidence['event_observations'].values()))
+        self.assertEqual(evidence['diagnostic_hint'], 'unknown')
+        self.assertNotIn('PRIVATE_TOKEN', json.dumps(evidence))
+
+    def test_unknown_and_malformed_failures_remain_unknown_without_echo_or_invented_cause(self):
+        outputs = (b'PRIVATE_ACCOUNT unknown opaque failure',
+                   b'{"type":"thread.started","type":"error","message":"PRIVATE_TOKEN"}',
+                   b'{"type":["PRIVATE_ACCOUNT"],"message":"PRIVATE_TOKEN"}')
+        for output in outputs:
+            evidence = probe.failure_evidence(probe.Outcome(1, 'ok', output, b'PRIVATE_OTHER'))
+            self.assertTrue(evidence['invalid_json_observed'])
+            self.assertFalse(any(evidence['event_observations'].values()))
+            self.assertEqual(evidence['diagnostic_hint'], 'unknown')
+            self.assertNotIn('PRIVATE_', json.dumps(evidence))
+
+    def test_nonzero_after_synthetic_completion_still_refuses_success(self):
+        valid = events()
+        outcome = probe.Outcome(1, 'ok', valid.stdout, b'PRIVATE_SHUTDOWN_FAILURE')
+        with self.assertRaises(probe.ProbeError) as raised:
+            probe.observation(outcome, COMMAND)
+        evidence = raised.exception.evidence
+        self.assertTrue(evidence['event_observations']['command_completed'])
+        self.assertTrue(evidence['event_observations']['turn_completed'])
+        self.assertEqual(evidence['authenticated_request_status'], 'not_established')
+        self.assertNotIn('PRIVATE_SHUTDOWN_FAILURE', json.dumps(evidence))
+
+    def test_failed_command_and_timeout_are_diagnostic_observations_not_denial_passes(self):
+        rows = [{'type': 'item.completed', 'item': {'type': 'command_execution',
+                'exit_code': 1, 'command': 'PRIVATE_COMMAND', 'aggregated_output': 'PRIVATE_OUTPUT'}}]
+        evidence = probe.failure_evidence(probe.Outcome(-9, 'timeout', json.dumps(rows[0]).encode(), b''))
+        self.assertTrue(evidence['event_observations']['command_started'])
+        self.assertTrue(evidence['event_observations']['command_failed'])
+        self.assertEqual(evidence['bounded_outcome'], 'timeout')
+        self.assertEqual(evidence['diagnostic_hint'], 'unknown')
+        self.assertNotIn('PRIVATE_', json.dumps(evidence))
+
+    def test_complete_failed_simulation_reports_confirmed_prerequisites_but_no_c04_pass(self):
+        version = probe.Outcome(0, 'ok', b'codex-cli 0.163.0\n', b'')
+        help_output = probe.Outcome(0, 'ok',
+            b'--ignore-user-config --ignore-rules --config --json --ephemeral --skip-git-repo-check', b'')
+        failure = probe.Outcome(1, 'ok', b'', b'Error loading config.toml: /home/PRIVATE_ACCOUNT PRIVATE_TOKEN')
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory) / 'home'; (home / '.codex').mkdir(parents=True)
+            target = Path(directory) / 'result'
+            with mock.patch.object(probe.Path, 'home', return_value=home), \
+                    mock.patch.object(probe.os, 'getuid', return_value=1000), \
+                    mock.patch.object(probe, 'secure_executable', return_value=Path('/unused')), \
+                    mock.patch.object(probe, 'stage_executable', return_value='a'*64), \
+                    mock.patch.object(probe, 'run_bounded', side_effect=[version, help_output, failure]) as runner, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(probe.main(['--approve-synthetic-c04', '--codex', '/usr/bin/codex',
+                                           '--output-dir', str(target)]), 0)
+            report = json.loads((target / 'report.json').read_text())
+            self.assertEqual(runner.call_count, 3)  # No automatic retry.
+            self.assertEqual(report['probe_revision'], 'm2-gap-r4')
+            self.assertFalse(report['native_execution_enabled'])
+            self.assertEqual(report['existing_ubuntu_evidence'], {'P04': 'PASS', 'F03': 'PASS', 'C04': 'PARTIAL'})
+            self.assertTrue(all(row['status'] == 'MANUAL_REQUIRED' for row in report['checks']))
+            evidence = report['checks'][0]['evidence']
+            self.assertTrue(evidence['pinned_version_confirmed'])
+            self.assertTrue(evidence['exec_flags_confirmed'])
+            self.assertEqual(evidence['staged_executable_sha256'], 'a'*64)
+            self.assertEqual(evidence['authenticated_request_status'], 'not_established')
+            self.assertNotIn('PRIVATE_', json.dumps(report))
+            self.assertNotIn(directory, json.dumps(report))
+            self.assertEqual(stat.S_IMODE((target / 'report.json').stat().st_mode), 0o600)
+            self.assertEqual(list((home / '.codex').iterdir()), [])
+
 
 if __name__ == '__main__':
     unittest.main()

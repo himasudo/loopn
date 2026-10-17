@@ -65,3 +65,13 @@ against the old 268,435,456-byte budget. Regular-file, trusted-owner,
 non-group/world-writable and single-link checks passed. The temporary disk-I/O
 budget is corrected to 320 MiB. No machine isolation failure or C04 verdict is
 inferred, no prior check is revoked, and native execution remains disabled.
+
+The next Ubuntu opt-in run passed copying, exact-version detection and required
+exec-help checks, then returned exit code 1 with bounded_outcome=ok and an
+unknown diagnostic hint. This shows a bounded invocation failure, not its
+cause. Authentication/model-request and command-start status are unestablished;
+there is no new credential-isolation verdict. The r4 revision retains only
+fixed diagnostic categories and event flags for a future explicitly approved
+trial. It changes no runtime/security setting, makes no automatic retry, and
+cannot reconstruct or certify the failed run from discarded logs. The original
+P04/F03 passes and partial C04 evidence remain credited.

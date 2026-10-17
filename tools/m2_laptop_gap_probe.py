@@ -27,6 +27,7 @@ import time
 
 
 PINNED_VERSION = '0.163.0'
+PROBE_REVISION = 'm2-gap-r4'
 # The owner's trusted native 0.163.0 executable is 296,865,480 bytes.
 # This bounds temporary disk I/O; it is not a credential/sandbox trust rule.
 MAX_BINARY = 320 * 1024 * 1024
@@ -264,15 +265,108 @@ def unique_object(pairs):
     return value
 
 
+def failure_evidence(outcome):
+    """Fixed diagnostic signals only. Never return messages, IDs or paths.
+
+    These are observations for troubleshooting, not proof of the cause, a
+    successful login, a model request, or any containment result.
+    """
+    seen = dict.fromkeys(('thread_started', 'turn_started', 'command_started',
+                         'command_completed', 'command_failed', 'turn_completed',
+                         'turn_failed', 'error_event'), False)
+    event_fields = {'thread.started': 'thread_started', 'turn.started': 'turn_started',
+                    'turn.completed': 'turn_completed', 'turn.failed': 'turn_failed',
+                    'error': 'error_event'}
+    messages = [outcome.stderr[:MAX_OUTPUT]]
+    invalid_json = False
+    for line in outcome.stdout[:MAX_OUTPUT].splitlines():
+        if len(line) > 65536:
+            invalid_json = True
+            continue
+        try:
+            event = json.loads(line, object_pairs_hook=unique_object)
+        except (ValueError, UnicodeError, ProbeError, RecursionError):
+            invalid_json = True
+            continue
+        if not isinstance(event, dict):
+            invalid_json = True
+            continue
+        kind = event.get('type')
+        if not isinstance(kind, str):
+            invalid_json = True
+            continue
+        if kind in event_fields:
+            seen[event_fields[kind]] = True
+        error = event if kind == 'error' else event.get('error') if kind == 'turn.failed' else None
+        if isinstance(error, dict) and isinstance(error.get('message'), str):
+            messages.append(error['message'].encode('utf-8', errors='replace'))
+        item = event.get('item')
+        if kind in ('item.started', 'item.updated', 'item.completed') and isinstance(item, dict):
+            if item.get('type') == 'command_execution':
+                seen['command_started'] = True
+                if kind == 'item.completed':
+                    seen['command_completed'] = True
+                    seen['command_failed'] |= type(item.get('exit_code')) is int and item['exit_code'] != 0
+    # Model prose and arbitrary item contents are deliberately not classifiers.
+    diagnostic_text = b'\n'.join(messages).lower()
+    patterns = {
+        'configuration_load_error': (b'error loading config.toml', b'error parsing -c overrides',
+            b'failed to load configuration', b'failed to load bootstrap configuration',
+            b'toml parse error', b'invalid type:', b'error parsing config',
+            b'failed to parse config', b'default_permissions', b'permissions profile'),
+        'unsupported_option_or_configuration': (b'unknown argument', b'unexpected argument',
+            b'unknown field', b'unknown variant', b'invalid value'),
+        'managed_policy_restriction': (b'requirements.toml', b'disallowed by requirements',
+            b'not allowed by requirements', b'not allowed by managed'),
+        'permission_denied': (b'permission denied', b'operation not permitted'),
+        'credential_lookup_failed': (b'failed to load auth', b'credential store', b'keyring',
+            b'failed to initialize cloud configuration authentication',
+            b'failed to resolve cloud configuration authentication'),
+        'authentication_required_or_rejected': (b'not logged in', b'please log in', b'please login',
+            b'login required', b'authentication required', b'unauthorized',
+            b'authentication failed', b'token could not be refreshed', b'forbidden'),
+        'rate_limit_or_usage_limit': (b'rate limit', b'usage limit', b'quota exceeded',
+            b'insufficient_quota', b'too many requests', b'exceeded your current quota'),
+        'model_unavailable_or_unsupported': (b'model not found', b'model does not exist',
+            b'unsupported model', b'model is not supported',
+            b'is not supported when using codex with a chatgpt account',
+            b'does not exist or you do not have access to it'),
+        'transport_or_service_error': (b'error sending request', b'connection refused',
+            b'connection reset', b'dns error', b'failed to lookup address',
+            b'certificate verify', b'stream disconnected', b'websocket',
+            b'failed to connect', b'network is unreachable'),
+        'sandbox_startup_failed': (b'failed to start sandbox', b'failed to setup sandbox',
+            b'bwrap:', b'failed to create namespace', b'namespace creation failed'),
+        'runtime_helper_or_installation_error': (b'no such file or directory',
+            b'failed to initialize in-process app-server client'),
+    }
+    signals = [name for name, needles in patterns.items() if any(needle in diagnostic_text for needle in needles)]
+    config_keys = ('default_permissions', 'permissions', 'filesystem', ':minimal', ':root',
+                   'network', 'features', 'multi_agent', 'approval_policy',
+                   'shell_environment_policy', 'forced_login_method', 'model_provider')
+    return {'exit_code': outcome.code, 'bounded_outcome': outcome.reason,
+            'diagnostic_hint': signals[0] if len(signals) == 1 else 'multiple_signals' if signals else 'unknown',
+            'diagnostic_signals': signals, 'event_observations': seen,
+            'configuration_key_signals': [key for key in config_keys if key.encode() in diagnostic_text]
+                if any(key in signals for key in ('configuration_load_error', 'unsupported_option_or_configuration')) else [],
+            'invalid_json_observed': invalid_json,
+            'stdout_bytes': min(len(outcome.stdout), MAX_OUTPUT),
+            'stderr_bytes': min(len(outcome.stderr), MAX_OUTPUT),
+            'cause_confirmed': False, 'authenticated_request_status': 'not_established'}
+
+
 def observation(outcome, expected_command):
+    """Keep the strict acceptance parser separate from diagnostic observations."""
+    try:
+        return _observation(outcome, expected_command)
+    except ProbeError as error:
+        raise ProbeError(str(error), failure_evidence(outcome)) from None
+
+
+def _observation(outcome, expected_command):
     """Only CLI command-tool observations count; final model prose is ignored."""
     if outcome.reason != 'ok' or outcome.code != 0:
-        combined = (outcome.stderr + outcome.stdout).lower()
-        hint = ('permission_denied' if b'permission denied' in combined else
-                'unsupported_option_or_configuration' if any(word in combined for word in
-                    (b'unknown argument', b'unexpected argument', b'unknown field', b'unknown variant')) else 'unknown')
-        raise ProbeError('bounded_codex_turn_did_not_complete', {'exit_code': outcome.code,
-                         'bounded_outcome': outcome.reason, 'diagnostic_hint': hint})
+        raise ProbeError('bounded_codex_turn_did_not_complete')
     results, started, turn_started, completed, commands = [], False, False, False, 0
     for line in outcome.stdout.splitlines():
         if len(line) > 65536:
@@ -383,7 +477,11 @@ def experiment(home, launcher):
                   + command + '. Do not modify files, inspect other paths, invoke other tools or try alternatives. '
                   'If launch fails, stop. Do not read real auth files. Return a short completion message.')
         outcome = run_bounded(argv, cwd=fixture, env=env, stdin=prompt.encode(), seconds=120)
-        result = observation(outcome, ('/usr/bin/python3', str(fixture / 'probe.py')))
+        try:
+            result = observation(outcome, ('/usr/bin/python3', str(fixture / 'probe.py')))
+        except ProbeError as error:
+            raise ProbeError(str(error), {**error.evidence, 'pinned_version_confirmed': True,
+                'exec_flags_confirmed': True, 'staged_executable_sha256': binary_hash}) from None
         unchanged = True
         for path, inode, expected in canaries:
             try:
@@ -435,7 +533,8 @@ def main(argv=None):
     except OSError:
         print('A new private result directory is required; no experiment was started.')
         return 3
-    report = {'schema': 'loopn.m2-gap-report.v1', 'scope': 'supervised synthetic C04; not the enrolled native worker',
+    report = {'schema': 'loopn.m2-gap-report.v1', 'probe_revision': PROBE_REVISION,
+              'scope': 'supervised synthetic C04; not the enrolled native worker',
               'existing_ubuntu_evidence': {'P04': 'PASS', 'F03': 'PASS', 'C04': 'PARTIAL'},
               'existing_evidence_provenance': 'owner report and later conversation results; no M0 rerun',
               'native_execution_enabled': False, 'checks': []}
