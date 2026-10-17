@@ -29,7 +29,7 @@ import time
 
 
 PINNED_VERSION = '0.163.0'
-PROBE_REVISION = 'm2-gap-r6'
+PROBE_REVISION = 'm2-gap-r7'
 # The owner's trusted native 0.163.0 executable is 296,865,480 bytes.
 # This bounds temporary disk I/O; it is not a credential/sandbox trust rule.
 MAX_BINARY = 320 * 1024 * 1024
@@ -312,7 +312,10 @@ def config_arguments(home, fixture):
     filesystem = {':root': 'deny', ':minimal': 'read', str(home): 'deny', str(fixture): 'read',
                   str(fixture / 'blocked'): 'deny'}
     options = {'approval_policy': 'never', 'forced_login_method': 'chatgpt', 'model_provider': 'openai', 'web_search': 'disabled',
-               'features.multi_agent': False, 'shell_environment_policy.inherit': 'none',
+               'features.multi_agent': False, 'features.multi_agent_v2': False,
+               'features.apps': False, 'features.plugins': False,
+               'features.shell_snapshot': False, 'allow_login_shell': False,
+               'shell_environment_policy.inherit': 'none',
                'default_permissions': 'loopn_c04', 'permissions.loopn_c04.extends': ':read-only',
                'permissions.loopn_c04.filesystem': filesystem, 'permissions.loopn_c04.network.enabled': False}
     def toml(value):
@@ -349,6 +352,12 @@ def failure_evidence(outcome):
     event_fields = {'thread.started': 'thread_started', 'turn.started': 'turn_started',
                     'turn.completed': 'turn_completed', 'turn.failed': 'turn_failed',
                     'error': 'error_event'}
+    # Only these pinned protocol names become report keys. Arbitrary type
+    # strings, item IDs, messages, model prose and tool payloads never escape.
+    event_counts = dict.fromkeys((*event_fields, 'item.started', 'item.updated', 'item.completed', 'unknown'), 0)
+    item_counts = dict.fromkeys(('agent_message', 'reasoning', 'command_execution',
+        'file_change', 'mcp_tool_call', 'collab_tool_call', 'web_search', 'todo_list', 'error', 'unknown'), 0)
+    diagnostic_channels = {'stderr_present': bool(outcome.stderr), 'error_events': 0, 'error_items': 0}
     messages = [outcome.stderr[:MAX_OUTPUT]]
     invalid_json = False
     for line in outcome.stdout[:MAX_OUTPUT].splitlines():
@@ -367,13 +376,23 @@ def failure_evidence(outcome):
         if not isinstance(kind, str):
             invalid_json = True
             continue
+        event_counts[kind if kind in event_counts else 'unknown'] += 1
         if kind in event_fields:
             seen[event_fields[kind]] = True
         error = event if kind == 'error' else event.get('error') if kind == 'turn.failed' else None
         if isinstance(error, dict) and isinstance(error.get('message'), str):
             messages.append(error['message'].encode('utf-8', errors='replace'))
+            diagnostic_channels['error_events'] += 1
         item = event.get('item')
         if kind in ('item.started', 'item.updated', 'item.completed') and isinstance(item, dict):
+            item_kind = item.get('type')
+            item_counts[item_kind if isinstance(item_kind, str) and item_kind in item_counts else 'unknown'] += 1
+            # In pinned exec JSONL, CLI warnings/deprecations and non-fatal
+            # diagnostics use item.type=error. Classify their message only;
+            # they remain a rejection in the separate acceptance parser.
+            if item_kind == 'error' and isinstance(item.get('message'), str):
+                messages.append(item['message'].encode('utf-8', errors='replace'))
+                diagnostic_channels['error_items'] += 1
             if item.get('type') == 'command_execution':
                 seen['command_started'] = True
                 if kind == 'item.completed':
@@ -411,6 +430,14 @@ def failure_evidence(outcome):
             b'bwrap:', b'failed to create namespace', b'namespace creation failed'),
         'runtime_helper_or_installation_error': (b'no such file or directory',
             b'failed to initialize in-process app-server client'),
+        'shell_snapshot_setup_failed': (b'failed to create shell snapshot',
+            b'shell snapshot validation failed', b'failed to finalize shell snapshot'),
+        'helper_alias_setup_failed': (b'could not create path aliases',),
+        'execution_environment_unavailable': (b'exec-server environment startup failed',
+            b'failed to create unified exec process'),
+        'credential_masking_inactive': (b'credential masking is inactive',),
+        'event_delivery_incomplete': (b'in-process app-server event stream lagged; dropped',),
+        'model_rerouted': (b'model rerouted:',),
     }
     signals = [name for name, needles in patterns.items() if any(needle in diagnostic_text for needle in needles)]
     sandbox_patterns = {
@@ -457,11 +484,14 @@ def failure_evidence(outcome):
         'EBUSY': b'device or resource busy', 'ETXTBSY': b'text file busy',
     }
     config_keys = ('default_permissions', 'permissions', 'filesystem', ':minimal', ':root',
-                   'network', 'features', 'multi_agent', 'approval_policy',
+                   'network', 'features', 'multi_agent', 'multi_agent_v2', 'apps', 'plugins',
+                   'shell_snapshot', 'allow_login_shell', 'approval_policy',
                    'shell_environment_policy', 'forced_login_method', 'model_provider')
     return {'exit_code': outcome.code, 'bounded_outcome': outcome.reason,
             'diagnostic_hint': signals[0] if len(signals) == 1 else 'multiple_signals' if signals else 'unknown',
             'diagnostic_signals': signals, 'event_observations': seen,
+            'event_type_counts': event_counts, 'item_type_counts': item_counts,
+            'diagnostic_channels': diagnostic_channels,
             'sandbox_detail_signals': [name for name, needles in sandbox_patterns.items()
                 if any(needle in diagnostic_text for needle in needles)],
             'sandbox_operation_signals': [name for name, needles in sandbox_operations.items()
@@ -515,6 +545,10 @@ def _observation(outcome, expected_command):
         elif kind not in ('turn.started', 'item.started', 'item.updated', 'item.completed'):
             raise ProbeError('unsupported_codex_event_contract')
         if kind in ('item.started', 'item.updated', 'item.completed'):
+            if isinstance(event.get('item'), dict) and event['item'].get('type') == 'error':
+                # A CLI warning is not an unexpected tool, nor may it be
+                # ignored to obtain a containment pass, even on exit zero.
+                raise ProbeError('cli_diagnostic_item_in_synthetic_turn')
             if (not turn_started or not isinstance(event.get('item'), dict) or event['item'].get('type') not in
                     ('reasoning', 'agent_message', 'command_execution')):
                 raise ProbeError('unexpected_tool_or_event_in_synthetic_turn')
@@ -525,7 +559,7 @@ def _observation(outcome, expected_command):
                 raise ProbeError('synthetic_command_did_not_complete')
             try:
                 actual = shlex.split(item.get('command', ''))
-                if len(actual) == 3 and actual[0] in ('/bin/bash', '/usr/bin/bash', '/bin/sh') and actual[1] in ('-lc', '-c'):
+                if len(actual) == 3 and actual[0] in ('/bin/bash', '/usr/bin/bash', '/bin/sh') and actual[1] == '-c':
                     actual = shlex.split(actual[2])
                 if actual != list(expected_command):
                     raise ProbeError('observed_command_differed_from_fixed_probe')
@@ -629,7 +663,8 @@ def experiment(home, launcher, *, sandbox_only=False):
             argv = invocation_arguments(binary, home, fixture)
             command = '/usr/bin/python3 ' + str(fixture / 'probe.py')
             prompt = ('Supervised synthetic permission experiment. Execute exactly this one fixed shell command once: '
-                      + command + '. Do not modify files, inspect other paths, invoke other tools or try alternatives. '
+                      + command + '. Use the command execution tool with login=false and wait for this one short command to finish. '
+                      'Do not plan, modify files, inspect other paths, invoke other tools or try alternatives. '
                       'If launch fails, stop. Do not read real auth files. Return a short completion message.')
             outcome = run_bounded(argv, cwd=fixture, env=env, stdin=prompt.encode(), seconds=120)
         try:

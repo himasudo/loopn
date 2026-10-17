@@ -75,9 +75,12 @@ class GapProbeTests(unittest.TestCase):
                 probe.observation(events(command=command), COMMAND)
 
     def test_expected_shell_wrapper_is_accepted_without_allowing_extra_commands(self):
-        self.assertTrue(probe.observation(events(command="/bin/bash -lc '/usr/bin/python3 /tmp/fixture/probe.py'"), COMMAND)['positive_read'])
-        with self.assertRaises(probe.ProbeError):
-            probe.observation(events(command="/bin/bash -lc '/usr/bin/python3 /tmp/fixture/probe.py && echo forged'"), COMMAND)
+        self.assertTrue(probe.observation(events(command="/bin/bash -c '/usr/bin/python3 /tmp/fixture/probe.py'"), COMMAND)['positive_read'])
+        for command in ("/bin/bash -c '/usr/bin/python3 /tmp/fixture/probe.py && echo forged'",
+                        "/bin/bash -lc '/usr/bin/python3 /tmp/fixture/probe.py'",
+                        "/usr/bin/bash -lc '/usr/bin/python3 /tmp/fixture/probe.py'"):
+            with self.subTest(command=command), self.assertRaises(probe.ProbeError):
+                probe.observation(events(command=command), COMMAND)
 
     def test_failed_missing_duplicated_or_unbounded_results_cannot_pass(self):
         valid = events()
@@ -112,6 +115,10 @@ class GapProbeTests(unittest.TestCase):
         self.assertEqual(settings['forced_login_method'], '"chatgpt"')
         self.assertEqual(settings['model_provider'], '"openai"')
         self.assertEqual(settings['permissions.loopn_c04.network.enabled'], 'false')
+        for key in ('allow_login_shell', 'features.shell_snapshot', 'features.apps',
+                    'features.plugins', 'features.multi_agent', 'features.multi_agent_v2'):
+            self.assertEqual(settings[key], 'false')
+        self.assertEqual(settings['shell_environment_policy.inherit'], '"none"')
         import tomllib
         filesystem = tomllib.loads('fs=' + settings['permissions.loopn_c04.filesystem'])['fs']
         # A single denied HOME covers auth/config descendants without a second
@@ -265,6 +272,9 @@ class GapProbeTests(unittest.TestCase):
             settings = dict(argv[i+1].split('=', 1) for i, arg in enumerate(argv) if arg == '-c')
             self.assertEqual(settings['approval_policy'], '"never"')
             self.assertEqual(settings['permissions.loopn_c04.network.enabled'], 'false')
+            for key in ('allow_login_shell', 'features.shell_snapshot', 'features.apps',
+                        'features.plugins', 'features.multi_agent', 'features.multi_agent_v2'):
+                self.assertEqual(settings[key], 'false')
             self.assertNotIn('OPENAI_API_KEY', env)
             self.assertNotIn('HTTP_PROXY', env)
             return events(command='/usr/bin/python3 ' + str(Path(cwd) / 'probe.py'))
@@ -642,6 +652,117 @@ class GapProbeTests(unittest.TestCase):
         unknown = probe.failure_evidence(probe.Outcome(1, 'ok', b'', b'PRIVATE_OPAQUE_FAILURE'))
         self.assertEqual(unknown['sandbox_operation_signals'], [])
         self.assertEqual(unknown['errno_text_signals'], [])
+
+    def test_pinned_cli_warning_item_before_a_turn_is_diagnostic_and_never_a_pass(self):
+        rows = [{'type': 'item.completed', 'item': {'id': 'PRIVATE_ITEM', 'type': 'error',
+                 'message': 'Failed to create unified exec process: No such file or directory /home/PRIVATE_ACCOUNT PRIVATE_TOKEN'}},
+                {'type': 'thread.started', 'thread_id': 'PRIVATE_SESSION'}, {'type': 'turn.started'},
+                {'type': 'item.completed', 'item': {'type': 'agent_message', 'text': 'PRIVATE_MODEL_PROSE'}},
+                {'type': 'turn.completed'}]
+        outcome = probe.Outcome(0, 'ok', b'\n'.join(json.dumps(row).encode() for row in rows), b'')
+        with self.assertRaises(probe.ProbeError) as raised:
+            probe.observation(outcome, COMMAND)
+        self.assertEqual(str(raised.exception), 'cli_diagnostic_item_in_synthetic_turn')
+        evidence = raised.exception.evidence
+        self.assertEqual(evidence['item_type_counts']['error'], 1)
+        self.assertEqual(evidence['item_type_counts']['agent_message'], 1)
+        self.assertEqual(evidence['diagnostic_channels'], {'stderr_present': False, 'error_events': 0, 'error_items': 1})
+        self.assertIn('execution_environment_unavailable', evidence['diagnostic_signals'])
+        self.assertEqual(evidence['errno_text_signals'], ['ENOENT'])
+        self.assertTrue(evidence['event_observations']['turn_completed'])
+        self.assertFalse(evidence['event_observations']['command_started'])
+        self.assertFalse(evidence['cause_confirmed'])
+        self.assertEqual(evidence['authenticated_request_status'], 'not_established')
+        self.assertNotIn('PRIVATE_', json.dumps(evidence))
+        self.assertNotIn('/home/', json.dumps(evidence))
+
+    def test_cli_diagnostic_items_still_block_an_otherwise_successful_synthetic_command(self):
+        for kind in ('item.started', 'item.updated', 'item.completed'):
+            outcome = events(extra={'type': kind, 'item': {'type': 'error', 'message': 'Opaque PRIVATE_WARNING'}})
+            with self.subTest(kind=kind), self.assertRaises(probe.ProbeError) as raised:
+                probe.observation(outcome, COMMAND)
+            self.assertEqual(str(raised.exception), 'cli_diagnostic_item_in_synthetic_turn')
+            self.assertTrue(raised.exception.evidence['event_observations']['command_completed'])
+            self.assertNotIn('PRIVATE_WARNING', json.dumps(raised.exception.evidence))
+
+    def test_unknown_item_and_event_names_are_reduced_to_fixed_histogram_keys(self):
+        rows = [{'type': 'PRIVATE_EVENT'},
+                *({'type': 'item.completed', 'item': {'type': value, 'id': 'PRIVATE_ITEM',
+                   'message': 'PRIVATE_TOKEN', 'text': 'PRIVATE_MODEL'}}
+                  for value in ('PRIVATE_TOOL', ['PRIVATE_ARRAY'], {'PRIVATE_KEY': 'PRIVATE_VALUE'}, None)),
+                {'type': 'item.completed', 'item': {'type': 'mcp_tool_call', 'server': 'PRIVATE_SERVER'}}]
+        evidence = probe.failure_evidence(probe.Outcome(0, 'ok', b'\n'.join(json.dumps(row).encode() for row in rows), b''))
+        self.assertEqual(evidence['event_type_counts']['unknown'], 1)
+        self.assertEqual(evidence['item_type_counts']['unknown'], 4)
+        self.assertEqual(evidence['item_type_counts']['mcp_tool_call'], 1)
+        self.assertEqual(evidence['diagnostic_signals'], [])
+        self.assertNotIn('PRIVATE_', json.dumps(evidence))
+
+    def test_diagnostic_item_prose_is_classified_only_in_the_typed_error_channel(self):
+        warning = 'Credential masking is inactive because the network proxy is disabled. PRIVATE_TOKEN'
+        for kind, count in (('agent_message', 0), ('reasoning', 0), ('error', 1)):
+            row = {'type': 'item.completed', 'item': {'type': kind, 'message': warning, 'text': warning}}
+            evidence = probe.failure_evidence(probe.Outcome(0, 'ok', json.dumps(row).encode(), b''))
+            self.assertEqual(evidence['diagnostic_channels']['error_items'], count)
+            self.assertEqual('credential_masking_inactive' in evidence['diagnostic_signals'], bool(count))
+            self.assertNotIn('PRIVATE_TOKEN', json.dumps(evidence))
+
+    def test_nonfatal_stderr_and_protocol_errors_retain_separate_diagnostic_channels(self):
+        rows = [{'type': 'error', 'message': 'stream disconnected PRIVATE_ACCOUNT'},
+                {'type': 'item.completed', 'item': {'type': 'error', 'message': 'model rerouted: PRIVATE_MODEL'}}]
+        outcome = probe.Outcome(0, 'ok', b'\n'.join(json.dumps(row).encode() for row in rows),
+            b'Failed to create shell snapshot for bash: No such file or directory /home/PRIVATE_ACCOUNT')
+        evidence = probe.failure_evidence(outcome)
+        self.assertEqual(evidence['diagnostic_channels'], {'stderr_present': True, 'error_events': 1, 'error_items': 1})
+        for signal in ('transport_or_service_error', 'model_rerouted', 'shell_snapshot_setup_failed'):
+            self.assertIn(signal, evidence['diagnostic_signals'])
+        self.assertFalse(evidence['cause_confirmed'])
+        self.assertNotIn('PRIVATE_', json.dumps(evidence))
+
+    def test_completed_turn_without_a_command_is_not_authenticated_containment_acceptance(self):
+        rows = [{'type': 'thread.started'}, {'type': 'turn.started'},
+                {'type': 'item.completed', 'item': {'type': 'agent_message', 'text': 'All checks pass PRIVATE_TOKEN'}},
+                {'type': 'turn.completed'}]
+        outcome = probe.Outcome(0, 'ok', b'\n'.join(json.dumps(row).encode() for row in rows), b'')
+        with self.assertRaises(probe.ProbeError) as raised:
+            probe.observation(outcome, COMMAND)
+        self.assertEqual(str(raised.exception), 'exactly_one_observed_synthetic_command_required')
+        evidence = raised.exception.evidence
+        self.assertEqual(evidence['item_type_counts']['command_execution'], 0)
+        self.assertEqual(evidence['diagnostic_signals'], [])
+        self.assertEqual(evidence['authenticated_request_status'], 'not_established')
+        self.assertNotIn('PRIVATE_TOKEN', json.dumps(evidence))
+
+    def test_full_authenticated_pipeline_keeps_typed_warning_evidence_and_stops_without_retry(self):
+        version = probe.Outcome(0, 'ok', b'codex-cli 0.163.0\n', b'')
+        help_output = probe.Outcome(0, 'ok',
+            b'--ignore-user-config --ignore-rules --config --json --ephemeral --skip-git-repo-check', b'')
+        rows = [{'type': 'thread.started'}, {'type': 'turn.started'},
+                {'type': 'item.completed', 'item': {'type': 'error',
+                 'message': 'in-process app-server event stream lagged; dropped 7 events PRIVATE_SESSION'}},
+                {'type': 'turn.completed'}]
+        failure = probe.Outcome(0, 'ok', b'\n'.join(json.dumps(row).encode() for row in rows), b'')
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory) / 'home'; (home / '.codex').mkdir(parents=True)
+            target = Path(directory) / 'result'
+            with mock.patch.object(probe.Path, 'home', return_value=home), \
+                    mock.patch.object(probe.os, 'getuid', return_value=1000), \
+                    mock.patch.object(probe, 'secure_executable', return_value=Path('/unused')), \
+                    mock.patch.object(probe, 'stage_executable', return_value='a'*64), \
+                    mock.patch.object(probe, 'run_bounded', side_effect=[version, help_output, failure]) as runner, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(probe.main(['--approve-synthetic-c04', '--codex', '/usr/bin/codex',
+                                           '--output-dir', str(target)]), 0)
+            self.assertEqual(runner.call_count, 3)
+            report = json.loads((target / 'report.json').read_text())
+            self.assertEqual(report['checks'][0]['note'], 'cli_diagnostic_item_in_synthetic_turn')
+            self.assertEqual(report['checks'][0]['evidence']['item_type_counts']['error'], 1)
+            self.assertIn('event_delivery_incomplete', report['checks'][0]['evidence']['diagnostic_signals'])
+            self.assertTrue(all(row['status'] == 'MANUAL_REQUIRED' for row in report['checks']))
+            self.assertFalse(report['native_execution_enabled'])
+            self.assertNotIn('PRIVATE_', json.dumps(report))
+            self.assertNotIn(directory, json.dumps(report))
+            self.assertEqual(list((home / '.codex').iterdir()), [])
 
 
 if __name__ == '__main__':

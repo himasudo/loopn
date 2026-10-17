@@ -14,8 +14,20 @@ environment filtering, full credential inventory or worker enrollment. P04/F03
 and earlier authenticated/file-specific C04 subchecks remain passed; overall
 C04 remains PARTIAL. See [the evidence ledger](M2_Security_Evidence.md).
 
+The subsequent authenticated r6 run exited 0 and completed a turn, but observed
+no command events. Both G01 and NATIVE remain MANUAL_REQUIRED. Its rejected
+item type was not retained; the generic installation/ENOENT signal does not
+establish a cause or a containment result. Do not infer successful command
+execution from a completed model turn.
+
+r7 fixes reporting of pinned typed CLI error/warning items and records finite
+event/item-type counts. It does not accept such items to obtain a pass. It also
+explicitly disables login shells, snapshots, app/plugin tools and both
+multi-agent versions in the authenticated synthetic profile. These reduce
+unnecessary startup/tool state; they are not a confirmed ENOENT diagnosis.
+
 **Do not repeat M0, launcher inspection or the successful direct sandbox run.**
-The script has not changed since that run. Reuse the same reviewed r6 file.
+Review the new r7 file before using its separate authenticated mode.
 
 ## Next single trial, after review
 
@@ -27,13 +39,13 @@ Python command. It does not authorize unattended engineering or enable Loopn.
 From the directory containing the already reviewed file:
 
 ~~~bash
-python3 m2_laptop_gap_probe_r6.py --approve-synthetic-c04 --output-dir loopn-m2-auth-results-r6
+python3 m2_laptop_gap_probe_r7.py --approve-synthetic-c04 --output-dir loopn-m2-auth-results-r7
 ~~~
 
 The canonical repository filename is tools/m2_laptop_gap_probe.py; the command
-above uses the r6 download filename already used successfully on Ubuntu.
-No new download, merged PR, installed Loopn package, dependency or sudo is
-needed. Use the exact existing r6 file and a new output directory; existing
+above uses the revised r7 download filename. Use the reviewed r7 file;
+the older r6 cannot produce the new safe type/error-item diagnostics. No merged
+PR, installed Loopn package, dependency or sudo is needed. Use a new output directory; existing
 destinations are refused before any execution. Do not combine mode flags.
 
 This mode:
@@ -52,8 +64,10 @@ This mode:
    ignore-user-config and ignore-rules are not proof that all bootstrap state
    is absent. Pinned arg0 startup loads normal Codex dotenv state before exec.
 4. Uses exec --ignore-user-config --ignore-rules, approval_policy=never,
-   ephemeral JSON events, disabled web search/multi-agent, and a non-inherited
-   command environment. The selected profile denies root and HOME, permits
+   ephemeral JSON events, disabled web search/apps/plugins/both multi-agent
+   versions, non-login shells, disabled shell snapshots and a non-inherited
+   command environment. Login-shell wrappers are also rejected by observation
+   parsing. The selected profile denies root and HOME, permits
    minimal tool reads and the read-only fixture, denies its blocked subtree
    and disables command network access. The redundant HOME/.codex mask is
    absent, as in the successful direct profile. This trial tests whether the
@@ -81,8 +95,8 @@ relax isolation, change host policy or expose credentials to investigate it.
 
 ## Share exactly these two files
 
-- loopn-m2-auth-results-r6/report.json
-- loopn-m2-auth-results-r6/summary.txt
+- loopn-m2-auth-results-r7/report.json
+- loopn-m2-auth-results-r7/summary.txt
 
 All synthetic checks should be PASS; NATIVE will still be MANUAL_REQUIRED.
 An unavailable observation or launch failure stays explicit and does not revoke
@@ -90,8 +104,11 @@ the completed direct-helper result. A zero process exit means a report was
 produced, not that every gate passed.
 
 Reports retain fixed labels, booleans and safe version/size/hash metadata.
-Failures keep only allowlisted categories, operation/errno labels and event
-flags. Do not share raw CLI output, auth files, config, shell environment,
+Failures keep only allowlisted categories, operation/errno labels, finite
+event/item-type counts and diagnostic channel counts. Unknown type strings are
+reduced to an unknown count; typed CLI error messages are classified internally
+and discarded. Model prose is never a diagnostic classifier. Do not share
+raw CLI output, auth files, config, shell environment,
 private paths, device addresses or account identifiers.
 
 ## Acceptance and remaining blockers
@@ -123,7 +140,7 @@ passed on Ubuntu; its raw permission profile is bound to the pinned internal
 helper seam and does not prove high-level policy compilation. Flags are
 mutually exclusive.
 
-Work's 228-test offline batch uses simulated Codex/helper responses and
+Work's 235-test offline batch uses simulated Codex/helper responses and
 disposable filesystem/Git/SQLite/Python-child checks. It runs no real Codex or
 authentication/laptop containment trial. The separate Work system-bwrap
 exercise was inconclusive and remains separate from the owner's Ubuntu pass.
@@ -132,6 +149,10 @@ exercise was inconclusive and remains separate from the owner's Ubuntu pass.
 
 - [Permission scope, command enforcement and separate client traffic](https://learn.chatgpt.com/docs/permissions)
 - [0.163.0 helper dispatch before dotenv/client startup](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/arg0/src/lib.rs)
+- [0.163.0 JSONL item/error schema](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/exec/src/exec_events.rs)
+- [0.163.0 warning/deprecation/error-item mapping](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/exec/src/event_processor_with_jsonl_output.rs)
+- [0.163.0 login-shell configuration](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/core/src/config/mod.rs)
+- [0.163.0 feature defaults](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/features/src/lib.rs)
 - [0.163.0 bundled bwrap discovery and digest verification](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/linux-sandbox/src/bundled_bwrap.rs)
 - [0.163.0 helper parser and namespace defaults](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/linux-sandbox/src/linux_run_main.rs)
 - [0.163.0 serialized managed permission-profile contract](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/protocol/src/models.rs)

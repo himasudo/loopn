@@ -16,11 +16,19 @@ executable enrollment grant. Native execution remains disabled.
 | r6 synthetic filesystem boundary | PASS within scope | Readable control, HOME-directory denial, nested-directory denial, symlink-to-HOME denial, proc-root alias denial and unchanged host canaries all passed. This supersedes the inconclusive earlier direct-directory attempt for this profile. It does not yet prove authenticated high-level exec policy compilation or full credential inventory. |
 | r6 direct command-network observations | PASS within scope | Private network namespace, IPv4/IPv6 absence of external routes and UDP route-selection denial passed. No network payload was sent. These observations do not establish authenticated model transport or every possible egress path. |
 
-The latest report has **11 PASS, 0 FAIL, 0 SKIP and 1 MANUAL_REQUIRED**. The
+The r6 direct report has **11 PASS, 0 FAIL, 0 SKIP and 1 MANUAL_REQUIRED**. The
 remaining entry is NATIVE: actual rootless job identity, controller isolation,
 enrolled profile, descendant recovery and M2 end-to-end acceptance. Its
 authenticated_request_status is not_attempted and native_execution_enabled is
 false. **Overall C04 remains PARTIAL**, with the completed subchecks credited.
+
+The later authenticated r6 report has **2 MANUAL_REQUIRED** entries. The
+process exited 0 within its bound and emitted thread/turn start and turn
+completion, but no command events. Its generic unexpected-item rejection and
+installation/ENOENT signal do not identify the rejected type or the native
+cause. There is no new authenticated containment result. The same executable
+and helper hashes were confirmed; helper setid bits remained absent. The
+successful direct result is retained separately in the machine-readable record.
 
 Provenance: owner-supplied r6 report.json and summary.txt, matching the displayed
 command and reported revision m2-gap-r6. Their hashes and safe observations are
@@ -51,8 +59,8 @@ credit for P04/F03 or the successful C04/direct-helper subchecks.
 ## Avoiding redundant laptop work
 
 Do not rerun M0, launcher metadata inspection or the completed r6 direct-helper
-test. The [next single opt-in trial](M2_Laptop_Gap_Probe.md) uses the existing
-r6 file's authenticated synthetic mode, after review. It reuses synthetic
+test. The [next single opt-in trial](M2_Laptop_Gap_Probe.md) uses the reviewed
+r7 file's authenticated synthetic mode. It reuses synthetic
 controls to test the different high-level client-to-command path; it is not
 a refresh of the completed direct-helper evidence. No unattended engineering
 or enrollment follows. Work continues deterministic tests and read-only
@@ -82,6 +90,15 @@ integration work without laptop access; its tests do not validate Ubuntu.
 - Work's separate system-bwrap mount exercise was inconclusive. Its result
   remains separate from both the 228 passing offline tests and the owner's
   successful r6 Ubuntu evidence.
+- The authenticated r6 report exposed missing diagnostic coverage. Pinned CLI
+  warnings/deprecations/non-fatal diagnostics can be item.type=error; the old
+  reporter ignored those messages and omitted type metadata. r7 retains safe
+  finite type counts and fixed error-item categories, keeping such items
+  disqualifying for a pass. The old rejected type cannot be reconstructed.
+- r7 explicitly disables login shells, shell snapshots, app/plugin tools and
+  both multi-agent versions in the synthetic authenticated profile. This
+  avoids unnecessary startup/tool state without weakening filesystem/network
+  boundaries. It is not claimed as the confirmed cause of the older ENOENT.
 
 See the guide's pinned-source references. Current permission documentation
 separates sandboxed commands from model/authentication/client service traffic;

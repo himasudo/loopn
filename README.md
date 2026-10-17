@@ -13,7 +13,7 @@ pinned Codex JSONL/report ingestion. Subsequent increments add exact-revision CI
 policy and a durable publication/reconciliation protocol with fixture transports.
 The read-only CI collector, advisory history importer and separately reviewed
 opt-in laptop feasibility tool bring the complete offline Work batch to
-**228 tests**, including all 40 unchanged
+**235 tests**, including all 40 unchanged
 M1 regressions. Native agent execution, verification and publication remain
 unavailable; recorded results cannot establish laptop security or authorize live
 publication. See [M2 scope and gates](docs/M2.md) and the
@@ -24,10 +24,14 @@ also passed all 11 scoped checks: the fixed payload, synthetic read/denial and
 alias controls, private network namespace/routes and unchanged host canaries.
 C04 remains partially verified because this run used no authentication or model
 client. The [security ledger](docs/M2_Security_Evidence.md) preserves those
-completed checks. The [next opt-in trial](docs/M2_Laptop_Gap_Probe.md) uses the
-same reviewed r6 script for one bounded authenticated synthetic session. Do not
-repeat M0, launcher inspection or the successful direct sandbox run. Neither
-the report nor that later trial enables the native worker.
+completed checks. The subsequent authenticated r6 turn completed without an
+observed command; it remains inconclusive. The r7 reporter now preserves safe
+event/item-type counts and typed CLI diagnostic categories without accepting
+them as passes. Its authenticated synthetic profile explicitly disables login
+shells, snapshots and unnecessary app/plugin/multi-agent surfaces. See the
+[single opt-in trial](docs/M2_Laptop_Gap_Probe.md), after review. Do not repeat
+M0, launcher inspection or the successful direct sandbox run. Neither the
+report nor a synthetic trial enables the native worker.
 
 Run the complete offline batch from the repository root on Python 3.11+:
 
