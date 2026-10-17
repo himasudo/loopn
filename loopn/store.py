@@ -417,21 +417,28 @@ class Controller:
         return [dict(row) for row in self.db.execute("SELECT * FROM " + table)]
 
     def backup(self, destination):
-        """Consistent UNENCRYPTED SQLite snapshot; caller must supply encrypted storage."""
+        """Consistent UNENCRYPTED SQLite snapshot. Store only on encrypted media."""
         dest = Path(destination).expanduser().absolute()
         if dest.exists() or dest == self.path:
             raise Conflict("backup destination exists")
         fd = os.open(dest, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        os.close(fd)
         try:
-            # sqlite3.backup preserves a consistent view while the source uses WAL.
-            target = sqlite3.connect("/proc/self/fd/" + str(fd))
+            target = sqlite3.connect(dest)
             try:
                 self.db.backup(target)
             finally:
                 target.close()
-            os.fsync(fd)
+            sync_fd = os.open(dest, os.O_RDONLY | os.O_NOFOLLOW)
+            try:
+                os.fsync(sync_fd)
+            finally:
+                os.close(sync_fd)
+            dir_fd = os.open(dest.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
         except BaseException:
             os.unlink(dest)
             raise
-        finally:
-            os.close(fd)
