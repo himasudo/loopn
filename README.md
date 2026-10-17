@@ -2,20 +2,29 @@
 
 Private, self-hosted engineering orchestration for an owner-operated Ubuntu machine.
 
-## M1 — durable local core (in progress)
+M1's durable local core is merged. Its **40-test suite passed on the owner's
+Ubuntu laptop** on 17 October 2026; the original core and regression tests are
+retained unchanged.
 
-This branch introduces a **local data foundation**, not an agent runner or dashboard. It implements SQLite WAL and transactional events, project and policy identities, validated phase manifests, version-bound phase decisions, one active *fake* attempt globally, durable synthetic operation intents/outbox, cancellation states, restart reconciliation, and consistent SQLite snapshots.
+M2 is being added in reviewable increments. The first provides detached,
+bounded source snapshots, immutable Git tree identities, controller-owned Git
+plumbing, conservative candidate gates, independent verification contracts and
+pinned Codex JSONL/report ingestion. Native agent execution remains unavailable;
+recorded adapter results cannot establish laptop security or authorize live
+publication. See [M2 scope and gates](docs/M2.md).
 
-**No Codex, GitHub API, shell command, HTTP listener, cloud service or real engineering job is invoked.** The M1 fake adapter does not provide owner authentication or an agent security boundary.
-
-### Run all offline tests together
-
-On Python 3.11+ from the repository root:
+Run the complete offline batch from the repository root on Python 3.11+:
 
 ```bash
 python3 -m unittest discover -s tests -v
 ```
 
-No additional packages, tokens, sudo, network access, or model calls are required. The tests use temporary SQLite databases only. **Observed on Ubuntu (17 Oct 2026):** the initial 33 tests passed in 1.225 seconds, no failures/errors. **The expanded 40-test hardening suite has not yet been executed.** This is local-only fake-adapter evidence, not a release authorization.
+No Python dependencies, credentials, sudo, network, containers or model calls
+are required. The M2 Git-object comparison uses the installed system Git in
+disposable private fixtures. Verification command results are recorded fixtures;
+repository build/test commands are never executed by that adapter.
 
-See [M1 notes](docs/M1.md) for pending recovery and security gates.
+No automatic merging, paid API fallback, infrastructure provisioning, laptop
+security-policy change or EPYC test is implemented.
+
+[M1 implementation and Ubuntu evidence](docs/M1.md)
