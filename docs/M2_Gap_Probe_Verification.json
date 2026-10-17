@@ -1,12 +1,12 @@
 {
   "schema": "loopn.work-verification.v1",
-  "recorded_at_utc": "2026-10-17T16:53:02.787393+00:00",
+  "recorded_at_utc": "2026-10-17T17:14:49.537460+00:00",
   "environment": "ChatGPT Work; not owner Ubuntu",
   "command": "python3 -m unittest discover -s tests -v",
   "result": "PASS",
-  "total_tests": 225,
+  "total_tests": 228,
   "unchanged_m1_tests": 40,
-  "m2_tests": 185,
+  "m2_tests": 188,
   "source_sha256": {
     "loopn/__init__.py": "a3ddcfa61d6785823e60fad3858204d6c58adb801b3ba798553a7c452bd608ef",
     "loopn/engineering/__init__.py": "388259fcc7b4bbaa52f8c099efd0b16b3610ad458153f4cbdc55ccf7d9e4894d",
@@ -27,11 +27,11 @@
     "tests/test_collector.py": "8e3932c56123abe6b13fd1037cbca6b4731e115bcb9da28606e6a9d667a3ec53",
     "tests/test_engineering.py": "03f8572b28f4af7896aae6607a3e922804e206fd8e708239ef63c2ec10ec142c",
     "tests/test_history.py": "a435a31d011e635a69fd62404e41d65d463d68c8434b2b952888436563887acb",
-    "tests/test_m2_gap_probe.py": "1c55a425802c9c8f8acf8dc5c15fd622312c9469c950330f57483947bedef08c",
+    "tests/test_m2_gap_probe.py": "64bb64ea7e1ea5e1cbb27f71cd980c3b21e3605c5e10901dd4e3611db949c43d",
     "tests/test_publication.py": "78f2df57d45708c71ebaeee7d9599c629a7b70e314b97522183244d3ed348773",
     "tests/test_store.py": "e0f09b698ecdad20b20638e3754974ecaf1719fc6d33f8cd94782af22f9eadf1",
     "tools/__init__.py": "d9517012f522d308d606c796ee510a8d40c0dd3779e2caede0dbdaaaf781b79c",
-    "tools/m2_laptop_gap_probe.py": "738d9bf086f9edf0d1c0b872d2b3e999540e8491bfbe1b7e3db13def1a44f831"
+    "tools/m2_laptop_gap_probe.py": "eec3c1e25020985e93d362484da63f0f93c88406e61f092912e1990299ef095d"
   },
   "unchanged_m1_git_blob_ids": {
     "loopn/store.py": "2616691717ff5af914d053a5a3614c38b2c71a1c",
@@ -64,21 +64,22 @@
   "paid_services_started": false,
   "latest_owner_gap_result": {
     "status": "MANUAL_REQUIRED",
-    "probe_revision": "m2-gap-r4",
-    "scope": "Owner Ubuntu; no new C04 verdict",
-    "note": "bounded_codex_turn_did_not_complete",
+    "probe_revision": "m2-gap-r5",
+    "scope": "Owner Ubuntu authentication-free direct helper; no new C04 verdict",
+    "note": "direct_sandbox_probe_did_not_complete",
     "exit_code": 1,
     "bounded_outcome": "ok",
     "diagnostic_hint": "sandbox_startup_failed",
     "stdout_bytes": 0,
-    "stderr_bytes": 520,
-    "any_thread_turn_command_event_observed": false,
-    "copy_version_and_required_exec_flags_passed": true,
-    "authenticated_request_started": null,
+    "stderr_bytes": 64,
+    "bundled_helper_present_and_staged": true,
+    "staged_helper_setid_bits": false,
+    "authenticated_request_started": false,
     "cause_confirmed": false,
     "directory_denial_result": "not_established",
-    "identified_tool_defect": "Executable-only staging omits the relatively discovered bundled bwrap helper; actual laptop cause still unconfirmed",
-    "next_local_action": "Authentication-free direct helper probe with empty CODEX_HOME and PATH; no authenticated retry",
+    "identified_tool_defect": "Redundant HOME/.codex deny below read-only HOME mask in pinned 0.163.0 parent-first mask order",
+    "correction": "Keep entire HOME denied; remove only redundant child mask in both probe modes",
+    "next_local_action": "Authentication-free direct helper probe with unchanged strict acceptance; no model retry or host policy change",
     "new_owner_trial_performed_in_work": false
   },
   "pinned_cli_source_review": {
@@ -91,7 +92,10 @@
       "Pinned JSON error events contain free-text messages; classify internally and retain fixed signals only",
       "Bundled bwrap fallback is relative to the executable and verifies its compiled digest where present",
       "The arg0 codex-linux-sandbox dispatch precedes dotenv, normal config and authentication loading",
-      "Direct helper accepts a tagged managed permission-profile with restricted filesystem and network; this is not proof of high-level config compilation"
+      "Direct helper accepts a tagged managed permission-profile with restricted filesystem and network; this is not proof of high-level config compilation",
+      "Literal child denies are retained rather than coverage-deduplicated",
+      "Parent-first directory masks remount the parent read-only before nested masks attempt mount-target creation",
+      "Single HOME deny retains credential descendant coverage and avoids the redundant child mount; native confirmation remains open"
     ]
   },
   "prior_owner_launcher_result": {
@@ -120,5 +124,48 @@
     "directory_denial_result": "not_established",
     "reporting_correction": "Fixed diagnostic categories and event booleans; no security or argv changes",
     "new_owner_trial_performed_in_work": false
+  },
+  "prior_owner_sandbox_result": {
+    "status": "MANUAL_REQUIRED",
+    "probe_revision": "m2-gap-r4",
+    "scope": "Owner Ubuntu; no new C04 verdict",
+    "note": "bounded_codex_turn_did_not_complete",
+    "exit_code": 1,
+    "bounded_outcome": "ok",
+    "diagnostic_hint": "sandbox_startup_failed",
+    "stdout_bytes": 0,
+    "stderr_bytes": 520,
+    "any_thread_turn_command_event_observed": false,
+    "copy_version_and_required_exec_flags_passed": true,
+    "authenticated_request_started": null,
+    "cause_confirmed": false,
+    "directory_denial_result": "not_established",
+    "identified_tool_defect": "Executable-only staging omits the relatively discovered bundled bwrap helper; actual laptop cause still unconfirmed",
+    "next_local_action": "Authentication-free direct helper probe with empty CODEX_HOME and PATH; no authenticated retry",
+    "new_owner_trial_performed_in_work": false
+  },
+  "work_system_bwrap_mount_exercise": {
+    "scope": "Work only; not Ubuntu acceptance",
+    "cases": [
+      {
+        "case": "redundant_child_mask",
+        "exit_code": 1,
+        "bounded_outcome": "ok",
+        "operations": [],
+        "errno_text_signals": [
+          "EPERM"
+        ]
+      },
+      {
+        "case": "single_parent_mask",
+        "exit_code": 1,
+        "bounded_outcome": "timeout",
+        "operations": [],
+        "errno_text_signals": [
+          "ENOENT"
+        ]
+      }
+    ],
+    "result": "INCONCLUSIVE; neither case is native Codex or Ubuntu acceptance"
   }
 }

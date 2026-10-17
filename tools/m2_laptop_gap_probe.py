@@ -29,7 +29,7 @@ import time
 
 
 PINNED_VERSION = '0.163.0'
-PROBE_REVISION = 'm2-gap-r5'
+PROBE_REVISION = 'm2-gap-r6'
 # The owner's trusted native 0.163.0 executable is 296,865,480 bytes.
 # This bounds temporary disk I/O; it is not a credential/sandbox trust rule.
 MAX_BINARY = 320 * 1024 * 1024
@@ -281,7 +281,9 @@ def sandbox_arguments(helper, home, fixture):
         {'path': {'type': 'special', 'value': {'kind': 'root'}}, 'access': 'deny'},
         {'path': {'type': 'special', 'value': {'kind': 'minimal'}}, 'access': 'read'},
     ]
-    for path, access in ((home, 'deny'), (home / '.codex', 'deny'), (fixture, 'read'),
+    # HOME already denies every descendant. 0.163.0 materializes both literal
+    # masks in depth order; a nested mask cannot mkdir under the frozen parent.
+    for path, access in ((home, 'deny'), (fixture, 'read'),
                          (fixture / 'blocked', 'deny')):
         entries.append({'path': {'type': 'path', 'path': str(path)}, 'access': access})
     profile = {'type': 'managed', 'network': 'restricted',
@@ -306,7 +308,8 @@ def kernel_userns_metadata():
 
 
 def config_arguments(home, fixture):
-    filesystem = {':root': 'deny', ':minimal': 'read', str(home): 'deny', str(home / '.codex'): 'deny', str(fixture): 'read',
+    # Match the direct profile: one HOME boundary, without redundant child masks.
+    filesystem = {':root': 'deny', ':minimal': 'read', str(home): 'deny', str(fixture): 'read',
                   str(fixture / 'blocked'): 'deny'}
     options = {'approval_policy': 'never', 'forced_login_method': 'chatgpt', 'model_provider': 'openai', 'web_search': 'disabled',
                'features.multi_agent': False, 'shell_environment_policy.inherit': 'none',
@@ -418,9 +421,40 @@ def failure_evidence(outcome):
         'uid_mapping_denied': (b'setting up uid map: permission denied',),
         'loopback_setup_failed': (b'loopback: failed rtm_newaddr', b'loopback: failed rtm_newlink'),
         'mount_setup_failed': (b'failed to mount', b'error mounting', b"can't bind mount",
-            b'creating mount namespace failed'),
+            b'creating mount namespace failed', b"can't mkdir", b"can't create file",
+            b"can't create symlink", b"can't make symlink"),
         'helper_option_incompatible': (b'unknown option', b'unrecognized option', b'invalid option'),
         'apparmor_reported': (b'apparmor',),
+    }
+    # Fixed pinned-source operation labels and C-locale errno text only. Do not
+    # return the matched line or capture the private path/account/FD arguments.
+    sandbox_operations = {
+        'create_parent_directories': (b"bwrap: can't mkdir parents for ",),
+        'create_directory': (b"bwrap: can't mkdir ", b'bwrap: creating directory '),
+        'create_file': (b"bwrap: can't create file ", b"bwrap: can't create tmpfile "),
+        'create_symlink': (b"bwrap: can't create symlink ", b"bwrap: can't make symlink "),
+        'resolve_source': (b"bwrap: can't find source path ", b"bwrap: can't get type of source "),
+        'bind_mount': (b"bwrap: can't bind mount ", b'bwrap: bind mount failed'),
+        'mount_proc': (b"bwrap: can't mount proc ",),
+        'mount_tmpfs': (b"bwrap: can't mount tmpfs ",),
+        'remount': (b'bwrap: remount ', b"bwrap: can't remount "),
+        'change_directory': (b'bwrap: chdir ', b"bwrap: can't chdir "),
+        'execute_payload': (b'bwrap: execvp ', b'bwrap: execv ', b"bwrap: can't exec "),
+        'create_namespace': (b'bwrap: creating new namespace failed', b'bwrap: unshare failed'),
+        'set_uid_map': (b'bwrap: setting up uid map',),
+        'set_gid_map': (b'bwrap: setting up gid map',),
+        'file_descriptor': (b'bwrap: invalid fd:', b"bwrap: can't stat fd "),
+        'syscall_filter': (b'bwrap: prctl(pr_set_seccomp)', b'bwrap: unable to set up system call filtering'),
+    }
+    errno_text = {
+        'EROFS': b'read-only file system', 'EACCES': b'permission denied',
+        'EPERM': b'operation not permitted', 'ENOENT': b'no such file or directory',
+        'EEXIST': b'file exists', 'ENOTDIR': b'not a directory',
+        'EINVAL': b'invalid argument', 'ENOSPC': b'no space left on device',
+        'ENOSYS': b'function not implemented', 'EOPNOTSUPP': b'operation not supported',
+        'ENOMEM': b'cannot allocate memory', 'EMFILE': b'too many open files',
+        'EBADF': b'bad file descriptor', 'ELOOP': b'too many levels of symbolic links',
+        'EBUSY': b'device or resource busy', 'ETXTBSY': b'text file busy',
     }
     config_keys = ('default_permissions', 'permissions', 'filesystem', ':minimal', ':root',
                    'network', 'features', 'multi_agent', 'approval_policy',
@@ -430,6 +464,9 @@ def failure_evidence(outcome):
             'diagnostic_signals': signals, 'event_observations': seen,
             'sandbox_detail_signals': [name for name, needles in sandbox_patterns.items()
                 if any(needle in diagnostic_text for needle in needles)],
+            'sandbox_operation_signals': [name for name, needles in sandbox_operations.items()
+                if any(needle in diagnostic_text for needle in needles)],
+            'errno_text_signals': [name for name, text in errno_text.items() if text in diagnostic_text],
             'configuration_key_signals': [key for key in config_keys if key.encode() in diagnostic_text]
                 if any(key in signals for key in ('configuration_load_error', 'unsupported_option_or_configuration')) else [],
             'invalid_json_observed': invalid_json,
@@ -599,7 +636,9 @@ def experiment(home, launcher, *, sandbox_only=False):
             result = sandbox_observation(outcome) if sandbox_only else observation(outcome, ('/usr/bin/python3', str(fixture / 'probe.py')))
         except ProbeError as error:
             raise ProbeError(str(error), {**error.evidence, 'pinned_version_confirmed': True,
-                'exec_flags_confirmed': not sandbox_only, 'staged_executable_sha256': binary_hash,
+                'exec_flags_confirmed': None if sandbox_only else True,
+                'exec_flags_check_scope': 'not_applicable_to_direct_helper' if sandbox_only else 'verified_for_this_exec_invocation',
+                'staged_executable_sha256': binary_hash,
                 'runtime_dependencies': dependencies, 'kernel_userns_policy': kernel_userns_metadata() if sandbox_only else {},
                 'authenticated_request_status': 'not_attempted' if sandbox_only else 'not_established'}) from None
         unchanged = True

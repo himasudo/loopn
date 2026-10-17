@@ -114,8 +114,15 @@ class GapProbeTests(unittest.TestCase):
         self.assertEqual(settings['permissions.loopn_c04.network.enabled'], 'false')
         import tomllib
         filesystem = tomllib.loads('fs=' + settings['permissions.loopn_c04.filesystem'])['fs']
-        self.assertEqual(filesystem['/private/home/.codex'], 'deny')
+        # A single denied HOME covers auth/config descendants without a second
+        # native mask that would need mkdir inside the read-only parent mask.
+        self.assertNotIn('/private/home/.codex', filesystem)
         self.assertEqual(filesystem['/private/home'], 'deny')
+        for private in ('/private/home/.codex/auth.json', '/private/home/.codex/config.toml',
+                        '/private/home/.codex/nested/profile', '/private/home/.ssh/private-key'):
+            literal_rules = [(Path(key), value) for key, value in filesystem.items() if not key.startswith(':')]
+            matches = [(len(root.parts), value) for root, value in literal_rules if Path(private).is_relative_to(root)]
+            self.assertEqual(max(matches)[1], 'deny')
         self.assertEqual(filesystem['/tmp/fixture'], 'read')
         self.assertEqual(filesystem['/tmp/fixture/blocked'], 'deny')
 
@@ -568,9 +575,73 @@ class GapProbeTests(unittest.TestCase):
                 probe.experiment(home, '/unused', sandbox_only=True)
             self.assertEqual(runner.call_count, 2)
             self.assertEqual(raised.exception.evidence['authenticated_request_status'], 'not_attempted')
+            self.assertIsNone(raised.exception.evidence['exec_flags_confirmed'])
+            self.assertEqual(raised.exception.evidence['exec_flags_check_scope'], 'not_applicable_to_direct_helper')
             self.assertIn('uid_mapping_denied', raised.exception.evidence['sandbox_detail_signals'])
             self.assertNotIn('PRIVATE_PATH', json.dumps(raised.exception.evidence))
             self.assertEqual(list((home / '.codex').iterdir()), [])
+
+    def test_both_probe_policies_have_a_single_home_mask_with_identical_denial_coverage(self):
+        import tomllib
+        home, fixture = Path('/home/synthetic'), Path('/tmp/fixture')
+        configured = tomllib.loads('\n'.join(probe.config_arguments(home, fixture)[1::2]))
+        filesystem = configured['permissions']['loopn_c04']['filesystem']
+        direct = json.loads(probe.sandbox_arguments(Path('/tmp/helper'), home, fixture)[6])
+        direct_rules = {entry['path']['path']: entry['access'] for entry in direct['file_system']['entries']
+                        if entry['path']['type'] == 'path'}
+        literal_rules = {key: value for key, value in filesystem.items() if not key.startswith(':')}
+        self.assertEqual(direct_rules, literal_rules)
+        denied = [Path(key) for key, value in literal_rules.items() if value == 'deny']
+        self.assertIn(home, denied)
+        self.assertIn(fixture / 'blocked', denied)
+        self.assertFalse(any(left != right and right.is_relative_to(left) for left in denied for right in denied))
+        previous = {**literal_rules, str(home / '.codex'): 'deny'}
+        def access(rules, path):
+            matches = [(len(Path(key).parts), mode) for key, mode in rules.items() if path.is_relative_to(key)]
+            return max(matches)[1] if matches else 'deny'
+        for suffix in ('.codex', '.codex/auth.json', '.codex/config.toml', '.codex/profiles/personal',
+                       '.ssh', '.ssh/key', '.aws/credentials', 'Documents', '.codex-sibling'):
+            path = home / suffix
+            self.assertEqual(access(literal_rules, path), 'deny')
+            self.assertEqual(access(literal_rules, path), access(previous, path))
+        for path in (fixture, fixture / 'positive', fixture / 'blocked/nested/canary', Path('/tmp/unrelated')):
+            self.assertEqual(access(literal_rules, path), access(previous, path))
+        self.assertEqual(direct['network'], 'restricted')
+        self.assertEqual(filesystem[':root'], 'deny')
+        self.assertEqual(filesystem[':minimal'], 'read')
+
+    def test_read_only_nested_mask_error_reports_operation_and_errno_without_a_private_path(self):
+        outcome = probe.Outcome(1, 'ok', b'',
+            b"bwrap: Can't mkdir /home/PRIVATE_ACCOUNT/.codex: Read-only file system\n")
+        with self.assertRaises(probe.ProbeError) as raised:
+            probe.sandbox_observation(outcome)
+        evidence = raised.exception.evidence
+        self.assertIn('mount_setup_failed', evidence['sandbox_detail_signals'])
+        self.assertEqual(evidence['sandbox_operation_signals'], ['create_directory'])
+        self.assertEqual(evidence['errno_text_signals'], ['EROFS'])
+        self.assertFalse(evidence['cause_confirmed'])
+        self.assertNotIn('/home/', json.dumps(evidence))
+        self.assertNotIn('PRIVATE_ACCOUNT', json.dumps(evidence))
+
+    def test_common_setup_and_execution_errors_have_allowlisted_operation_and_errno_signals(self):
+        cases = (
+            (b"bwrap: Can't mkdir parents for PRIVATE_PATH: Read-only file system", 'create_parent_directories', 'EROFS'),
+            (b"bwrap: Can't create file at PRIVATE_PATH: File exists", 'create_file', 'EEXIST'),
+            (b"bwrap: Can't find source path PRIVATE_PATH: No such file or directory", 'resolve_source', 'ENOENT'),
+            (b"bwrap: Can't mount proc on PRIVATE_PATH: Operation not permitted", 'mount_proc', 'EPERM'),
+            (b'bwrap: execvp PRIVATE_COMMAND: Bad file descriptor', 'execute_payload', 'EBADF'),
+            (b'bwrap: setting up gid map: Permission denied', 'set_gid_map', 'EACCES'),
+            (b'bwrap: Creating new namespace failed: No space left on device', 'create_namespace', 'ENOSPC'),
+            (b"bwrap: Can't make symlink at PRIVATE_PATH: File exists", 'create_symlink', 'EEXIST'),
+        )
+        for message, operation, errno_name in cases:
+            evidence = probe.failure_evidence(probe.Outcome(1, 'ok', b'', message))
+            self.assertIn(operation, evidence['sandbox_operation_signals'])
+            self.assertIn(errno_name, evidence['errno_text_signals'])
+            self.assertNotIn('PRIVATE_', json.dumps(evidence))
+        unknown = probe.failure_evidence(probe.Outcome(1, 'ok', b'', b'PRIVATE_OPAQUE_FAILURE'))
+        self.assertEqual(unknown['sandbox_operation_signals'], [])
+        self.assertEqual(unknown['errno_text_signals'], [])
 
 
 if __name__ == '__main__':

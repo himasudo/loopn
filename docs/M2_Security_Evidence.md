@@ -92,3 +92,20 @@ environment filtering, actual high-level policy compilation or native runtime
 acceptance. Failed namespace/integrity observations will remain unresolved
 without installing software or changing host policy. No new owner result is
 claimed from Work fixtures and no further authenticated retry is requested now.
+
+The r5 owner report confirms the installed helper was present/staged without
+setid bits. Its authentication-free direct invocation still exited 1 with no
+stdout and a generic sandbox signal; the 64-byte stderr was not retained.
+No denial result or authenticated request is inferred. Its kernel integer
+values do not prove an AppArmor restriction or justify a policy change.
+
+Pinned-source review established a probe policy defect: redundant HOME and
+HOME/.codex literal denies produce parent-first read-only masking before the
+child mount target is created. r6 uses only the already-denied HOME, keeping
+credential descendants denied and retaining all existing canary/network/namespace
+acceptance. This source-derived explanation is consistent with the report;
+the discarded native error cannot be reconstructed as confirmed evidence.
+Operation and errno-text signals are now allowlisted, with no raw paths or
+messages retained. Work's independent system-bwrap mount exercise was
+inconclusive and does not establish this fix on Ubuntu. P04/F03 remain passed,
+C04 remains partial and the native adapter stays disabled.

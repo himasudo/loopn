@@ -28,13 +28,38 @@ policy, install anything or retry authentication merely from this signal.
 The earlier 283.1 MiB executable remains supported within the bounded 320 MiB
 copy budget; trust gates remain in force. No launcher-metadata rerun is needed.
 
+The r5 Ubuntu report confirms the installed helper was found and staged without
+setid bits. Its direct invocation still exited 1, with zero stdout and a 64-byte
+sandbox error. Authentication was not attempted. The observed integer policy
+controls do not establish a host policy failure; no AppArmor or sysctl change
+is warranted from this report.
+
+Further exact-source review found another concrete probe defect: both modes
+explicitly denied HOME and its already-denied .codex descendant. Version 0.163.0
+keeps those two literal masks, creates the parent mask first, and makes it
+read-only before attempting the child mount target. That sequence can fail
+during directory creation. r6 removes the redundant .codex mask while retaining
+the entire denied HOME, root deny, minimal tool reads, read-only fixture,
+blocked fixture subtree and restricted network/namespaces. No descendant is
+reopened. Credential and alias canaries retain the same acceptance conditions.
+The precise discarded laptop error remains unconfirmed; the source-derived
+explanation is consistent with the report, not a retroactive native pass.
+
+Failures now include only allowlisted operation and errno-text labels as well
+as the existing categories. For example, a private-path mkdir error can become
+create_directory plus EROFS; its message, path and identifiers are discarded.
+This avoids another opaque generic error while preserving privacy. Work's
+system-bwrap namespace exercise was inconclusive and is not laptop evidence.
+The direct mode records exec_flags_confirmed as null/not applicable; it does
+not rerun exec-help or revoke the previously verified flag compatibility.
+
 ## Run the authentication-free check once after review
 
 Download the standalone reviewed script; no merged PR, installed Loopn package,
 dependencies, sudo or container image is needed. From its directory:
 
 ~~~bash
-python3 m2_laptop_gap_probe.py --probe-sandbox --output-dir loopn-m2-sandbox-results-r5
+python3 m2_laptop_gap_probe.py --probe-sandbox --output-dir loopn-m2-sandbox-results-r6
 ~~~
 
 The downloadable file may have a revision suffix; use that exact filename in
@@ -89,8 +114,8 @@ inventory. There is no paid API/provider fallback or automatic retry.
 
 Attach:
 
-- loopn-m2-sandbox-results-r5/report.json
-- loopn-m2-sandbox-results-r5/summary.txt
+- loopn-m2-sandbox-results-r6/report.json
+- loopn-m2-sandbox-results-r6/summary.txt
 
 They contain fixed labels, booleans, safe size/version/hash metadata and bounded
 integer kernel context. Failures retain fixed category/subreason signals and
@@ -126,6 +151,9 @@ repository code or laptop containment trial. See M2_Security_Evidence.md.
 - [0.163.0 bundled bwrap discovery and digest verification](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/linux-sandbox/src/bundled_bwrap.rs)
 - [0.163.0 helper parser and namespace defaults](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/linux-sandbox/src/linux_run_main.rs)
 - [0.163.0 serialized managed permission-profile contract](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/protocol/src/models.rs)
+- [0.163.0 retained literal deny paths](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/protocol/src/permissions.rs)
+- [0.163.0 deny-mask ordering and read-only remounts](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/linux-sandbox/src/bwrap.rs)
+- [Pinned bubblewrap directory-creation diagnostics](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/vendor/bubblewrap/bubblewrap.c)
 
 Current documentation and static source review do not replace actual Ubuntu
 runtime evidence.
