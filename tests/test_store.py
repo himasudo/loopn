@@ -264,7 +264,7 @@ class ControllerTests(unittest.TestCase):
         with self.assertRaises(Conflict):
             self.controller.intent_fake(attempt, "late", "FAKE_NOTICE", {"message": "no"})
         self.controller.finish_fake(attempt, outcome="passed")
-        self.assertEqual(self.controller.read("tasks")[0]["state"], "BLOCKED")
+        self.assertEqual(next(t for t in self.controller.read("tasks") if t["local_id"] == "probe")["state"], "BLOCKED")
 
     def test_phase_authorization_expires_without_reauthorizing(self):
         self.approve()
@@ -281,6 +281,42 @@ class ControllerTests(unittest.TestCase):
             self.controller.intent_fake(attempt, "expired", "FAKE_NOTICE", {"x": 1})
         self.controller.finish_fake(attempt, outcome="passed")
         self.assertEqual(next(t for t in self.controller.read("tasks") if t["id"] == task)["state"], "BLOCKED")
+
+
+    def test_restart_pauses_approved_queued_work(self):
+        self.approve()
+        task_id = self.task("probe")
+        old_nonce = self.controller.read("approvals")[0]["nonce"]
+        self.controller.close()
+        self.controller = Controller(self.path, clock=lambda: self.now[0])
+        self.assertEqual(self.controller.read("phases")[0]["state"], "PAUSED_RECOVERY")
+        self.assertEqual(next(t for t in self.controller.read("tasks") if t["id"] == task_id)["state"],
+                         "BLOCKED_RECONCILIATION")
+        with self.assertRaises(Conflict):
+            self.controller.claim_fake(task_id)
+        with self.assertRaises(Conflict):
+            self.controller.decide(old_nonce, "owner", grant=True)
+
+    def test_restart_invalidates_unanswered_nonce(self):
+        _, phase = self.prepare()
+        old_nonce = self.controller.request_approval(phase, "owner")
+        self.controller.close()
+        self.controller = Controller(self.path, clock=lambda: self.now[0])
+        with self.assertRaises(Conflict):
+            self.controller.decide(old_nonce, "owner", grant=True)
+        fresh_nonce = self.controller.request_approval(phase, "owner")
+        self.assertEqual(self.controller.decide(fresh_nonce, "owner", grant=True), "GRANTED")
+
+    def test_old_backup_does_not_reactivate_approved_queue(self):
+        self.approve()
+        original_task = self.task("probe")
+        snapshot = Path(self.temp.name) / "precrash-backup.sqlite"
+        self.controller.backup(snapshot)
+        self.controller.close()
+        self.controller = Controller(snapshot, clock=lambda: self.now[0])
+        self.assertEqual(self.controller.read("phases")[0]["state"], "PAUSED_RECOVERY")
+        with self.assertRaises(Conflict):
+            self.controller.claim_fake(original_task)
 
     def test_sql_table_allowlist(self):
         with self.assertRaises(ValueError):
