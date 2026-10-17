@@ -66,12 +66,21 @@ class CodexContractTests(unittest.TestCase):
         self.assertEqual(invocation.cli_version, "0.163.0")
         self.assertEqual(invocation.envelope_digest, envelope().identity)
         self.assertEqual(invocation.argv[-1], "-")
-        for arg in ("--json", "--sandbox", "workspace-write", "never", "--ignore-user-config", "--ignore-rules"):
+        for arg in ("--json", "--sandbox", "workspace-write", 'approval_policy="never"', "--ignore-user-config", "--ignore-rules"):
             self.assertIn(arg, invocation.argv)
         self.assertIn("sandbox_workspace_write.network_access=false", invocation.argv)
         for forbidden in ("danger-full-access", "--full-auto", "--last", "--approve-for-me", "OPENAI_API_KEY"):
             self.assertNotIn(forbidden, invocation.argv)
         self.assertNotIn("synthetic bounded task", repr(invocation))
+
+    def test_isolation_options_belong_to_the_exec_parser_and_never_policy_is_explicit(self):
+        args = plan(envelope(), cli_version="0.163.0", prompt="bounded fixture").argv
+        self.assertEqual(args[:2], ("codex", "exec"))
+        for flag in ("--ignore-user-config", "--ignore-rules", "--json"):
+            self.assertGreater(args.index(flag), args.index("exec"))
+        settings = [args[i+1] for i, value in enumerate(args) if value == "-c"]
+        self.assertIn('approval_policy="never"', settings)
+        self.assertNotIn("--ask-for-approval", args)
 
     def test_global_last_session_and_unverified_resume_are_unavailable(self):
         for session in ("--last", "a" * 32):

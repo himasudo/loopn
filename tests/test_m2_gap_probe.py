@@ -108,6 +108,7 @@ class GapProbeTests(unittest.TestCase):
     def test_configuration_denies_home_and_auth_tree_and_disables_api_fallback(self):
         args = probe.config_arguments(Path('/private/home'), Path('/tmp/fixture'))
         settings = dict(item.split('=', 1) for item in args[1::2])
+        self.assertEqual(settings['approval_policy'], '"never"')
         self.assertEqual(settings['forced_login_method'], '"chatgpt"')
         self.assertEqual(settings['model_provider'], '"openai"')
         self.assertEqual(settings['permissions.loopn_c04.network.enabled'], 'false')
@@ -183,10 +184,10 @@ class GapProbeTests(unittest.TestCase):
             home = Path(directory) / 'home'; (home / '.codex').mkdir(parents=True)
             with mock.patch.object(probe, 'secure_executable', return_value=Path('/unused')), \
                     mock.patch.object(probe, 'stage_executable', return_value='a'*64), \
-                    mock.patch.object(probe, 'run_bounded', side_effect=[version, help_output, help_output]) as runner:
+                    mock.patch.object(probe, 'run_bounded', side_effect=[version, help_output]) as runner:
                 with self.assertRaises(probe.ProbeError) as raised:
                     probe.experiment(home, '/unused')
-                self.assertEqual(runner.call_count, 3)
+                self.assertEqual(runner.call_count, 2)
                 self.assertFalse(raised.exception.evidence['required_flags_advertised']['--ignore-user-config'])
 
     def test_unavailable_observation_is_not_misreported_as_confirmed_unsafe(self):
@@ -231,6 +232,43 @@ class GapProbeTests(unittest.TestCase):
             self.assertEqual(data['checks'][0]['evidence']['size_bytes'], source.stat().st_size)
             self.assertNotIn(directory, json.dumps(data))
             self.assertFalse(data['native_execution_enabled'])
+
+    def test_observed_ubuntu_executable_size_is_supported_with_a_finite_copy_bound(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'source'
+            with source.open('wb') as stream:
+                stream.truncate(296865480)
+            source.chmod(0o500)
+            evidence = probe.executable_metadata(source.stat())
+            self.assertEqual(evidence['size_bytes'], 296865480)
+            self.assertEqual(evidence['blocking_reasons'], [])
+            self.assertLessEqual(evidence['copy_limit_bytes'], 320 * 1024 * 1024)
+
+    def test_exec_only_help_and_option_placement_work_in_the_full_simulated_pipeline(self):
+        calls = []
+        def runner(argv, *, cwd, env, **kwargs):
+            calls.append(argv)
+            if argv[1:] == ['--version']:
+                return probe.Outcome(0, 'ok', b'codex-cli 0.163.0\n', b'')
+            if argv[1:] == ['exec', '--help']:
+                return probe.Outcome(0, 'ok', b'--ignore-user-config --ignore-rules --config --json --ephemeral --skip-git-repo-check', b'')
+            self.assertEqual(argv[1], 'exec')
+            for flag in ('--ignore-user-config', '--ignore-rules', '--json', '--ephemeral'):
+                self.assertGreater(argv.index(flag), 1)
+            settings = dict(argv[i+1].split('=', 1) for i, arg in enumerate(argv) if arg == '-c')
+            self.assertEqual(settings['approval_policy'], '"never"')
+            self.assertEqual(settings['permissions.loopn_c04.network.enabled'], 'false')
+            self.assertNotIn('OPENAI_API_KEY', env)
+            self.assertNotIn('HTTP_PROXY', env)
+            return events(command='/usr/bin/python3 ' + str(Path(cwd) / 'probe.py'))
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory) / 'home'; (home / '.codex').mkdir(parents=True)
+            with mock.patch.object(probe, 'secure_executable', return_value=Path('/unused')), \
+                    mock.patch.object(probe, 'stage_executable', return_value='a'*64), \
+                    mock.patch.object(probe, 'run_bounded', side_effect=runner):
+                result, _ = probe.experiment(home, '/unused')
+            self.assertEqual(len(calls), 3)
+            self.assertTrue(all(result[key] for key in probe.FIELDS))
 
 
 if __name__ == '__main__':

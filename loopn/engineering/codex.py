@@ -61,11 +61,11 @@ def plan(envelope: Envelope, *, cli_version, prompt, session_id=None):
         # never fall back to --last or silently start a fresh billable session.
         raise BoundaryError("native exact-session resume requires separate compatibility evidence")
     argv = (
-        "codex", "--ignore-user-config", "--ignore-rules", "--ask-for-approval", "never",
-        "exec", "--json", "--sandbox", "workspace-write", "--skip-git-repo-check",
+        "codex", "exec", "--ignore-user-config", "--ignore-rules",
+        "--json", "--sandbox", "workspace-write", "--skip-git-repo-check",
         "--output-schema", "/policy/report.schema.json",
         "--output-last-message", "/out/report.json",
-        "-c", "sandbox_workspace_write.network_access=false", "-",
+        "-c", 'approval_policy="never"', "-c", "sandbox_workspace_write.network_access=false", "-",
     )
     # Capability of every flag, including config/rule isolation, still has to
     # be established for this exact installed version before native launch.

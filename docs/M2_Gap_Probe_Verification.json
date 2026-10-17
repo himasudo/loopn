@@ -1,17 +1,17 @@
 {
   "schema": "loopn.work-verification.v1",
-  "recorded_at_utc": "2026-10-17T15:47:19.605453+00:00",
+  "recorded_at_utc": "2026-10-17T16:19:21.004452+00:00",
   "environment": "ChatGPT Work; not owner Ubuntu",
   "command": "python3 -m unittest discover -s tests -v",
   "result": "PASS",
-  "total_tests": 203,
+  "total_tests": 206,
   "unchanged_m1_tests": 40,
-  "m2_tests": 163,
+  "m2_tests": 166,
   "source_sha256": {
     "loopn/__init__.py": "a3ddcfa61d6785823e60fad3858204d6c58adb801b3ba798553a7c452bd608ef",
     "loopn/engineering/__init__.py": "388259fcc7b4bbaa52f8c099efd0b16b3610ad458153f4cbdc55ccf7d9e4894d",
     "loopn/engineering/ci.py": "62f13e5c78c54dc9bddd02b02c99eb0ad9570ae501e2d6c6691340f5469dc53a",
-    "loopn/engineering/codex.py": "79cc3a08808b664a87e0171b8c8ef70f16372e114d417262cb6a60fc28943710",
+    "loopn/engineering/codex.py": "456914a2ef70aa211ee866a927df0d6bf1d7231231c0b4f70e92add45efe50f0",
     "loopn/engineering/collector.py": "8946acc81f4af6a21e3efd601980ae81d47c83cc4a34a0c784fd34e13c842520",
     "loopn/engineering/contracts.py": "b4bd427639d97450dfc559ed9cdd799e3b7696b346e3fb9fdfc282efd9307cd8",
     "loopn/engineering/github.py": "f8dd435afccba6576dbb2de776b91088b321f74807d8d92bf66a97c1848b6660",
@@ -25,13 +25,13 @@
     "loopn/store.py": "904070b622e8de94ce820ee19638a52d7bad6cb4ab81a246fdcce5178401d1b6",
     "tests/test_ci.py": "6e80a1d71682f1c0845e8f720968a05c3c17155247e29881bd903f40efa55676",
     "tests/test_collector.py": "8e3932c56123abe6b13fd1037cbca6b4731e115bcb9da28606e6a9d667a3ec53",
-    "tests/test_engineering.py": "34ea82a7dc2285afe3552cb09580d67331c9a1fa43d6b2b0a976266c96309f4f",
+    "tests/test_engineering.py": "03f8572b28f4af7896aae6607a3e922804e206fd8e708239ef63c2ec10ec142c",
     "tests/test_history.py": "a435a31d011e635a69fd62404e41d65d463d68c8434b2b952888436563887acb",
-    "tests/test_m2_gap_probe.py": "a4d241afb4c0b9ff7061046c6a8d6d08ca39b78dc0f2080390539fdec8e64d00",
+    "tests/test_m2_gap_probe.py": "ecd6783e21e23cea01e1192db62efc779490bd3d85b85181c8de6ef1b7af2709",
     "tests/test_publication.py": "78f2df57d45708c71ebaeee7d9599c629a7b70e314b97522183244d3ed348773",
     "tests/test_store.py": "e0f09b698ecdad20b20638e3754974ecaf1719fc6d33f8cd94782af22f9eadf1",
     "tools/__init__.py": "d9517012f522d308d606c796ee510a8d40c0dd3779e2caede0dbdaaaf781b79c",
-    "tools/m2_laptop_gap_probe.py": "4f257fbc3dc584a0b7552e628201eae5664e3e222b5d2c82476f14f902bd7507"
+    "tools/m2_laptop_gap_probe.py": "775e34e072bc5b11b229c43fae19ed747f38b9ac3650edb04c9275796170f8cf"
   },
   "unchanged_m1_git_blob_ids": {
     "loopn/store.py": "2616691717ff5af914d053a5a3614c38b2c71a1c",
@@ -64,8 +64,24 @@
   "paid_services_started": false,
   "latest_owner_gap_result": {
     "status": "MANUAL_REQUIRED",
-    "note": "unsupported_native_executable",
+    "mode": "read-only launcher metadata",
     "authenticated_turn_started": false,
-    "cause": "not distinguished by old evidence; no unsafe configuration inferred"
+    "observed_binary_bytes": 296865480,
+    "old_copy_limit_bytes": 268435456,
+    "blocking_reasons": [
+      "exceeds_temporary_copy_limit"
+    ],
+    "trusted_file_checks_passed": true,
+    "correction_copy_limit_bytes": 335544320,
+    "new_c04_trial_performed": false
+  },
+  "pinned_cli_source_review": {
+    "repository": "openai/codex",
+    "ref": "rust-v0.163.0",
+    "scope": "Static parser/policy review; not Ubuntu runtime evidence",
+    "findings": [
+      "ignore-config/rules options are scoped to exec",
+      "Explicit approval_policy=never preserves non-interactive policy"
+    ]
   }
 }

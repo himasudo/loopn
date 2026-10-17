@@ -58,3 +58,10 @@ object cannot distinguish size, link-count, type or permission admission.
 This is not a failed credential-isolation check. The diagnostic revision adds
 metadata-only inspection; it preserves the existing copy/trust limits and does
 not change P04/F03/C04 acceptance.
+
+The subsequent read-only Ubuntu report resolves the admission issue: its only
+blocking reason is `exceeds_temporary_copy_limit`, with size 296,865,480 bytes
+against the old 268,435,456-byte budget. Regular-file, trusted-owner,
+non-group/world-writable and single-link checks passed. The temporary disk-I/O
+budget is corrected to 320 MiB. No machine isolation failure or C04 verdict is
+inferred, no prior check is revoked, and native execution remains disabled.

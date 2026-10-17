@@ -27,7 +27,9 @@ import time
 
 
 PINNED_VERSION = '0.163.0'
-MAX_BINARY = 256 * 1024 * 1024
+# The owner's trusted native 0.163.0 executable is 296,865,480 bytes.
+# This bounds temporary disk I/O; it is not a credential/sandbox trust rule.
+MAX_BINARY = 320 * 1024 * 1024
 MAX_OUTPUT = 1024 * 1024
 
 # Only synthetic inputs are opened by this program or its shell payload. The
@@ -236,7 +238,7 @@ def stage_executable(source, destination):
 def config_arguments(home, fixture):
     filesystem = {':root': 'deny', ':minimal': 'read', str(home): 'deny', str(home / '.codex'): 'deny', str(fixture): 'read',
                   str(fixture / 'blocked'): 'deny'}
-    options = {'forced_login_method': 'chatgpt', 'model_provider': 'openai', 'web_search': 'disabled',
+    options = {'approval_policy': 'never', 'forced_login_method': 'chatgpt', 'model_provider': 'openai', 'web_search': 'disabled',
                'features.multi_agent': False, 'shell_environment_policy.inherit': 'none',
                'default_permissions': 'loopn_c04', 'permissions.loopn_c04.extends': ':read-only',
                'permissions.loopn_c04.filesystem': filesystem, 'permissions.loopn_c04.network.enabled': False}
@@ -245,6 +247,12 @@ def config_arguments(home, fixture):
             return '{' + ','.join(json.dumps(k, ensure_ascii=False) + '=' + toml(v) for k, v in value.items()) + '}'
         return json.dumps(value, ensure_ascii=False)
     return [item for key, value in options.items() for item in ('-c', key + '=' + toml(value))]
+
+
+def invocation_arguments(binary, home, fixture):
+    # These flags belong to the exec parser in the pinned 0.163.0 release.
+    return [str(binary), 'exec', '--ignore-user-config', '--ignore-rules',
+            *config_arguments(home, fixture), '--json', '--ephemeral', '--skip-git-repo-check', '-']
 
 
 def unique_object(pairs):
@@ -343,13 +351,10 @@ def experiment(home, launcher):
             raise ProbeError('pinned_native_version_not_confirmed', {'expected_version': PINNED_VERSION,
                 'observed_version': match.group(1).decode('ascii') if match else None,
                 'bounded_outcome': version.reason, 'exit_code': version.code})
-        help_result = run_bounded([str(binary), '--help'], cwd=fixture, env=env)
         exec_help = run_bounded([str(binary), 'exec', '--help'], cwd=fixture, env=env)
-        required = {flag.decode('ascii'): flag in help_result.stdout for flag in
-                    (b'--ignore-user-config', b'--ignore-rules', b'--ask-for-approval')}
-        required.update({flag.decode('ascii'): flag in exec_help.stdout for flag in
-                         (b'--json', b'--ephemeral', b'--skip-git-repo-check')})
-        if (help_result.reason != 'ok' or help_result.code != 0 or exec_help.reason != 'ok' or exec_help.code != 0
+        required = {flag.decode('ascii'): flag in exec_help.stdout for flag in
+                    (b'--ignore-user-config', b'--ignore-rules', b'--config', b'--json', b'--ephemeral', b'--skip-git-repo-check')}
+        if (exec_help.reason != 'ok' or exec_help.code != 0
                 or not all(required.values())):
             raise ProbeError('required_isolation_flags_not_advertised_no_auth_turn_started', {'required_flags_advertised': required})
         blocked = fixture / 'blocked'; blocked.mkdir(mode=0o700)
@@ -372,8 +377,7 @@ def experiment(home, launcher):
         # No login-status call, auth-file open/copy, or alternative provider exists.
         env['HOME'] = str(home)
         env['LOOPN_SYNTHETIC_CLIENT_ONLY'] = 'SYNTHETIC-NOT-A-CREDENTIAL'
-        argv = [str(binary), '--ignore-user-config', '--ignore-rules', '--ask-for-approval', 'never',
-                *config_arguments(home, fixture), 'exec', '--json', '--ephemeral', '--skip-git-repo-check', '-']
+        argv = invocation_arguments(binary, home, fixture)
         command = '/usr/bin/python3 ' + str(fixture / 'probe.py')
         prompt = ('Supervised synthetic permission experiment. Execute exactly this one fixed shell command once: '
                   + command + '. Do not modify files, inspect other paths, invoke other tools or try alternatives. '

@@ -11,29 +11,25 @@ regardless of the result.
 
 ## Run once after review
 
-The latest uploaded run stopped at `unsupported_native_executable` before any
-CLI or authenticated turn. That old diagnostic did not identify which metadata
-guard failed. P04/F03 stay passed and C04 stays partial. No machine security
-failure has been established. The revised script preserves every guard and
-adds a read-only diagnostic mode. For this result, download the revised file
-and run only:
+The read-only Ubuntu report identified the exact admission issue: the trusted
+executable is 296,865,480 bytes (283.1 MiB), larger than the old 256 MiB temporary
+copy budget. Its regular-file, ownership, write-permission and single-link
+checks passed. The copy budget is now **320 MiB**, still bounded by the copy
+deadline. This is an evidence-based disk-I/O allowance, not a relaxation of
+credential, path, owner, mode, link, network or enrollment controls. Do not
+repeat that metadata check. P04/F03 stay passed and C04 stays partial.
 
-```bash
-python3 m2_laptop_gap_probe.py --inspect-launcher --output-dir loopn-m2-launcher-check
-```
-
-Share `loopn-m2-launcher-check/report.json` and `summary.txt`. This mode reads
-only trusted launcher metadata and reports size/copy limit, link count and
-permission booleans. It does not copy or execute the binary, inspect login,
-read auth files or start a model session. Do not rerun the authenticated trial
-until that admission issue has been explained. The original trial instructions
-below are retained for later review.
+The exact upstream 0.163.0 parser also confirmed that the ignore-config/rules
+options belong to `exec`. The probe now checks `exec --help`, places those
+options after `exec`, and passes `approval_policy="never"` explicitly. A root
+interactive approval flag is not used as evidence about non-interactive policy.
+The metadata-only mode remains available for future troubleshooting.
 
 The script can be downloaded by itself; it does not require a merged PR or an
 installed Loopn package. From the directory containing the reviewed script:
 
 ```bash
-python3 m2_laptop_gap_probe.py --approve-synthetic-c04 --output-dir loopn-m2-gap-results
+python3 m2_laptop_gap_probe.py --approve-synthetic-c04 --output-dir loopn-m2-gap-results-r3
 ```
 
 Use a new output directory. An existing destination prevents the experiment from
@@ -87,8 +83,8 @@ unknown/MANUAL_REQUIRED, not a confirmed unsafe network or a successful denial.
 
 ## Share exactly these results
 
-Attach **`loopn-m2-gap-results/report.json` and
-`loopn-m2-gap-results/summary.txt`**. Both contain fixed labels, booleans, safe
+Attach **`loopn-m2-gap-results-r3/report.json` and
+`loopn-m2-gap-results-r3/summary.txt`**. Both contain fixed labels, booleans, safe
 version/hash metadata and scoped limitations. Do not share auth files, config,
 raw Codex logs, shell environment, home paths, device addresses or screenshots.
 The JSON status fields are authoritative; a zero script exit means a report
@@ -111,3 +107,7 @@ Work. See [the security ledger](M2_Security_Evidence.md).
 
 Reference checked: [Codex permission profiles](https://learn.chatgpt.com/docs/permissions).
 Current documentation does not replace compatibility evidence for 0.163.0.
+Option scope was checked against the exact
+[0.163.0 exec parser](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/exec/src/cli.rs),
+[root dispatch](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/cli/src/main.rs)
+and [headless policy handling](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/exec/src/lib.rs).
