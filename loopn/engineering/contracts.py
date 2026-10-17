@@ -40,8 +40,11 @@ class Envelope:
     generation: int
     kind: str
     runtime_seconds: int
+    allowed_paths: tuple[str, ...]
 
     def __post_init__(self):
+        from .workspace import PathPolicy
+        PathPolicy(self.allowed_paths)
         for value in (self.project_id, self.task_id, self.attempt_id):
             opaque_id(value)
         for value in (self.phase_digest, self.policy_digest):

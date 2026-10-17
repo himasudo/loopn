@@ -17,6 +17,35 @@ def ref_name(value):
     return value
 
 
+def phase_paths(scope):
+    if (not isinstance(scope, dict) or set(scope) - {"paths", "network"}
+            or scope.get("network", "none") != "none"
+            or not isinstance(scope.get("paths"), list) or not 1 <= len(scope["paths"]) <= 100):
+        raise BoundaryError("supported phase paths and isolated command network are required")
+    paths = []
+    for path in scope["paths"]:
+        if not isinstance(path, str):
+            raise BoundaryError("invalid phase path rule")
+        path = path[:-2] if path.endswith("/**") else path
+        if any(ch in path for ch in "*?["):
+            raise BoundaryError("unsupported phase path pattern")
+        paths.append(path)
+    return PathPolicy(tuple(paths)).allowed
+
+
+@dataclass(frozen=True)
+class CommitAuthor:
+    name: str
+    email: str
+
+    def __post_init__(self):
+        if (not isinstance(self.name, str) or not self.name.strip() or len(self.name) > 120
+                or any(ord(ch) < 32 or ch in "<>" for ch in self.name)
+                or not isinstance(self.email, str) or len(self.email) > 254
+                or not re.fullmatch(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+", self.email)):
+            raise BoundaryError("reviewed commit author identity required")
+
+
 @dataclass(frozen=True)
 class RepositoryProfile:
     repository_id: int
@@ -25,6 +54,7 @@ class RepositoryProfile:
     paths: PathPolicy
     verification: VerificationProfile
     ci: CIPolicy
+    author: CommitAuthor | None = None
 
     def __post_init__(self):
         if (type(self.repository_id) is not int or self.repository_id <= 0
@@ -32,7 +62,8 @@ class RepositoryProfile:
                 or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}/[A-Za-z0-9_.-]{1,100}", self.full_name)
                 or self.full_name.split("/")[1] in (".", "..")
                 or not isinstance(self.paths, PathPolicy) or not isinstance(self.verification, VerificationProfile)
-                or not isinstance(self.ci, CIPolicy)):
+                or not isinstance(self.ci, CIPolicy)
+                or (self.author is not None and not isinstance(self.author, CommitAuthor))):
             raise BoundaryError("invalid trusted repository profile")
         ref_name(self.base_ref)
 
@@ -43,7 +74,7 @@ class RepositoryProfile:
                 "paths": self.paths.__dict__, "verification": self.verification.__dict__,
                 "ci": {"required": [x.__dict__ for x in self.ci.required], "max_age_seconds": self.ci.max_age_seconds},
                 "additional_spend": 0, "agent_network": "isolated", "verification_network": "none",
-                "automatic_merge": False}
+                "automatic_merge": False, "commit_author": self.author.__dict__ if isinstance(self.author, CommitAuthor) else None}
 
     @property
     def identity(self):
@@ -53,3 +84,10 @@ class RepositoryProfile:
         # Task revision lineage survives code-repair attempts. Titles, attempt
         # IDs, display names and search indexes do not determine publication.
         return ref_name("loopn/task-" + opaque_id(task_id))
+
+    def task_paths(self, approved):
+        paths = PathPolicy(approved, self.paths.max_changed_files, self.paths.max_changed_bytes)
+        if any(not any(rule.startswith(parent) if parent.endswith("/") else rule == parent
+                       for parent in self.paths.allowed) for rule in paths.allowed):
+            raise BoundaryError("approved phase path exceeds the trusted project policy")
+        return paths

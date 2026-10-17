@@ -249,7 +249,15 @@ class Candidate:
 
 def freeze_candidate(directory, *, envelope, baseline, policy, stopped: StopObservation):
     stopped.require(envelope)
+    if policy.allowed != envelope.allowed_paths:
+        raise BoundaryError("workspace policy differs from the exact approved task paths")
     frozen = capture(directory)
+    changed = gate_change(baseline, frozen, policy)
+    return Candidate(envelope, baseline, frozen, policy, changed, stopped.simulated)
+
+
+def gate_change(baseline, frozen, policy):
+    """Reapply candidate gates at publication without reading mutable source."""
     before = {x.path: x for x in baseline.files}
     after = {x.path: x for x in frozen.files}
     changed = tuple(sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path)))
@@ -262,4 +270,4 @@ def freeze_candidate(directory, *, envelope, baseline, policy, stopped: StopObse
             raise BoundaryError("candidate changed a path outside the task policy")
         if path not in after or protected_path(path):
             raise ReviewRequired("deletion or test/build/security policy change requires human review")
-    return Candidate(envelope, baseline, frozen, policy, changed, stopped.simulated)
+    return changed

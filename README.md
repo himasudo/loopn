@@ -9,9 +9,13 @@ retained unchanged.
 M2 is being added in reviewable increments. The first provides detached,
 bounded source snapshots, immutable Git tree identities, controller-owned Git
 plumbing, conservative candidate gates, independent verification contracts and
-pinned Codex JSONL/report ingestion. Native agent execution remains unavailable;
-recorded adapter results cannot establish laptop security or authorize live
-publication. See [M2 scope and gates](docs/M2.md).
+pinned Codex JSONL/report ingestion. Subsequent increments add exact-revision CI
+policy and a durable publication/reconciliation protocol with fixture transports.
+The complete offline Work batch passes **152 tests**, including all 40 unchanged
+M1 regressions. Native agent execution, verification and publication remain
+unavailable; recorded results cannot establish laptop security or authorize live
+publication. See [M2 scope and gates](docs/M2.md) and the
+[source-bound Work verification record](docs/M2_Work_Verification.json).
 
 Run the complete offline batch from the repository root on Python 3.11+:
 

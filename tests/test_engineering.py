@@ -20,7 +20,8 @@ from loopn.engineering.workspace import (
 
 def envelope():
     return Envelope("1" * 32, 101, "2" * 32, "3" * 32, "4" * 64,
-                    "5" * 64, "6" * 40, 1, "code", 60)
+                    "5" * 64, "6" * 40, 1, "code", 60,
+                    ("src/", "tests/", "Makefile", ".github/", "AGENTS.md"))
 
 
 def report(**changes):
@@ -41,6 +42,12 @@ class CodexContractTests(unittest.TestCase):
         for key, value in {"repository_id": 102, "base_sha": "a" * 40, "generation": 2,
                            "policy_digest": "a" * 64, "task_id": "a" * 32}.items():
             self.assertNotEqual(original.identity, replace(original, **{key: value}).identity)
+
+    def test_approved_paths_are_in_the_envelope_identity_and_cannot_escape(self):
+        self.assertNotEqual(envelope().identity, replace(envelope(), allowed_paths=("src/only/",)).identity)
+        for paths in ((), ("../outside",), ["src/"]):
+            with self.assertRaises(BoundaryError):
+                replace(envelope(), allowed_paths=paths)
 
     def test_manual_external_and_unbounded_envelopes_rejected(self):
         for changes in ({"kind": "manual_external"}, {"runtime_seconds": 3601}, {"generation": 0},
@@ -253,7 +260,13 @@ class WorkspaceTests(unittest.TestCase):
             self.candidate()
         (self.work / "outside.py").unlink(); self.change()
         with self.assertRaises(BoundaryError):
-            self.candidate(policy=PathPolicy(("src/",), max_changed_bytes=1))
+            self.candidate(policy=PathPolicy(("src/",), max_changed_bytes=1),
+                           envelope=replace(self.env, allowed_paths=("src/",)))
+
+    def test_broad_workspace_policy_cannot_widen_a_narrow_task_envelope(self):
+        self.change()
+        with self.assertRaises(BoundaryError):
+            self.candidate(envelope=replace(self.env, allowed_paths=("src/only/",)))
 
     def test_test_deletion_and_harness_changes_require_review(self):
         (self.work / "tests/test_guard.py").unlink()
