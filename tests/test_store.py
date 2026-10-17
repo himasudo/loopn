@@ -8,6 +8,7 @@ import time
 import stat
 import tempfile
 import unittest
+from unittest import mock
 
 from loopn import Controller, Conflict, BusyController, InvalidManifest
 from loopn.store import validate_manifest
@@ -368,6 +369,82 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(self.controller.read("operations")[0]["state"], "UNKNOWN")
         self.assertEqual(self.controller.read("outbox")[0]["state"], "HELD")
         self.assertEqual(self.controller.read("tasks")[0]["state"], "BLOCKED_RECONCILIATION")
+
+
+    def test_partial_backup_failure_never_publishes_final_name(self):
+        self.prepare()
+        destination = Path(self.temp.name) / "backup-atomic.sqlite"
+        with mock.patch("loopn.store.os.link", side_effect=OSError("simulated disk failure")):
+            with self.assertRaises(OSError):
+                self.controller.backup(destination)
+        self.assertFalse(destination.exists())
+        self.assertEqual(list(Path(self.temp.name).glob(".backup-atomic.sqlite.*.partial")), [])
+        self.assertEqual(len(self.controller.read("projects")), 1)
+
+    def test_backup_never_overwrites_existing_destination(self):
+        self.prepare()
+        destination = Path(self.temp.name) / "unrelated.sqlite"
+        destination.write_bytes(b"DO_NOT_REPLACE")
+        with self.assertRaises(Conflict):
+            self.controller.backup(destination)
+        self.assertEqual(destination.read_bytes(), b"DO_NOT_REPLACE")
+
+    def test_backup_publish_is_atomic_exclusive(self):
+        self.prepare()
+        destination = Path(self.temp.name) / "backup-published.sqlite"
+        original_link = os.link
+
+        def check_publish(src, dst, *, follow_symlinks=True):
+            self.assertFalse(Path(dst).exists())
+            with sqlite3.connect(src) as snapshot:
+                self.assertEqual(snapshot.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+                self.assertEqual(snapshot.execute("SELECT COUNT(*) FROM projects").fetchone()[0], 1)
+            return original_link(src, dst, follow_symlinks=follow_symlinks)
+
+        with mock.patch("loopn.store.os.link", side_effect=check_publish):
+            self.controller.backup(destination)
+        self.assertTrue(destination.exists())
+        self.assertEqual(list(Path(self.temp.name).glob(".backup-published.sqlite.*.partial")), [])
+
+    def test_database_permissions_fail_closed(self):
+        self.prepare()
+        self.controller.close()
+        os.chmod(self.path, 0o644)
+        with self.assertRaises(Conflict):
+            Controller(self.path, clock=lambda: self.now[0])
+        os.chmod(self.path, 0o600)
+        self.controller = Controller(self.path, clock=lambda: self.now[0])
+        self.assertEqual(len(self.controller.read("projects")), 1)
+
+    def test_database_corrupt_foreign_key_fails_startup(self):
+        self.controller.close()
+        with sqlite3.connect(self.path) as outside:
+            outside.execute("PRAGMA foreign_keys=OFF")
+            outside.execute("INSERT INTO tasks(id,phase_id,local_id,kind,dependencies,state) VALUES(?,?,?,?,?,?)",
+                            ("orphan", "missing-phase", "orphan", "code", "[]", "QUEUED"))
+        with self.assertRaises(Conflict):
+            Controller(self.path, clock=lambda: self.now[0])
+
+    def test_event_failure_rolls_back_entire_mutation(self):
+        self.controller.db.executescript("""
+            CREATE TEMP TRIGGER simulated_storage_error BEFORE INSERT ON events
+            BEGIN SELECT RAISE(ABORT, 'synthetic storage error'); END;
+        """)
+        with self.assertRaises(sqlite3.OperationalError):
+            self.controller.project("KVStore", 1234, {"max_cost": 0})
+        self.assertEqual(self.controller.read("projects"), [])
+        self.assertEqual(self.controller.read("events"), [])
+
+    def test_backup_from_wal_contains_committed_events(self):
+        project, phase = self.prepare()
+        nonce = self.controller.request_approval(phase, "owner")
+        self.controller.decide(nonce, "owner", grant=True)
+        target = Path(self.temp.name) / "wal-consistent.sqlite"
+        self.controller.backup(target)
+        with sqlite3.connect(target) as snapshot:
+            self.assertEqual(snapshot.execute("SELECT COUNT(*) FROM projects").fetchone()[0], 1)
+            self.assertEqual(snapshot.execute("SELECT COUNT(*) FROM tasks").fetchone()[0], 2)
+            self.assertEqual(snapshot.execute("SELECT COUNT(*) FROM events").fetchone()[0], len(self.controller.read("events")))
 
     def test_sql_table_allowlist(self):
         with self.assertRaises(ValueError):
