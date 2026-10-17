@@ -194,6 +194,44 @@ class GapProbeTests(unittest.TestCase):
         result['private_net_namespace'] = None
         self.assertIsNone(probe.observation(events(result=result), COMMAND)['private_net_namespace'])
 
+    def test_oversized_binary_reports_exact_limit_without_copy_or_relaxation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source, target = Path(directory) / 'source', Path(directory) / 'target'
+            with source.open('wb') as stream:
+                stream.truncate(probe.MAX_BINARY + 1)
+            source.chmod(0o500)
+            with self.assertRaises(probe.ProbeError) as raised:
+                probe.stage_executable(source, target)
+            evidence = raised.exception.evidence
+            self.assertEqual(evidence['blocking_reasons'], ['exceeds_temporary_copy_limit'])
+            self.assertEqual(evidence['size_bytes'], evidence['copy_limit_bytes'] + 1)
+            self.assertFalse(target.exists())
+
+    def test_hardlinked_binary_is_still_rejected_with_an_actionable_reason(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source, alias, target = (Path(directory) / name for name in ('source', 'alias', 'target'))
+            source.write_bytes(b'\x7fELFfixture'); source.chmod(0o500)
+            os.link(source, alias)
+            with self.assertRaises(probe.ProbeError) as raised:
+                probe.stage_executable(source, target)
+            self.assertEqual(raised.exception.evidence['blocking_reasons'], ['not_single_hardlink'])
+            self.assertEqual(raised.exception.evidence['hardlink_count'], 2)
+            self.assertFalse(target.exists())
+
+    def test_launcher_inspection_reports_metadata_without_reading_or_executing_binary(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(probe.os, 'getuid', return_value=1000), \
+                mock.patch.object(probe, 'supervised_experiment') as experiment, \
+                mock.patch.object(probe, 'run_bounded') as runner:
+            source, output = Path(directory) / 'source', Path(directory) / 'result'
+            source.write_bytes(b'\x7fELFfixture'); source.chmod(0o500)
+            with mock.patch.object(probe, 'secure_executable', return_value=source), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(probe.main(['--inspect-launcher', '--codex', '/usr/bin/codex', '--output-dir', str(output)]), 0)
+            experiment.assert_not_called(); runner.assert_not_called()
+            data = json.loads((output / 'report.json').read_text())
+            self.assertEqual(data['checks'][0]['evidence']['size_bytes'], source.stat().st_size)
+            self.assertNotIn(directory, json.dumps(data))
+            self.assertFalse(data['native_execution_enabled'])
+
 
 if __name__ == '__main__':
     unittest.main()

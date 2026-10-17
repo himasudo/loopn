@@ -11,6 +11,24 @@ regardless of the result.
 
 ## Run once after review
 
+The latest uploaded run stopped at `unsupported_native_executable` before any
+CLI or authenticated turn. That old diagnostic did not identify which metadata
+guard failed. P04/F03 stay passed and C04 stays partial. No machine security
+failure has been established. The revised script preserves every guard and
+adds a read-only diagnostic mode. For this result, download the revised file
+and run only:
+
+```bash
+python3 m2_laptop_gap_probe.py --inspect-launcher --output-dir loopn-m2-launcher-check
+```
+
+Share `loopn-m2-launcher-check/report.json` and `summary.txt`. This mode reads
+only trusted launcher metadata and reports size/copy limit, link count and
+permission booleans. It does not copy or execute the binary, inspect login,
+read auth files or start a model session. Do not rerun the authenticated trial
+until that admission issue has been explained. The original trial instructions
+below are retained for later review.
+
 The script can be downloaded by itself; it does not require a merged PR or an
 installed Loopn package. From the directory containing the reviewed script:
 

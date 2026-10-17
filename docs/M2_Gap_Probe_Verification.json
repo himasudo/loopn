@@ -1,12 +1,12 @@
 {
   "schema": "loopn.work-verification.v1",
-  "recorded_at_utc": "2026-10-17T15:24:18.096881+00:00",
+  "recorded_at_utc": "2026-10-17T15:47:19.605453+00:00",
   "environment": "ChatGPT Work; not owner Ubuntu",
   "command": "python3 -m unittest discover -s tests -v",
   "result": "PASS",
-  "total_tests": 200,
+  "total_tests": 203,
   "unchanged_m1_tests": 40,
-  "m2_tests": 160,
+  "m2_tests": 163,
   "source_sha256": {
     "loopn/__init__.py": "a3ddcfa61d6785823e60fad3858204d6c58adb801b3ba798553a7c452bd608ef",
     "loopn/engineering/__init__.py": "388259fcc7b4bbaa52f8c099efd0b16b3610ad458153f4cbdc55ccf7d9e4894d",
@@ -27,11 +27,11 @@
     "tests/test_collector.py": "8e3932c56123abe6b13fd1037cbca6b4731e115bcb9da28606e6a9d667a3ec53",
     "tests/test_engineering.py": "34ea82a7dc2285afe3552cb09580d67331c9a1fa43d6b2b0a976266c96309f4f",
     "tests/test_history.py": "a435a31d011e635a69fd62404e41d65d463d68c8434b2b952888436563887acb",
-    "tests/test_m2_gap_probe.py": "f954631a237ebff14d9ef6089b26532c92ba3f0fede0e8a1ac1808316a463d32",
+    "tests/test_m2_gap_probe.py": "a4d241afb4c0b9ff7061046c6a8d6d08ca39b78dc0f2080390539fdec8e64d00",
     "tests/test_publication.py": "78f2df57d45708c71ebaeee7d9599c629a7b70e314b97522183244d3ed348773",
     "tests/test_store.py": "e0f09b698ecdad20b20638e3754974ecaf1719fc6d33f8cd94782af22f9eadf1",
     "tools/__init__.py": "d9517012f522d308d606c796ee510a8d40c0dd3779e2caede0dbdaaaf781b79c",
-    "tools/m2_laptop_gap_probe.py": "68047836ee0853d0c423636b966f64987f727745cc74016af6d86e5b9cbdfc27"
+    "tools/m2_laptop_gap_probe.py": "4f257fbc3dc584a0b7552e628201eae5664e3e222b5d2c82476f14f902bd7507"
   },
   "unchanged_m1_git_blob_ids": {
     "loopn/store.py": "2616691717ff5af914d053a5a3614c38b2c71a1c",
@@ -61,5 +61,11 @@
   ],
   "native_execution_enabled": false,
   "automatic_merge_enabled": false,
-  "paid_services_started": false
+  "paid_services_started": false,
+  "latest_owner_gap_result": {
+    "status": "MANUAL_REQUIRED",
+    "note": "unsupported_native_executable",
+    "authenticated_turn_started": false,
+    "cause": "not distinguished by old evidence; no unsafe configuration inferred"
+  }
 }

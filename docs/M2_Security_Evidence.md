@@ -51,3 +51,10 @@ launcher conflict and mixed model/command profile. It is prepared for independen
 review, not run in Work. Its temporary synthetic controls use that new profile;
 P04/F03 and the old file-specific C04 checks are not rerun. Other native gates
 remain scoped to the eventual enrolled runtime.
+
+The subsequent uploaded gap report stopped at `unsupported_native_executable`
+with MANUAL_REQUIRED before any CLI/authenticated turn. Its empty evidence
+object cannot distinguish size, link-count, type or permission admission.
+This is not a failed credential-isolation check. The diagnostic revision adds
+metadata-only inspection; it preserves the existing copy/trust limits and does
+not change P04/F03/C04 acceptance.

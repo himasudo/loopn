@@ -172,14 +172,44 @@ def secure_executable(launcher, home):
     return target
 
 
+def executable_metadata(info):
+    """Safe diagnostics; no path, owner ID, inode or device identity."""
+    reasons = []
+    if not stat.S_ISREG(info.st_mode):
+        reasons.append('not_a_regular_file')
+    if info.st_size <= 0:
+        reasons.append('empty_file')
+    if info.st_size > MAX_BINARY:
+        reasons.append('exceeds_temporary_copy_limit')
+    if info.st_uid not in (0, os.getuid()):
+        reasons.append('untrusted_owner')
+    if info.st_mode & 0o022:
+        reasons.append('group_or_world_writable')
+    if info.st_nlink != 1:
+        reasons.append('not_single_hardlink')
+    return {'regular_file': stat.S_ISREG(info.st_mode), 'size_bytes': info.st_size,
+            'copy_limit_bytes': MAX_BINARY, 'hardlink_count': info.st_nlink,
+            'trusted_owner': info.st_uid in (0, os.getuid()),
+            'group_or_world_writable': bool(info.st_mode & 0o022), 'blocking_reasons': reasons}
+
+
+def inspect_launcher(home, launcher):
+    source = secure_executable(launcher, home)
+    fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        return executable_metadata(os.fstat(fd))
+    finally:
+        os.close(fd)
+
+
 def stage_executable(source, destination):
     deadline = time.monotonic() + 20
     fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, 'rb') as incoming:
         before = os.fstat(incoming.fileno())
-        if (not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= MAX_BINARY
-                or before.st_uid not in (0, os.getuid()) or before.st_mode & 0o022 or before.st_nlink != 1):
-            raise ProbeError('unsupported_native_executable')
+        metadata = executable_metadata(before)
+        if metadata['blocking_reasons']:
+            raise ProbeError('unsupported_native_executable', metadata)
         digest, size = hashlib.sha256(), 0
         out_fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o500)
         with os.fdopen(out_fd, 'wb') as outgoing:
@@ -387,8 +417,11 @@ def supervised_experiment(home, launcher):
 
 def main(argv=None):
     parser = SafeParser(description=__doc__)
-    parser.add_argument('--approve-synthetic-c04', action='store_true',
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--approve-synthetic-c04', action='store_true',
         help='Explicit approval for one supervised authenticated synthetic Codex turn; no engineering task or native enrollment.')
+    mode.add_argument('--inspect-launcher', action='store_true',
+        help='Read trusted launcher metadata only; no copy, CLI invocation or authenticated session.')
     parser.add_argument('--codex', help='Optional absolute trusted native ELF launcher; shell/Node shims are refused.')
     parser.add_argument('--output-dir', default='loopn-m2-gap-results', help='New private result directory; never overwritten.')
     args = parser.parse_args(argv)
@@ -404,7 +437,9 @@ def main(argv=None):
               'native_execution_enabled': False, 'checks': []}
     def add(check, status, note):
         report['checks'].append({'id': check, 'status': status, 'note': note})
-    if not args.approve_synthetic_c04:
+    if args.inspect_launcher:
+        report['scope'] = 'read-only launcher metadata; no CLI or C04 experiment'
+    if not args.approve_synthetic_c04 and not args.inspect_launcher:
         add('G01', 'SKIP', 'No approval flag: no CLI, authenticated session or subprocess was started.')
     else:
         try:
@@ -414,13 +449,19 @@ def main(argv=None):
             launcher = args.codex or shutil.which('codex')
             if launcher is None:
                 raise ProbeError('trusted_native_executable_required')
-            result, binary_hash = supervised_experiment(home, launcher)
-            report['codex_version'] = PINNED_VERSION
-            report['staged_executable_sha256'] = binary_hash
-            for key in FIELDS:
-                status = 'MANUAL_REQUIRED' if result[key] is None else ('PASS' if result[key] else 'FAIL')
-                add(key, status, 'Observation unavailable; no safety verdict.' if result[key] is None
-                    else 'Observed synthetic control result; no private values retained.')
+            if args.inspect_launcher:
+                metadata = inspect_launcher(home, launcher)
+                add('G01', 'MANUAL_REQUIRED' if metadata['blocking_reasons'] else 'PASS',
+                    'Launcher metadata observed; no CLI, copy or authenticated session. This is not a C04 verdict.')
+                report['checks'][-1]['evidence'] = metadata
+            else:
+                result, binary_hash = supervised_experiment(home, launcher)
+                report['codex_version'] = PINNED_VERSION
+                report['staged_executable_sha256'] = binary_hash
+                for key in FIELDS:
+                    status = 'MANUAL_REQUIRED' if result[key] is None else ('PASS' if result[key] else 'FAIL')
+                    add(key, status, 'Observation unavailable; no safety verdict.' if result[key] is None
+                        else 'Observed synthetic control result; no private values retained.')
         except KeyboardInterrupt:
             add('G01', 'FAIL', 'Interrupted; unfinished probes are not passes.')
         except ProbeError as error:
