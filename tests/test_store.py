@@ -332,16 +332,25 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(child.stdout.strip(), "BUSY")
 
     def test_sigkill_of_owned_synthetic_child_fences_restart(self):
-        self.approve()
-        task_id = self.task("probe")
+        # The child creates its own authorization after startup. Restarting
+        # the controller intentionally invalidates authorizations from a
+        # previous process, so pre-creating a task here would be incorrect.
         self.controller.close()
         ready = Path(self.temp.name) / "child-ready"
-        program = ("import sys,time\nfrom pathlib import Path\nfrom loopn import Controller\n"
-                   "with Controller(sys.argv[1]) as c:\n"
-                   " attempt=c.claim_fake(sys.argv[2])\n"
-                   " c.intent_fake(attempt,'crash-probe','FAKE_PUSH',{'tree':'synthetic'})\n"
-                   " Path(sys.argv[3]).write_text('ready')\n time.sleep(300)\n")
-        child = subprocess.Popen([sys.executable, "-c", program, str(self.path), task_id, str(ready)],
+        program = (
+            "import sys,time\\nfrom pathlib import Path\\nfrom loopn import Controller\\n"
+            "with Controller(sys.argv[1]) as c:\\n"
+            " p=c.project('KVStore',100,{'max_cost':0})\\n"
+            " m={'scope':{'paths':['src/**']},'limits':{'max_attempts':1,'runtime_seconds':60},"
+            "'tasks':[{'id':'probe','kind':'investigation','depends_on':[],'acceptance':'synthetic'}]}\\n"
+            " phase=c.phase(p,1,m)\\n"
+            " nonce=c.request_approval(phase,'owner')\\n"
+            " c.decide(nonce,'owner',grant=True)\\n"
+            " attempt=c.claim_fake(c.read('tasks')[0]['id'])\\n"
+            " c.intent_fake(attempt,'crash-probe','FAKE_PUSH',{'tree':'synthetic'})\\n"
+            " Path(sys.argv[2]).write_text('ready')\\n time.sleep(300)\\n"
+        )
+        child = subprocess.Popen([sys.executable, "-c", program, str(self.path), str(ready)],
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             deadline = time.monotonic() + 8
@@ -358,8 +367,7 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(self.controller.read("attempts")[0]["state"], "INTERRUPTED")
         self.assertEqual(self.controller.read("operations")[0]["state"], "UNKNOWN")
         self.assertEqual(self.controller.read("outbox")[0]["state"], "HELD")
-        self.assertEqual(next(t for t in self.controller.read("tasks") if t["id"] == task_id)["state"],
-                         "BLOCKED_RECONCILIATION")
+        self.assertEqual(self.controller.read("tasks")[0]["state"], "BLOCKED_RECONCILIATION")
 
     def test_sql_table_allowlist(self):
         with self.assertRaises(ValueError):
