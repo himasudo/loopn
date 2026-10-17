@@ -14,6 +14,7 @@ from pathlib import Path
 import secrets
 import sqlite3
 import stat
+import tempfile
 import time
 
 
@@ -142,7 +143,7 @@ class Controller:
         self.lock_fd = None
         if self.path.is_symlink():
             raise Conflict("database path must not be symlink")
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         lock_path = self.path.with_name(self.path.name + ".lock")
         self.lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
         try:
@@ -153,6 +154,17 @@ class Controller:
                 fcntl.flock(self.lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as exc:
                 raise BusyController("controller already running") from exc
+            # Refuse pre-existing database files that are readable/writable
+            # by other users, foreign-owned, or not regular files.
+            try:
+                db_info = os.stat(self.path, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
+                if (not stat.S_ISREG(db_info.st_mode)
+                        or db_info.st_uid != os.getuid()
+                        or db_info.st_mode & 0o077):
+                    raise Conflict("unsafe database permissions or file type")
             # New files must not be group/world readable.
             old_umask = os.umask(0o077)
             try:
@@ -167,6 +179,8 @@ class Controller:
             self.db.executescript(SCHEMA)
             if self.db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise Conflict("database integrity check failed")
+            if self.db.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                raise Conflict("database foreign key check failed")
             columns = {row[1] for row in self.db.execute("PRAGMA table_info(phases)")}
             if "authorized_until" not in columns:
                 raise Conflict("incompatible local schema: migration required")
@@ -457,28 +471,53 @@ class Controller:
         return [dict(row) for row in self.db.execute("SELECT * FROM " + table)]
 
     def backup(self, destination):
-        """Consistent UNENCRYPTED SQLite snapshot. Store only on encrypted media."""
+        """Publish a verified, consistent UNENCRYPTED SQLite snapshot atomically.
+
+        No final-path file appears until backup, integrity check and file sync
+        succeed. A crash may leave a hidden .partial fixture, not a complete
+        snapshot. The operator must use an encrypted storage destination.
+        """
         dest = Path(destination).expanduser().absolute()
-        if dest.exists() or dest == self.path:
-            raise Conflict("backup destination exists")
-        fd = os.open(dest, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-        os.close(fd)
+        if dest == self.path or dest.exists() or dest.is_symlink():
+            raise Conflict("backup destination exists or is source")
+        # Exclusive temp file on the destination filesystem. Hard-link publish
+        # below refuses to overwrite a destination created concurrently.
+        fd, partial = tempfile.mkstemp(prefix="." + dest.name + ".",
+                                      suffix=".partial", dir=dest.parent)
+        published = False
         try:
-            target = sqlite3.connect(dest)
+            os.fchmod(fd, 0o600)
+            os.close(fd)
+            fd = -1
+            target = sqlite3.connect(partial)
             try:
                 self.db.backup(target)
+                if target.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                    raise Conflict("invalid backup snapshot")
+                if target.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                    raise Conflict("invalid backup relationships")
             finally:
                 target.close()
-            sync_fd = os.open(dest, os.O_RDONLY | os.O_NOFOLLOW)
-            try:
-                os.fsync(sync_fd)
-            finally:
-                os.close(sync_fd)
+            fd = os.open(partial, os.O_RDONLY | os.O_NOFOLLOW)
+            os.fsync(fd)
+            os.close(fd)
+            fd = -1
+            os.link(partial, dest, follow_symlinks=False)
+            published = True
+            os.unlink(partial)
             dir_fd = os.open(dest.parent, os.O_RDONLY | os.O_DIRECTORY)
             try:
                 os.fsync(dir_fd)
             finally:
                 os.close(dir_fd)
         except BaseException:
-            os.unlink(dest)
+            if published:
+                os.unlink(dest)
             raise
+        finally:
+            if fd != -1:
+                os.close(fd)
+            try:
+                os.unlink(partial)
+            except FileNotFoundError:
+                pass
