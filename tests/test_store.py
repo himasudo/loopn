@@ -125,8 +125,15 @@ class ControllerTests(unittest.TestCase):
     def test_one_global_active_attempt(self):
         self.approve()
         active = self.controller.claim_fake(self.task("probe"))
+        other_project = self.controller.project("Other", 201, {"max_cost": 0})
+        other_manifest = manifest()
+        other_manifest["tasks"] = [other_manifest["tasks"][0]]
+        other_phase = self.controller.phase(other_project, 1, other_manifest)
+        other_nonce = self.controller.request_approval(other_phase, "owner")
+        self.controller.decide(other_nonce, "owner", grant=True)
+        other_task = next(t["id"] for t in self.controller.read("tasks") if t["phase_id"] == other_phase)
         with self.assertRaises(BusyController):
-            self.controller.claim_fake(self.task("change")) if False else self.controller.claim_fake(self.task("probe"))
+            self.controller.claim_fake(other_task)
         self.controller.finish_fake(active, outcome="failed")
 
     def test_fake_attempt_cancellation_stops_then_finishes(self):
@@ -199,6 +206,14 @@ class ControllerTests(unittest.TestCase):
         with self.assertRaises(sqlite3.IntegrityError):
             self.controller.project("second", 101, {"allow": False})
         self.assertEqual(len(self.controller.read("projects")), 1)
+
+    def test_policy_change_blocks_inflight_fake_result(self):
+        project, phase = self.approve()
+        attempt = self.controller.claim_fake(self.task("probe"))
+        self.controller.change_policy(project, {"max_cost": 0, "revision": 2})
+        self.controller.finish_fake(attempt, outcome="passed")
+        task = next(t for t in self.controller.read("tasks") if t["local_id"] == "probe")
+        self.assertEqual(task["state"], "BLOCKED")
 
     def test_sql_table_allowlist(self):
         with self.assertRaises(ValueError):
