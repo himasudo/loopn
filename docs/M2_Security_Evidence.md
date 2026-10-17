@@ -45,3 +45,9 @@ must target a named remaining gate, use disposable synthetic inputs, bound
 execution and output, and distinguish an inconclusive launch from a tested
 denial. Authentication-sensitive, network-exposing and disruptive trials remain
 explicitly opt-in. A synthetic or partial pass cannot enable the native adapter.
+
+The [single opt-in probe](M2_Laptop_Gap_Probe.md) now targets the directory-wide
+launcher conflict and mixed model/command profile. It is prepared for independent
+review, not run in Work. Its temporary synthetic controls use that new profile;
+P04/F03 and the old file-specific C04 checks are not rerun. Other native gates
+remain scoped to the eventual enrolled runtime.

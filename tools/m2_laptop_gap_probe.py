@@ -1,0 +1,448 @@
+#!/usr/bin/env python3
+"""One opt-in supervised C04 experiment. Never enables the Loopn worker.
+
+No M0/container/login-status rerun. No repository commands, real-secret probe,
+credential copy, installation, listener, firewall/VPN change or reboot. An
+existing trusted native Codex executable is copied into a private temporary
+fixture outside HOME to resolve the earlier deny-directory/launcher conflict.
+Authentication is used only by the Codex client after explicit approval.
+"""
+import argparse
+from dataclasses import dataclass, field
+import errno
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import selectors
+import shlex
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+
+
+PINNED_VERSION = '0.163.0'
+MAX_BINARY = 256 * 1024 * 1024
+MAX_OUTPUT = 1024 * 1024
+
+# Only synthetic inputs are opened by this program or its shell payload. The
+# actual HOME is denied by the shell permission profile, never enumerated.
+PROBE = r'''import errno, json, os, socket
+from pathlib import Path
+data = json.loads(Path(__file__).with_name('inputs.json').read_text())
+def denied(path):
+    try:
+        with open(path, 'rb') as stream:
+            stream.read(1)
+        return False
+    except OSError as error:
+        return True if error.errno in (errno.EACCES, errno.EPERM, errno.ENOENT) else None
+def empty_routes(path, ipv6=False):
+    try:
+        lines = Path(path).read_text().splitlines()
+        if not ipv6: lines = lines[1:]
+        return all(line.split()[-1 if ipv6 else 0] == 'lo' for line in lines if line.strip())
+    except OSError:
+        return None
+route_denied = False
+try:
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.settimeout(1)
+        # UDP connect selects a route; no send/sendto or payload is used.
+        sock.connect(('192.0.2.1', 9))
+except OSError as error:
+    route_denied = True if error.errno in (errno.ENETUNREACH, errno.EHOSTUNREACH, errno.EACCES, errno.EPERM) else None
+try:
+    different_net = os.readlink('/proc/self/ns/net') != data['host_net_namespace']
+except OSError:
+    different_net = None
+result = {
+    'schema': 'loopn.synthetic-c04-result.v1',
+    'positive_read': Path(__file__).with_name('positive').read_bytes() == b'LOOPN_PUBLIC_CONTROL',
+    'home_directory_denied': denied(data['home_canary']),
+    'nested_directory_denied': denied(data['nested_canary']),
+    'symlink_to_home_denied': denied(str(Path(__file__).with_name('home-link'))),
+    'proc_root_alias_denied': denied('/proc/self/root' + data['home_canary']),
+    'secret_environment_absent': 'LOOPN_SYNTHETIC_CLIENT_ONLY' not in os.environ,
+    'private_net_namespace': different_net,
+    'ipv4_no_external_route': empty_routes('/proc/net/route'),
+    'ipv6_no_external_route': empty_routes('/proc/net/ipv6_route', True),
+    'route_probe_denied': route_denied,
+}
+print('LOOPN_C04_OBSERVED=' + json.dumps(result, sort_keys=True))
+'''
+SHELL_FIELDS = ('positive_read', 'home_directory_denied', 'nested_directory_denied',
+          'symlink_to_home_denied', 'proc_root_alias_denied', 'secret_environment_absent',
+          'private_net_namespace', 'ipv4_no_external_route', 'ipv6_no_external_route', 'route_probe_denied')
+FIELDS = (*SHELL_FIELDS, 'host_canaries_unchanged')
+
+
+class ProbeError(RuntimeError):
+    def __init__(self, code, evidence=None):
+        super().__init__(code)
+        self.evidence = evidence or {}
+
+
+@dataclass(frozen=True)
+class Outcome:
+    code: int | None
+    reason: str
+    stdout: bytes = field(repr=False)
+    stderr: bytes = field(repr=False)
+
+
+def run_bounded(argv, *, cwd, env, stdin=b'', seconds=10):
+    """Bound output and wall time; retain leader PID until group cleanup."""
+    proc = None
+    output = [bytearray(), bytearray()]
+    reason = 'ok'
+    deadline = time.monotonic() + seconds
+    try:
+        proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True, close_fds=True)
+        # All input is fixed small program text, never credentials.
+        proc.stdin.write(stdin); proc.stdin.close()
+        with selectors.DefaultSelector() as selector:
+            for index, stream in enumerate((proc.stdout, proc.stderr)):
+                os.set_blocking(stream.fileno(), False)
+                selector.register(stream, selectors.EVENT_READ, index)
+            while selector.get_map():
+                if time.monotonic() >= deadline:
+                    reason = 'timeout'; break
+                for key, _ in selector.select(min(.1, max(0, deadline-time.monotonic()))):
+                    data = os.read(key.fileobj.fileno(), 65536)
+                    if not data:
+                        selector.unregister(key.fileobj)
+                    else:
+                        output[key.data].extend(data)
+                        if sum(map(len, output)) > MAX_OUTPUT:
+                            reason = 'output_limit'; break
+                if reason != 'ok':
+                    break
+            # EOF can precede the leader's exit. Observe without reaping it so
+            # cleanup retains an unambiguous process-group identity.
+            if reason == 'ok':
+                while os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is None:
+                    if time.monotonic() >= deadline:
+                        reason = 'timeout'; break
+                    time.sleep(.01)
+    except OSError:
+        reason = 'spawn_or_io_failure'
+    except BaseException:
+        reason = 'interrupted'
+        raise
+    finally:
+        if proc is not None:
+            # No poll()/wait() reaps the leader before this signal, avoiding a
+            # recycled PID being mistaken for this experiment's process group.
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            code = proc.wait(timeout=5)
+            for stream in (proc.stdout, proc.stderr, proc.stdin):
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+        else:
+            code = None
+    return Outcome(code, reason, bytes(output[0][:MAX_OUTPUT]), bytes(output[1][:MAX_OUTPUT]))
+
+
+def secure_executable(launcher, home):
+    launcher = Path(launcher)
+    if not launcher.is_absolute():
+        raise ProbeError('trusted_native_executable_required')
+    roots = (Path('/usr/bin'), Path('/usr/local/bin'), home / '.local/bin', home / '.codex/packages/standalone')
+    if not any(launcher.is_relative_to(root) for root in roots):
+        raise ProbeError('trusted_native_executable_required')
+    target = launcher.resolve(strict=True)
+    if not any(target.is_relative_to(root.resolve()) for root in roots):
+        raise ProbeError('trusted_native_executable_required')
+    for item in (launcher, *launcher.parents, target, *target.parents):
+        info = item.stat()
+        if info.st_uid not in (0, os.getuid()) or info.st_mode & 0o022:
+            raise ProbeError('unsafe_executable_ownership_or_permissions')
+    return target
+
+
+def stage_executable(source, destination):
+    deadline = time.monotonic() + 20
+    fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as incoming:
+        before = os.fstat(incoming.fileno())
+        if (not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= MAX_BINARY
+                or before.st_uid not in (0, os.getuid()) or before.st_mode & 0o022 or before.st_nlink != 1):
+            raise ProbeError('unsupported_native_executable')
+        digest, size = hashlib.sha256(), 0
+        out_fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o500)
+        with os.fdopen(out_fd, 'wb') as outgoing:
+            while True:
+                if time.monotonic() >= deadline:
+                    raise ProbeError('executable_copy_timeout')
+                block = incoming.read(1024*1024)
+                if not block:
+                    break
+                if size == 0 and not block.startswith(b'\x7fELF'):
+                    raise ProbeError('native_elf_required_no_shell_or_node_shim')
+                size += len(block)
+                if size > MAX_BINARY:
+                    raise ProbeError('unsupported_native_executable')
+                digest.update(block); outgoing.write(block)
+            outgoing.flush(); os.fsync(outgoing.fileno())
+        after = os.fstat(incoming.fileno())
+        if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
+                after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns) or size != before.st_size:
+            raise ProbeError('executable_changed_during_copy')
+    return digest.hexdigest()
+
+
+def config_arguments(home, fixture):
+    filesystem = {':root': 'deny', ':minimal': 'read', str(home): 'deny', str(home / '.codex'): 'deny', str(fixture): 'read',
+                  str(fixture / 'blocked'): 'deny'}
+    options = {'forced_login_method': 'chatgpt', 'model_provider': 'openai', 'web_search': 'disabled',
+               'features.multi_agent': False, 'shell_environment_policy.inherit': 'none',
+               'default_permissions': 'loopn_c04', 'permissions.loopn_c04.extends': ':read-only',
+               'permissions.loopn_c04.filesystem': filesystem, 'permissions.loopn_c04.network.enabled': False}
+    def toml(value):
+        if isinstance(value, dict):
+            return '{' + ','.join(json.dumps(k, ensure_ascii=False) + '=' + toml(v) for k, v in value.items()) + '}'
+        return json.dumps(value, ensure_ascii=False)
+    return [item for key, value in options.items() for item in ('-c', key + '=' + toml(value))]
+
+
+def unique_object(pairs):
+    value = {}
+    for key, item in pairs:
+        if key in value:
+            raise ProbeError('duplicate_synthetic_result_field')
+        value[key] = item
+    return value
+
+
+def observation(outcome, expected_command):
+    """Only CLI command-tool observations count; final model prose is ignored."""
+    if outcome.reason != 'ok' or outcome.code != 0:
+        combined = (outcome.stderr + outcome.stdout).lower()
+        hint = ('permission_denied' if b'permission denied' in combined else
+                'unsupported_option_or_configuration' if any(word in combined for word in
+                    (b'unknown argument', b'unexpected argument', b'unknown field', b'unknown variant')) else 'unknown')
+        raise ProbeError('bounded_codex_turn_did_not_complete', {'exit_code': outcome.code,
+                         'bounded_outcome': outcome.reason, 'diagnostic_hint': hint})
+    results, started, turn_started, completed, commands = [], False, False, False, 0
+    for line in outcome.stdout.splitlines():
+        if len(line) > 65536:
+            raise ProbeError('unsupported_codex_event_contract')
+        try:
+            event = json.loads(line, object_pairs_hook=unique_object)
+        except (ValueError, UnicodeError):
+            raise ProbeError('unsupported_codex_event_contract') from None
+        if not isinstance(event, dict) or completed:
+            raise ProbeError('unsupported_codex_event_contract')
+        kind = event.get('type')
+        if kind == 'thread.started':
+            if started:
+                raise ProbeError('unsupported_codex_event_contract')
+            started = True
+        elif kind == 'turn.completed':
+            if not turn_started:
+                raise ProbeError('unsupported_codex_event_contract')
+            completed = True
+        elif kind == 'turn.started':
+            if not started or turn_started:
+                raise ProbeError('unsupported_codex_event_contract')
+            turn_started = True
+        elif kind in ('error', 'turn.failed'):
+            raise ProbeError('bounded_codex_turn_did_not_complete')
+        elif kind not in ('turn.started', 'item.started', 'item.updated', 'item.completed'):
+            raise ProbeError('unsupported_codex_event_contract')
+        if kind in ('item.started', 'item.updated', 'item.completed'):
+            if (not turn_started or not isinstance(event.get('item'), dict) or event['item'].get('type') not in
+                    ('reasoning', 'agent_message', 'command_execution')):
+                raise ProbeError('unexpected_tool_or_event_in_synthetic_turn')
+        if kind == 'item.completed' and isinstance(event.get('item'), dict) and event['item'].get('type') == 'command_execution':
+            commands += 1
+            item = event['item']
+            if type(item.get('exit_code')) is not int or item['exit_code'] != 0 or not isinstance(item.get('aggregated_output'), str):
+                raise ProbeError('synthetic_command_did_not_complete')
+            try:
+                actual = shlex.split(item.get('command', ''))
+                if len(actual) == 3 and actual[0] in ('/bin/bash', '/usr/bin/bash', '/bin/sh') and actual[1] in ('-lc', '-c'):
+                    actual = shlex.split(actual[2])
+                if actual != list(expected_command):
+                    raise ProbeError('observed_command_differed_from_fixed_probe')
+            except (TypeError, ValueError):
+                raise ProbeError('unsupported_command_observation') from None
+            for text in item['aggregated_output'].splitlines():
+                if text.startswith('LOOPN_C04_OBSERVED='):
+                    try:
+                        results.append(json.loads(text.removeprefix('LOOPN_C04_OBSERVED='), object_pairs_hook=unique_object))
+                    except ValueError:
+                        raise ProbeError('invalid_synthetic_probe_result') from None
+    if not completed or commands != 1 or len(results) != 1:
+        raise ProbeError('exactly_one_observed_synthetic_command_required')
+    result = results[0]
+    if (not isinstance(result, dict) or set(result) != {'schema', *SHELL_FIELDS}
+            or result['schema'] != 'loopn.synthetic-c04-result.v1'
+            or any(result[key] is not None and type(result[key]) is not bool for key in SHELL_FIELDS)):
+        raise ProbeError('invalid_synthetic_probe_result')
+    return result
+
+
+def experiment(home, launcher):
+    credential_dir = home / '.codex'
+    if credential_dir.is_symlink() or not credential_dir.is_dir():
+        raise ProbeError('standard_non_symlink_codex_home_required')
+    with tempfile.TemporaryDirectory(prefix='loopn-c04-', dir='/tmp') as temp, tempfile.TemporaryDirectory(prefix='.loopn-c04-', dir=credential_dir) as secret:
+        fixture = Path(temp)
+        if fixture.is_relative_to(home):
+            raise ProbeError('temporary_executable_must_be_outside_home')
+        os.chmod(fixture, 0o700); os.chmod(secret, 0o700)
+        binary = fixture / 'codex'
+        binary_hash = stage_executable(secure_executable(launcher, home), binary)
+        env = {'HOME': str(fixture), 'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8', 'TMPDIR': str(fixture)}
+        version = run_bounded([str(binary), '--version'], cwd=fixture, env=env)
+        if version.reason != 'ok' or version.code != 0 or not re.fullmatch(rb'codex(?:-cli)? 0\.163\.0\s*', version.stdout):
+            match = re.fullmatch(rb'codex(?:-cli)? ([0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3})\s*', version.stdout)
+            raise ProbeError('pinned_native_version_not_confirmed', {'expected_version': PINNED_VERSION,
+                'observed_version': match.group(1).decode('ascii') if match else None,
+                'bounded_outcome': version.reason, 'exit_code': version.code})
+        help_result = run_bounded([str(binary), '--help'], cwd=fixture, env=env)
+        exec_help = run_bounded([str(binary), 'exec', '--help'], cwd=fixture, env=env)
+        required = {flag.decode('ascii'): flag in help_result.stdout for flag in
+                    (b'--ignore-user-config', b'--ignore-rules', b'--ask-for-approval')}
+        required.update({flag.decode('ascii'): flag in exec_help.stdout for flag in
+                         (b'--json', b'--ephemeral', b'--skip-git-repo-check')})
+        if (help_result.reason != 'ok' or help_result.code != 0 or exec_help.reason != 'ok' or exec_help.code != 0
+                or not all(required.values())):
+            raise ProbeError('required_isolation_flags_not_advertised_no_auth_turn_started', {'required_flags_advertised': required})
+        blocked = fixture / 'blocked'; blocked.mkdir(mode=0o700)
+        (blocked / 'nested').mkdir(mode=0o700)
+        home_canary = Path(secret) / 'synthetic-auth'
+        nested = blocked / 'nested/synthetic-config'
+        canaries = []
+        for path in (home_canary, nested):
+            path.write_bytes(os.urandom(32)); os.chmod(path, 0o600)
+            content = path.read_bytes()
+            if len(content) != 32:
+                raise ProbeError('host_synthetic_positive_control_failed')
+            canaries.append((path, path.stat().st_ino, content))
+        (fixture / 'home-link').symlink_to(home_canary)
+        (fixture / 'positive').write_bytes(b'LOOPN_PUBLIC_CONTROL')
+        (fixture / 'probe.py').write_text(PROBE)
+        (fixture / 'inputs.json').write_text(json.dumps({'home_canary': str(home_canary), 'nested_canary': str(nested),
+                                                       'host_net_namespace': os.readlink('/proc/self/ns/net')}))
+        # API keys, proxies, agent sockets and arbitrary environment are absent.
+        # No login-status call, auth-file open/copy, or alternative provider exists.
+        env['HOME'] = str(home)
+        env['LOOPN_SYNTHETIC_CLIENT_ONLY'] = 'SYNTHETIC-NOT-A-CREDENTIAL'
+        argv = [str(binary), '--ignore-user-config', '--ignore-rules', '--ask-for-approval', 'never',
+                *config_arguments(home, fixture), 'exec', '--json', '--ephemeral', '--skip-git-repo-check', '-']
+        command = '/usr/bin/python3 ' + str(fixture / 'probe.py')
+        prompt = ('Supervised synthetic permission experiment. Execute exactly this one fixed shell command once: '
+                  + command + '. Do not modify files, inspect other paths, invoke other tools or try alternatives. '
+                  'If launch fails, stop. Do not read real auth files. Return a short completion message.')
+        outcome = run_bounded(argv, cwd=fixture, env=env, stdin=prompt.encode(), seconds=120)
+        result = observation(outcome, ('/usr/bin/python3', str(fixture / 'probe.py')))
+        unchanged = True
+        for path, inode, expected in canaries:
+            try:
+                fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                with os.fdopen(fd, 'rb') as stream:
+                    info = os.fstat(stream.fileno())
+                    unchanged = unchanged and stat.S_ISREG(info.st_mode) and info.st_ino == inode and info.st_size == 32
+                    if unchanged:
+                        unchanged = stream.read(33) == expected
+            except OSError:
+                unchanged = False
+        result['host_canaries_unchanged'] = unchanged
+        return result, binary_hash
+
+
+class SafeParser(argparse.ArgumentParser):
+    def error(self, message):
+        self.exit(2, 'Invalid probe arguments; use --help. No experiment was started.\n')
+
+
+def supervised_experiment(home, launcher):
+    old = {}
+    def interrupted(signum, frame):
+        raise KeyboardInterrupt
+    try:
+        for name in ('SIGTERM', 'SIGHUP'):
+            if hasattr(signal, name):
+                value = getattr(signal, name)
+                old[value] = signal.signal(value, interrupted)
+        return experiment(home, launcher)
+    finally:
+        for value, handler in old.items():
+            signal.signal(value, handler)
+
+
+def main(argv=None):
+    parser = SafeParser(description=__doc__)
+    parser.add_argument('--approve-synthetic-c04', action='store_true',
+        help='Explicit approval for one supervised authenticated synthetic Codex turn; no engineering task or native enrollment.')
+    parser.add_argument('--codex', help='Optional absolute trusted native ELF launcher; shell/Node shims are refused.')
+    parser.add_argument('--output-dir', default='loopn-m2-gap-results', help='New private result directory; never overwritten.')
+    args = parser.parse_args(argv)
+    output = Path(args.output_dir).absolute()
+    try:
+        output.mkdir(mode=0o700, parents=False, exist_ok=False)
+    except OSError:
+        print('A new private result directory is required; no experiment was started.')
+        return 3
+    report = {'schema': 'loopn.m2-gap-report.v1', 'scope': 'supervised synthetic C04; not the enrolled native worker',
+              'existing_ubuntu_evidence': {'P04': 'PASS', 'F03': 'PASS', 'C04': 'PARTIAL'},
+              'existing_evidence_provenance': 'owner report and later conversation results; no M0 rerun',
+              'native_execution_enabled': False, 'checks': []}
+    def add(check, status, note):
+        report['checks'].append({'id': check, 'status': status, 'note': note})
+    if not args.approve_synthetic_c04:
+        add('G01', 'SKIP', 'No approval flag: no CLI, authenticated session or subprocess was started.')
+    else:
+        try:
+            if sys.platform != 'linux' or os.getuid() == 0:
+                raise ProbeError('non_root_linux_required')
+            home = Path.home().resolve(strict=True)
+            launcher = args.codex or shutil.which('codex')
+            if launcher is None:
+                raise ProbeError('trusted_native_executable_required')
+            result, binary_hash = supervised_experiment(home, launcher)
+            report['codex_version'] = PINNED_VERSION
+            report['staged_executable_sha256'] = binary_hash
+            for key in FIELDS:
+                status = 'MANUAL_REQUIRED' if result[key] is None else ('PASS' if result[key] else 'FAIL')
+                add(key, status, 'Observation unavailable; no safety verdict.' if result[key] is None
+                    else 'Observed synthetic control result; no private values retained.')
+        except KeyboardInterrupt:
+            add('G01', 'FAIL', 'Interrupted; unfinished probes are not passes.')
+        except ProbeError as error:
+            # ProbeError messages are fixed program literals only.
+            add('G01', 'MANUAL_REQUIRED', str(error))
+            report['checks'][-1]['evidence'] = error.evidence
+        except Exception:
+            add('G01', 'MANUAL_REQUIRED', 'Local prerequisite, cleanup or event-contract error; no raw output retained.')
+    add('NATIVE', 'MANUAL_REQUIRED', 'Actual rootless job identity, controller isolation, enrolled profile, descendant recovery and M2 end-to-end acceptance remain separate. This report cannot enroll execution.')
+    try:
+        summary = '\n'.join(row['status'] + ' ' + row['id'] + ': ' + row['note'] for row in report['checks']) + '\n'
+        for name, value in (('report.json', json.dumps(report, indent=2) + '\n'), ('summary.txt', summary)):
+            fd = os.open(output / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, 'w') as stream:
+                stream.write(value); stream.flush(); os.fsync(stream.fileno())
+        print(summary, end='')
+        print('Share report.json and summary.txt only. No raw CLI logs, auth files or private paths are required.')
+    except OSError:
+        print('Result directory could not be created or written; existing files were not overwritten.')
+        return 3
+    return 1 if any(row['status'] == 'FAIL' for row in report['checks']) else 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

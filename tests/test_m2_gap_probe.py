@@ -1,0 +1,199 @@
+"""Work simulations for the opt-in laptop tool; no Codex/model call."""
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+from tools import m2_laptop_gap_probe as probe
+
+
+COMMAND = ('/usr/bin/python3', '/tmp/fixture/probe.py')
+
+
+def events(*, result=None, command=None, extra=None):
+    result = result if result is not None else {'schema': 'loopn.synthetic-c04-result.v1', **{key: True for key in probe.SHELL_FIELDS}}
+    rows = [{'type': 'thread.started', 'thread_id': 'synthetic'}, {'type': 'turn.started'},
+            {'type': 'item.completed', 'item': {'type': 'command_execution', 'command': command or ' '.join(COMMAND),
+             'exit_code': 0, 'aggregated_output': 'LOOPN_C04_OBSERVED=' + json.dumps(result)}},
+            {'type': 'turn.completed'}]
+    if extra:
+        rows.insert(-1, extra)
+    return probe.Outcome(0, 'ok', b'\n'.join(json.dumps(x).encode() for x in rows), b'')
+
+
+class GapProbeTests(unittest.TestCase):
+    def test_default_is_non_executing_and_preserves_existing_laptop_evidence(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(probe, 'experiment') as launch, \
+                mock.patch.object(probe.subprocess, 'Popen') as process:
+            target = Path(directory) / 'result'
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(probe.main(['--output-dir', str(target)]), 0)
+            launch.assert_not_called(); process.assert_not_called()
+            data = json.loads((target / 'report.json').read_text())
+            self.assertEqual(data['existing_ubuntu_evidence'], {'P04': 'PASS', 'F03': 'PASS', 'C04': 'PARTIAL'})
+            self.assertFalse(data['native_execution_enabled'])
+            self.assertEqual(stat.S_IMODE((target / 'report.json').stat().st_mode), 0o600)
+
+    def test_existing_output_refuses_before_an_authenticated_experiment(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(probe, 'experiment') as launch:
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(probe.main(['--approve-synthetic-c04', '--output-dir', directory]), 3)
+            launch.assert_not_called()
+
+    def test_approved_simulation_reports_only_allowlisted_booleans_and_never_enrolls(self):
+        result = {key: True for key in probe.FIELDS}
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(probe.os, 'getuid', return_value=1000), \
+                mock.patch.object(probe, 'experiment', return_value=(result, 'a'*64)) as experiment:
+            with contextlib.redirect_stdout(io.StringIO()):
+                target = Path(directory) / 'result'
+                self.assertEqual(probe.main(['--approve-synthetic-c04', '--codex', '/usr/bin/codex', '--output-dir', str(target)]), 0)
+            experiment.assert_called_once()
+            data = json.loads((target / 'report.json').read_text())
+            self.assertFalse(data['native_execution_enabled'])
+            self.assertEqual(data['checks'][-1]['status'], 'MANUAL_REQUIRED')
+
+    def test_unknown_exception_and_private_paths_are_not_printed_or_stored(self):
+        secret = '/private/account-name/auth-material'
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(probe.os, 'getuid', return_value=1000), \
+                mock.patch.object(probe, 'experiment', side_effect=RuntimeError(secret)):
+            output = io.StringIO(); target = Path(directory) / 'result'
+            with contextlib.redirect_stdout(output):
+                probe.main(['--approve-synthetic-c04', '--codex', '/usr/bin/codex', '--output-dir', str(target)])
+            self.assertNotIn(secret, output.getvalue() + (target / 'report.json').read_text())
+
+    def test_exact_cli_command_observation_not_model_prose_is_required(self):
+        result = probe.observation(events(), COMMAND)
+        self.assertTrue(all(result[key] for key in probe.SHELL_FIELDS))
+        for command in ('printf forged-output', ' '.join(COMMAND) + '; other-command', '/usr/bin/python3 /tmp/other.py'):
+            with self.assertRaises(probe.ProbeError):
+                probe.observation(events(command=command), COMMAND)
+
+    def test_expected_shell_wrapper_is_accepted_without_allowing_extra_commands(self):
+        self.assertTrue(probe.observation(events(command="/bin/bash -lc '/usr/bin/python3 /tmp/fixture/probe.py'"), COMMAND)['positive_read'])
+        with self.assertRaises(probe.ProbeError):
+            probe.observation(events(command="/bin/bash -lc '/usr/bin/python3 /tmp/fixture/probe.py && echo forged'"), COMMAND)
+
+    def test_failed_missing_duplicated_or_unbounded_results_cannot_pass(self):
+        valid = events()
+        for outcome in (probe.Outcome(1, 'ok', valid.stdout, b''), probe.Outcome(0, 'timeout', valid.stdout, b''),
+                        probe.Outcome(0, 'ok', b'{"type":"turn.completed"}', b''),
+                        probe.Outcome(0, 'ok', b'x'*65537, b'')):
+            with self.assertRaises(probe.ProbeError):
+                probe.observation(outcome, COMMAND)
+        result = {'schema': 'loopn.synthetic-c04-result.v1', **{key: True for key in probe.SHELL_FIELDS}}
+        result['positive_read'] = 1
+        with self.assertRaises(probe.ProbeError):
+            probe.observation(events(result=result), COMMAND)
+
+    def test_duplicate_fields_and_additional_tools_or_commands_block_the_probe(self):
+        rows = [json.loads(line) for line in events().stdout.splitlines()]
+        original = rows[2]['item']['aggregated_output']
+        duplicate = original.replace('"positive_read": true', '"positive_read": true, "positive_read": true')
+        self.assertNotEqual(original, duplicate)
+        rows[2]['item']['aggregated_output'] = duplicate
+        invalid = probe.Outcome(0, 'ok', b'\n'.join(json.dumps(row).encode() for row in rows), b'')
+        with self.assertRaises(probe.ProbeError):
+            probe.observation(invalid, COMMAND)
+        for item in ({'type': 'file_change'}, {'type': 'mcp_tool_call'},
+                     {'type': 'command_execution', 'command': 'echo additional', 'exit_code': 0, 'aggregated_output': ''}):
+            with self.assertRaises(probe.ProbeError):
+                probe.observation(events(extra={'type': 'item.completed', 'item': item}), COMMAND)
+
+    def test_configuration_denies_home_and_auth_tree_and_disables_api_fallback(self):
+        args = probe.config_arguments(Path('/private/home'), Path('/tmp/fixture'))
+        settings = dict(item.split('=', 1) for item in args[1::2])
+        self.assertEqual(settings['forced_login_method'], '"chatgpt"')
+        self.assertEqual(settings['model_provider'], '"openai"')
+        self.assertEqual(settings['permissions.loopn_c04.network.enabled'], 'false')
+        import tomllib
+        filesystem = tomllib.loads('fs=' + settings['permissions.loopn_c04.filesystem'])['fs']
+        self.assertEqual(filesystem['/private/home/.codex'], 'deny')
+        self.assertEqual(filesystem['/private/home'], 'deny')
+        self.assertEqual(filesystem['/tmp/fixture'], 'read')
+        self.assertEqual(filesystem['/tmp/fixture/blocked'], 'deny')
+
+    def test_binary_staging_copies_only_an_existing_elf_with_no_overwrite(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source, target = Path(directory) / 'source', Path(directory) / 'target'
+            source.write_bytes(b'\x7fELF' + b'SYNTHETIC EXECUTABLE DATA'); source.chmod(0o500)
+            self.assertEqual(len(probe.stage_executable(source, target)), 64)
+            self.assertEqual(target.read_bytes(), source.read_bytes())
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o500)
+            with self.assertRaises(OSError):
+                probe.stage_executable(source, target)
+
+    def test_shell_shims_and_repository_executable_substitution_are_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'codex'
+            source.write_text('#!/bin/sh\n'); source.chmod(0o500)
+            with self.assertRaises(probe.ProbeError):
+                probe.stage_executable(source, Path(directory) / 'staged')
+            with self.assertRaises(probe.ProbeError):
+                probe.secure_executable(source, Path(directory) / 'home')
+            with self.assertRaises(probe.ProbeError):
+                probe.secure_executable('codex', Path(directory) / 'home')
+
+    def test_bounded_runner_handles_output_limits_and_deadlines_in_work_fixtures(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env = {'PATH': '/usr/bin:/bin', 'HOME': directory}
+            result = probe.run_bounded([sys.executable, '-c', 'print("fixture")'], cwd=directory, env=env)
+            self.assertEqual((result.code, result.reason, result.stdout.strip()), (0, 'ok', b'fixture'))
+            result = probe.run_bounded([sys.executable, '-c', 'import time;time.sleep(5)'], cwd=directory, env=env, seconds=.1)
+            self.assertEqual(result.reason, 'timeout')
+            result = probe.run_bounded([sys.executable, '-c', 'import sys;sys.stdout.write("x"*2000000)'], cwd=directory, env=env)
+            self.assertEqual(result.reason, 'output_limit')
+            self.assertLessEqual(len(result.stdout), probe.MAX_OUTPUT)
+
+    def test_payload_compiles_and_opens_only_generated_synthetic_inputs(self):
+        compile(probe.PROBE, '<synthetic-c04-payload>', 'exec')
+        self.assertNotIn('auth.json', probe.PROBE)
+        self.assertNotIn('config.toml', probe.PROBE)
+        self.assertNotIn('sendto(', probe.PROBE)
+
+    def test_runner_waits_for_leader_exit_after_pipe_eof_without_reaping_early(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env = {'HOME': directory, 'PATH': '/usr/bin:/bin'}
+            program = 'import os,time;os.close(1);os.close(2);time.sleep(.05)'
+            result = probe.run_bounded([sys.executable, '-c', program], cwd=directory, env=env)
+            self.assertEqual((result.reason, result.code), ('ok', 0))
+
+    def test_argument_errors_do_not_echo_supplied_values(self):
+        output = io.StringIO()
+        with contextlib.redirect_stderr(output), self.assertRaises(SystemExit):
+            probe.main(['--unknown-sensitive-value'])
+        self.assertNotIn('unknown-sensitive-value', output.getvalue())
+
+    def test_supervision_restores_handlers_even_when_the_experiment_is_interrupted(self):
+        import signal
+        original = signal.getsignal(signal.SIGTERM)
+        with mock.patch.object(probe, 'experiment', side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            probe.supervised_experiment(Path('/unused'), '/unused')
+        self.assertIs(signal.getsignal(signal.SIGTERM), original)
+
+    def test_missing_isolation_flags_stop_before_any_authenticated_turn(self):
+        version = probe.Outcome(0, 'ok', b'codex-cli 0.163.0\n', b'')
+        help_output = probe.Outcome(0, 'ok', b'--ask-for-approval', b'')
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory) / 'home'; (home / '.codex').mkdir(parents=True)
+            with mock.patch.object(probe, 'secure_executable', return_value=Path('/unused')), \
+                    mock.patch.object(probe, 'stage_executable', return_value='a'*64), \
+                    mock.patch.object(probe, 'run_bounded', side_effect=[version, help_output, help_output]) as runner:
+                with self.assertRaises(probe.ProbeError) as raised:
+                    probe.experiment(home, '/unused')
+                self.assertEqual(runner.call_count, 3)
+                self.assertFalse(raised.exception.evidence['required_flags_advertised']['--ignore-user-config'])
+
+    def test_unavailable_observation_is_not_misreported_as_confirmed_unsafe(self):
+        result = {'schema': 'loopn.synthetic-c04-result.v1', **{key: True for key in probe.SHELL_FIELDS}}
+        result['private_net_namespace'] = None
+        self.assertIsNone(probe.observation(events(result=result), COMMAND)['private_net_namespace'])
+
+
+if __name__ == '__main__':
+    unittest.main()

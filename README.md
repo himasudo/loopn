@@ -11,12 +11,18 @@ bounded source snapshots, immutable Git tree identities, controller-owned Git
 plumbing, conservative candidate gates, independent verification contracts and
 pinned Codex JSONL/report ingestion. Subsequent increments add exact-revision CI
 policy and a durable publication/reconciliation protocol with fixture transports.
-The read-only CI collector and advisory history importer bring the complete
-offline Work batch to **182 tests**, including all 40 unchanged
+The read-only CI collector, advisory history importer and separately reviewed
+opt-in laptop feasibility tool bring the complete offline Work batch to
+**200 tests**, including all 40 unchanged
 M1 regressions. Native agent execution, verification and publication remain
 unavailable; recorded results cannot establish laptop security or authorize live
 publication. See [M2 scope and gates](docs/M2.md) and the
-[current Work verification record](docs/M2_Observation_Verification.json).
+[current Work verification record](docs/M2_Gap_Probe_Verification.json).
+
+P04/F03 already passed on the Ubuntu laptop; C04 is partially verified. The
+[security ledger](docs/M2_Security_Evidence.md) preserves that completed work.
+The [single opt-in laptop gap probe](docs/M2_Laptop_Gap_Probe.md) targets the new
+directory-wide profile without rerunning M0 or enabling the worker.
 
 Run the complete offline batch from the repository root on Python 3.11+:
 
