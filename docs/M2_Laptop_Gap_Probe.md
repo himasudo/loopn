@@ -1,152 +1,136 @@
-# M2 laptop sandbox diagnosis
+# M2 laptop gap probe
 
-P04 and F03 already passed on Ubuntu. The earlier authenticated, file-specific
-and symlink C04 checks remain credited. Do not rerun M0 or refresh those passes.
-The directory-wide/model-command integration gate remains partial.
+## Current accepted evidence
 
-## Current result and correction
+The owner's r6 authentication-free Ubuntu run completed with **11 PASS,
+0 FAIL, 0 SKIP and 1 MANUAL_REQUIRED**. The fixed direct payload, readable
+control, synthetic HOME/nested-directory and alias denial, private network
+namespace/routes, route-selection denial and unchanged host canaries passed.
+The helper staged without setid bits; no login or model request was attempted.
 
-The r4 owner report confirms the pinned executable was copied and its version
-and exec flags were verified. The next invocation exited 1 with a sandbox-startup
-signal, zero stdout and no observed JSON thread/turn/command events. Authentication
-and model-request status remain unestablished. A category signal is not a root
-cause or a successful denial result.
+This establishes those observations for the pinned direct raw-profile path.
+It does not establish high-level authenticated exec configuration, command
+environment filtering, full credential inventory or worker enrollment. P04/F03
+and earlier authenticated/file-specific C04 subchecks remain passed; overall
+C04 remains PARTIAL. See [the evidence ledger](M2_Security_Evidence.md).
 
-Static inspection of exact upstream 0.163.0 found a concrete staging omission:
-the executable-only copy drops access to relatively located codex-resources/bwrap.
-The revised tool copies only that existing installed helper, with the same
-owner/mode/link/no-follow/ELF/change checks and an independent 16 MiB/20-second
-copy bound. It does not copy a directory, config, auth file or arbitrary resource.
-Destination files use mode 0500, stripping all setuid/setgid bits. Codex's own
-compiled helper-digest check remains active where present.
+**Do not repeat M0, launcher inspection or the successful direct sandbox run.**
+The script has not changed since that run. Reuse the same reviewed r6 file.
 
-This omission can explain a standalone-install failure. The uploaded report
-does not yet prove that the laptop has the expected helper or that the host
-will permit it. Do not conclude that Ubuntu/AppArmor is the cause, disable a
-policy, install anything or retry authentication merely from this signal.
+## Next single trial, after review
 
-The earlier 283.1 MiB executable remains supported within the bounded 320 MiB
-copy budget; trust gates remain in force. No launcher-metadata rerun is needed.
+This is a separate, explicitly approved authenticated synthetic experiment.
+It uses the existing ChatGPT login, which the normal client may refresh. It
+starts one bounded ephemeral model session and asks for one fixed synthetic
+Python command. It does not authorize unattended engineering or enable Loopn.
 
-The r5 Ubuntu report confirms the installed helper was found and staged without
-setid bits. Its direct invocation still exited 1, with zero stdout and a 64-byte
-sandbox error. Authentication was not attempted. The observed integer policy
-controls do not establish a host policy failure; no AppArmor or sysctl change
-is warranted from this report.
-
-Further exact-source review found another concrete probe defect: both modes
-explicitly denied HOME and its already-denied .codex descendant. Version 0.163.0
-keeps those two literal masks, creates the parent mask first, and makes it
-read-only before attempting the child mount target. That sequence can fail
-during directory creation. r6 removes the redundant .codex mask while retaining
-the entire denied HOME, root deny, minimal tool reads, read-only fixture,
-blocked fixture subtree and restricted network/namespaces. No descendant is
-reopened. Credential and alias canaries retain the same acceptance conditions.
-The precise discarded laptop error remains unconfirmed; the source-derived
-explanation is consistent with the report, not a retroactive native pass.
-
-Failures now include only allowlisted operation and errno-text labels as well
-as the existing categories. For example, a private-path mkdir error can become
-create_directory plus EROFS; its message, path and identifiers are discarded.
-This avoids another opaque generic error while preserving privacy. Work's
-system-bwrap namespace exercise was inconclusive and is not laptop evidence.
-The direct mode records exec_flags_confirmed as null/not applicable; it does
-not rerun exec-help or revoke the previously verified flag compatibility.
-
-## Run the authentication-free check once after review
-
-Download the standalone reviewed script; no merged PR, installed Loopn package,
-dependencies, sudo or container image is needed. From its directory:
+From the directory containing the already reviewed file:
 
 ~~~bash
-python3 m2_laptop_gap_probe.py --probe-sandbox --output-dir loopn-m2-sandbox-results-r6
+python3 m2_laptop_gap_probe_r6.py --approve-synthetic-c04 --output-dir loopn-m2-auth-results-r6
 ~~~
 
-The downloadable file may have a revision suffix; use that exact filename in
-the command supplied with the download. Use a new results directory. Existing
-destinations are refused before any execution.
+The canonical repository filename is tools/m2_laptop_gap_probe.py; the command
+above uses the r6 download filename already used successfully on Ubuntu.
+No new download, merged PR, installed Loopn package, dependency or sudo is
+needed. Use the exact existing r6 file and a new output directory; existing
+destinations are refused before any execution. Do not combine mode flags.
 
-This mode does the following:
+This mode:
 
-1. Validates/stages the trusted native executable and installed bundled helper
-   in a private disposable fixture outside the real HOME. A missing or unsafe
-   helper stops the check; no system helper is adopted as a fallback.
-2. Checks the pinned 0.163.0 version with a fresh empty temporary CODEX_HOME.
-   No login-status call, normal Codex-home/config/dotenv lookup or model call is
-   requested. The pinned arg0 sandbox-helper dispatch runs before dotenv,
-   configuration and authentication loading.
-3. Invokes that directly dispatched helper once, with a pinned managed,
-   filesystem-restricted/network-restricted profile and one fixed absolute
-   Python command. An empty private PATH prevents host bwrap/setuid fallback.
-   It uses neither the normal exec/session path nor a prompt. No legacy
-   Landlock, skipped proc isolation, inherited PID namespace, disabled sandbox
-   or policy relaxation is selected.
-4. Uses random synthetic canaries under the existing Codex home and a nested
-   fixture. Host-readable positive controls establish existence. The payload
-   tests HOME/nested-directory denial, direct/symlink/proc-root aliases, a
-   readable fixture control and unchanged host canaries. Real credential
-   contents are never opened or copied by the probe.
-5. Observes private network namespace/routes and one UDP route-selection
-   denial to a documentation address, with no send/sendto, listener or network
-   payload. This is a direct command-network observation, not proof of model
-   transport, every egress path, or the future enrolled worker.
-6. Reads only three fixed public integer namespace-policy controls when
-   available. Values are context, not an enforcement verdict: an AppArmor-related
-   value alone does not establish whether this executable is blocked.
-7. Requires one strict synthetic result, bounds the helper to 20 seconds and
-   captured output to 1 MiB, and cleans its fixtures/owned process group on
-   normal termination or interruption. A hard kill or kernel/filesystem hang
-   cannot guarantee cleanup; native cgroup recovery is a separate gate.
+1. Stages the trusted existing executable outside denied HOME with no-follow,
+   owner/mode/link/ELF/change guards, a 320 MiB/20-second copy bound and private
+   temporary files. The installed bundled helper is staged separately with
+   the same guards, a 16 MiB/20-second bound and no setid bits. It copies no
+   credential, config or arbitrary resource tree.
+2. Verifies exact version 0.163.0 and exec's required flags using an empty
+   temporary HOME/CODEX_HOME before the authenticated trial.
+3. Restores normal HOME for the explicitly approved ChatGPT client login.
+   It selects forced ChatGPT login and the OpenAI provider; no API key or paid
+   provider fallback is supplied. The probe does not open or copy real auth
+   contents. Normal client bootstrap/login state is a separate trust surface:
+   ignore-user-config and ignore-rules are not proof that all bootstrap state
+   is absent. Pinned arg0 startup loads normal Codex dotenv state before exec.
+4. Uses exec --ignore-user-config --ignore-rules, approval_policy=never,
+   ephemeral JSON events, disabled web search/multi-agent, and a non-inherited
+   command environment. The selected profile denies root and HOME, permits
+   minimal tool reads and the read-only fixture, denies its blocked subtree
+   and disables command network access. The redundant HOME/.codex mask is
+   absent, as in the successful direct profile. This trial tests whether the
+   high-level path enforces those intended restrictions.
+5. Requests exactly one fixed absolute Python command over random synthetic
+   canaries, with no repository task or real-secret probe. Acceptance requires
+   strict command-event evidence, one exact command and the synthetic result;
+   model prose, forged output, extra/unknown tool events, terminal failures or
+   missing observations cannot produce a pass. There is no automatic retry.
+6. Checks host-positive/readable controls, HOME/nested and symlink/proc aliases,
+   an absent synthetic client-only environment marker, private network
+   namespace/routes, route-selection denial and unchanged canaries. No network
+   payload is sent by the fixed shell payload; the authenticated client uses
+   its normal service connection. No listener is started.
+7. Bounds the authenticated process to 120 seconds and captured output to
+   1 MiB. Prerequisite copies/commands have their own bounds. Owned process
+   groups and fixtures are cleaned on normal termination/interruption. Hard
+   kill or kernel/filesystem hangs cannot guarantee cleanup; native cgroup
+   supervision/recovery remains separate.
 
-Environment-filtering acceptance is intentionally omitted in this direct mode:
-there is no authenticated model-client environment to separate. A successful
-payload is reported as a direct helper result, never as full C04 or enrollment.
+No software is installed, security/firewall/VPN policy changed, infrastructure
+provisioned, repository code executed, PR merged or EPYC test performed.
+If this trial fails or is inconclusive, share its report once; do not retry,
+relax isolation, change host policy or expose credentials to investigate it.
 
-The other modes remain separate: no flag starts no subprocess;
---inspect-launcher observes metadata only; --approve-synthetic-c04 opts into a
-bounded authenticated synthetic session using the existing ChatGPT login.
-Flags are mutually exclusive. **Do not rerun the authenticated mode now.**
-That later mode may use/refresh the normal client's login and normal bootstrap
-state; the direct check does not validate its full credential/environment
-inventory. There is no paid API/provider fallback or automatic retry.
+## Share exactly these two files
 
-## Share only these results
+- loopn-m2-auth-results-r6/report.json
+- loopn-m2-auth-results-r6/summary.txt
 
-Attach:
+All synthetic checks should be PASS; NATIVE will still be MANUAL_REQUIRED.
+An unavailable observation or launch failure stays explicit and does not revoke
+the completed direct-helper result. A zero process exit means a report was
+produced, not that every gate passed.
 
-- loopn-m2-sandbox-results-r6/report.json
-- loopn-m2-sandbox-results-r6/summary.txt
-
-They contain fixed labels, booleans, safe size/version/hash metadata and bounded
-integer kernel context. Failures retain fixed category/subreason signals and
-event flags; raw messages, paths, commands, outputs, IDs and private values are
-discarded. A signal match is not a confirmed cause. Never share auth files,
-config, shell environment, raw Codex logs, device addresses or account names.
-A zero exit means the report was produced, not that all gates passed.
+Reports retain fixed labels, booleans and safe version/size/hash metadata.
+Failures keep only allowlisted categories, operation/errno labels and event
+flags. Do not share raw CLI output, auth files, config, shell environment,
+private paths, device addresses or account identifiers.
 
 ## Acceptance and remaining blockers
 
-Even a full direct synthetic pass does not prove authentication or the mixed
-model/command profile, the full credential inventory, client config/rule
-isolation, final rootless worker/job identity, controller/journal/publisher
-socket isolation, independent native verification, cgroup stop/recovery,
-suspend/reboot behavior or M2's supervised reviewable-PR exit. Its raw permission
-profile is bound to this internal 0.163.0 helper seam, not an enrollment grant
-or proof that a higher-level configuration compiled to the same policy.
+Even a full authenticated synthetic pass covers only this experiment's
+high-level client/command path. It does not prove the complete credential
+inventory, all client service destinations or tool surfaces, a final rootless
+job identity, controller/journal/publisher/socket separation, independent
+verification/checkout attestation, native cgroup/descendant recovery,
+suspend/reboot behavior or M2's supervised reviewable-PR exit.
 
-A missing/untrusted helper, namespace denial, integrity failure, unsupported
-policy or unavailable observation remains explicit. No automated install,
-security-policy change, retry, alternate sandbox or worker enrollment follows.
-The single local check is necessary because Work cannot inspect the installed
-package or kernel enforcement. P04/F03 and older C04 subchecks remain credited.
+The synthetic environment check tests only one client marker; it must not be
+reported as proof that every real secret is filtered. The command permission
+profile does not itself restrict model/auth/client service traffic. The client
+is trusted to use its existing login; bootstrap/config/credential enrollment
+still requires review before any native engineering execution.
 
-Work tests use simulated Codex/helper results and disposable filesystem/Python
-child checks. They execute no native Codex, authentication experiment, Podman,
-repository code or laptop containment trial. See M2_Security_Evidence.md.
+The JSON report always leaves native execution disabled. No report, model
+message, synthetic pass or default flag can enroll execution or authorize a
+merge. Authentication-sensitive, network-exposing and disruptive tests remain
+separate opt-in actions. Sleep/reboot tests are not part of this command.
+
+## Other modes and Work verification
+
+Without a mode flag, no subprocess starts. --inspect-launcher is metadata-only.
+--probe-sandbox directly dispatches the helper before normal dotenv/config/auth
+loading, using empty HOME/CODEX_HOME/PATH and no model. That last mode already
+passed on Ubuntu; its raw permission profile is bound to the pinned internal
+helper seam and does not prove high-level policy compilation. Flags are
+mutually exclusive.
+
+Work's 228-test offline batch uses simulated Codex/helper responses and
+disposable filesystem/Git/SQLite/Python-child checks. It runs no real Codex or
+authentication/laptop containment trial. The separate Work system-bwrap
+exercise was inconclusive and remains separate from the owner's Ubuntu pass.
 
 ## References checked against the pinned release
 
-- [Permission-profile scope and Linux enforcement](https://learn.chatgpt.com/docs/permissions)
+- [Permission scope, command enforcement and separate client traffic](https://learn.chatgpt.com/docs/permissions)
 - [0.163.0 helper dispatch before dotenv/client startup](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/arg0/src/lib.rs)
 - [0.163.0 bundled bwrap discovery and digest verification](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/linux-sandbox/src/bundled_bwrap.rs)
 - [0.163.0 helper parser and namespace defaults](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/linux-sandbox/src/linux_run_main.rs)
@@ -155,5 +139,4 @@ repository code or laptop containment trial. See M2_Security_Evidence.md.
 - [0.163.0 deny-mask ordering and read-only remounts](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/linux-sandbox/src/bwrap.rs)
 - [Pinned bubblewrap directory-creation diagnostics](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/vendor/bubblewrap/bubblewrap.c)
 
-Current documentation and static source review do not replace actual Ubuntu
-runtime evidence.
+Current documentation and static source review do not replace Ubuntu evidence.

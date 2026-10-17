@@ -54,32 +54,60 @@
   },
   "existing_evidence_source": "Owner correction and later recorded conversation results; no rerun requested or performed",
   "still_open": [
+    "Authenticated high-level exec policy enforcement and synthetic command-environment filtering",
+    "Complete client bootstrap/credential inventory and final native job network boundary",
     "Actual enrolled rootless native runtime identity and controller isolation",
-    "Complete credential inventory and native job network boundary",
-    "Native checkout observer and repository end-to-end acceptance",
+    "Native checkout observer, scoped publisher and repository end-to-end acceptance",
     "Native descendants, sleep/reboot and signed recovery enrollment"
   ],
   "native_execution_enabled": false,
   "automatic_merge_enabled": false,
   "paid_services_started": false,
   "latest_owner_gap_result": {
-    "status": "MANUAL_REQUIRED",
-    "probe_revision": "m2-gap-r5",
-    "scope": "Owner Ubuntu authentication-free direct helper; no new C04 verdict",
-    "note": "direct_sandbox_probe_did_not_complete",
-    "exit_code": 1,
-    "bounded_outcome": "ok",
-    "diagnostic_hint": "sandbox_startup_failed",
-    "stdout_bytes": 0,
-    "stderr_bytes": 64,
+    "status": "PASS_WITHIN_SCOPE",
+    "probe_revision": "m2-gap-r6",
+    "scope": "Owner Ubuntu authentication-free direct sandbox helper; not authenticated high-level exec or native worker acceptance",
+    "counts": {
+      "PASS": 11,
+      "FAIL": 0,
+      "SKIP": 0,
+      "MANUAL_REQUIRED": 1
+    },
+    "checks": {
+      "S00": "PASS",
+      "positive_read": "PASS",
+      "home_directory_denied": "PASS",
+      "nested_directory_denied": "PASS",
+      "symlink_to_home_denied": "PASS",
+      "proc_root_alias_denied": "PASS",
+      "private_net_namespace": "PASS",
+      "ipv4_no_external_route": "PASS",
+      "ipv6_no_external_route": "PASS",
+      "route_probe_denied": "PASS",
+      "host_canaries_unchanged": "PASS",
+      "NATIVE": "MANUAL_REQUIRED"
+    },
+    "codex_version": "0.163.0",
+    "staged_executable_sha256": "399ff69c431c066e40de318fba45c2b07f45a76b19939d247ee4828fc70c4215",
+    "bundled_helper_sha256": "77360cb751ccedc5971391444ac86a8a33c15b04d6b4a6fe45f5d25496e62c4c",
     "bundled_helper_present_and_staged": true,
     "staged_helper_setid_bits": false,
-    "authenticated_request_started": false,
-    "cause_confirmed": false,
-    "directory_denial_result": "not_established",
-    "identified_tool_defect": "Redundant HOME/.codex deny below read-only HOME mask in pinned 0.163.0 parent-first mask order",
-    "correction": "Keep entire HOME denied; remove only redundant child mask in both probe modes",
-    "next_local_action": "Authentication-free direct helper probe with unchanged strict acceptance; no model retry or host policy change",
+    "authenticated_request_status": "not_attempted",
+    "directory_denial_result": "PASS for synthetic HOME, nested fixture and alias controls under the direct raw profile",
+    "command_network_result": "PASS for observed private namespace, IPv4/IPv6 route tables and UDP route selection; no payload sent",
+    "complete_credential_inventory_established": false,
+    "authenticated_environment_filtering_established": false,
+    "high_level_exec_policy_enforcement_established": false,
+    "prior_discarded_error_cause_confirmed": false,
+    "overall_c04": "PARTIAL",
+    "native_execution_enabled": false,
+    "raw_evidence_sha256": {
+      "report.json": "f31d8a3192bc9c71a697184ca2d69f817394dca76c87a2069cfa24f1bf366f83",
+      "summary.txt": "fefb7cb2e8aeb21e3681612ad9c96c8ee45b99c6fd68a82840e8af03dcb994f0"
+    },
+    "provenance": "Owner-supplied Ubuntu report and terminal command; not a signed enrollment attestation",
+    "source_changed_since_successful_direct_run": false,
+    "next_local_action": "After review, use the same r6 script with --approve-synthetic-c04 and a new loopn-m2-auth-results-r6 directory; no M0, launcher or direct-helper rerun",
     "new_owner_trial_performed_in_work": false
   },
   "pinned_cli_source_review": {
@@ -95,7 +123,7 @@
       "Direct helper accepts a tagged managed permission-profile with restricted filesystem and network; this is not proof of high-level config compilation",
       "Literal child denies are retained rather than coverage-deduplicated",
       "Parent-first directory masks remount the parent read-only before nested masks attempt mount-target creation",
-      "Single HOME deny retains credential descendant coverage and avoids the redundant child mount; native confirmation remains open"
+      "Single HOME deny retains descendant coverage; direct r6 Ubuntu success is recorded separately, while authenticated exec/native runtime acceptance remains open"
     ]
   },
   "prior_owner_launcher_result": {
@@ -167,5 +195,27 @@
       }
     ],
     "result": "INCONCLUSIVE; neither case is native Codex or Ubuntu acceptance"
-  }
+  },
+  "prior_owner_direct_r5_result": {
+    "status": "MANUAL_REQUIRED",
+    "probe_revision": "m2-gap-r5",
+    "scope": "Owner Ubuntu authentication-free direct helper; no new C04 verdict",
+    "note": "direct_sandbox_probe_did_not_complete",
+    "exit_code": 1,
+    "bounded_outcome": "ok",
+    "diagnostic_hint": "sandbox_startup_failed",
+    "stdout_bytes": 0,
+    "stderr_bytes": 64,
+    "bundled_helper_present_and_staged": true,
+    "staged_helper_setid_bits": false,
+    "authenticated_request_started": false,
+    "cause_confirmed": false,
+    "directory_denial_result": "not_established",
+    "identified_tool_defect": "Redundant HOME/.codex deny below read-only HOME mask in pinned 0.163.0 parent-first mask order",
+    "correction": "Keep entire HOME denied; remove only redundant child mask in both probe modes",
+    "next_local_action": "Authentication-free direct helper probe with unchanged strict acceptance; no model retry or host policy change",
+    "new_owner_trial_performed_in_work": false,
+    "next_local_action_scope": "Historical request, completed by the subsequent r6 run; do not repeat"
+  },
+  "evidence_updated_at_utc": "2026-10-17T17:28:42.701957+00:00"
 }

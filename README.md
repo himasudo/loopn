@@ -19,12 +19,15 @@ unavailable; recorded results cannot establish laptop security or authorize live
 publication. See [M2 scope and gates](docs/M2.md) and the
 [current Work verification record](docs/M2_Gap_Probe_Verification.json).
 
-P04/F03 already passed on the Ubuntu laptop; C04 is partially verified. The
-[security ledger](docs/M2_Security_Evidence.md) preserves that completed work.
-The [single opt-in laptop gap probe](docs/M2_Laptop_Gap_Probe.md) targets the new
-directory-wide profile without rerunning M0 or enabling the worker. Its current
-action is an authentication-free direct sandbox diagnostic; no further model
-retry is requested while the sandbox-startup blocker remains unresolved.
+P04/F03 already passed on the Ubuntu laptop. The owner's r6 direct sandbox run
+also passed all 11 scoped checks: the fixed payload, synthetic read/denial and
+alias controls, private network namespace/routes and unchanged host canaries.
+C04 remains partially verified because this run used no authentication or model
+client. The [security ledger](docs/M2_Security_Evidence.md) preserves those
+completed checks. The [next opt-in trial](docs/M2_Laptop_Gap_Probe.md) uses the
+same reviewed r6 script for one bounded authenticated synthetic session. Do not
+repeat M0, launcher inspection or the successful direct sandbox run. Neither
+the report nor that later trial enables the native worker.
 
 Run the complete offline batch from the repository root on Python 3.11+:
 

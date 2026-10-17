@@ -1,111 +1,88 @@
 # M2 security evidence
 
 Updated 17 October 2026. This ledger distinguishes actual Ubuntu checks from
-Work tests and preserves the scope of each result. It is a status record, not
-an executable enrollment grant. Native execution remains disabled.
+Work tests and preserves each result's scope. It is a status record, not an
+executable enrollment grant. Native execution remains disabled.
 
 ## Completed on the owner's Ubuntu laptop
 
 | Check | Status | Evidence and scope |
 | --- | --- | --- |
 | P04: bounded rootless container start | PASS | Owner confirmed the corrected validator passed on Ubuntu. The later conversation records 27 PASS, 0 FAIL and 2 SKIP. This supersedes P04 in the earlier saved report; it establishes the synthetic Alpine fixture, not the eventual Codex runtime. |
-| F03: unmounted host-file canary | PASS | Owner confirmed the controlled canary test passed after that fix. It establishes that the unmounted synthetic host file was inaccessible in that fixture. It is distinct from a credential mounted for an authenticated client. |
-| C04: authenticated Codex and shell | PASS within scope | Earlier supervised Codex 0.163.0 session authenticated, executed the shell probe, and denied a synthetic file while the same probe could read its host positive control. No real credential contents were read or shared. |
-| C04: specific auth/config and symlink denial | PASS within scope | Synthetic probes for file-specific auth/config denial and a symlink access path passed. These are meaningful partial credential-isolation evidence. |
-| C04: directory-wide denial | INCONCLUSIVE | Denying the Codex directory also prevented the executable under its standalone installation from launching. No shell probe ran in that attempt; this is neither a denial success nor evidence that credentials were exposed. |
+| F03: unmounted host-file canary | PASS | Owner confirmed the controlled canary test passed after that fix. It establishes that the unmounted synthetic host file was inaccessible in that fixture, distinct from a credential mounted for an authenticated client. |
+| C04: authenticated Codex and shell | PASS within scope | Earlier supervised Codex 0.163.0 session authenticated, executed the shell probe, and denied a synthetic file while its host positive control was readable. No real credential contents were read or shared. |
+| C04: specific auth/config and symlink denial | PASS within scope | Earlier synthetic file-specific auth/config denial and symlink checks passed. |
+| r6 direct sandbox startup | PASS within scope | Owner supplied the r6 report: S00 completed using the pinned 0.163.0 executable and staged bundled helper, without login or model requests. No setid bits were present on the staged helper. This resolves startup for this direct raw-profile path. |
+| r6 synthetic filesystem boundary | PASS within scope | Readable control, HOME-directory denial, nested-directory denial, symlink-to-HOME denial, proc-root alias denial and unchanged host canaries all passed. This supersedes the inconclusive earlier direct-directory attempt for this profile. It does not yet prove authenticated high-level exec policy compilation or full credential inventory. |
+| r6 direct command-network observations | PASS within scope | Private network namespace, IPv4/IPv6 absence of external routes and UDP route-selection denial passed. No network payload was sent. These observations do not establish authenticated model transport or every possible egress path. |
 
-Provenance: the owner's correction in this session and the later recorded
-validation/C04 conversation results. The saved `report(3).json` predates those
-results. The later raw JSON/C04 transcript is not attached to this repository;
-no missing raw artifact turns an already reported pass back into a failure.
-No usernames, device names, addresses, auth files or token material are needed
-to preserve these results.
+The latest report has **11 PASS, 0 FAIL, 0 SKIP and 1 MANUAL_REQUIRED**. The
+remaining entry is NATIVE: actual rootless job identity, controller isolation,
+enrolled profile, descendant recovery and M2 end-to-end acceptance. Its
+authenticated_request_status is not_attempted and native_execution_enabled is
+false. **Overall C04 remains PARTIAL**, with the completed subchecks credited.
+
+Provenance: owner-supplied r6 report.json and summary.txt, matching the displayed
+command and reported revision m2-gap-r6. Their hashes and safe observations are
+recorded in M2_Gap_Probe_Verification.json. These are owner-reported runtime
+evidence, not a signed runtime attestation or authorization grant. Earlier
+P04/F03 and C04 provenance is the owner's correction and recorded conversation;
+the saved report(3).json predates those results. No missing raw artifact turns
+an already reported pass back into a failure. No private paths, device/account
+identifiers, auth contents or raw command logs are needed in this ledger.
 
 ## Outstanding integration evidence
 
 | Gate | What remains |
 | --- | --- |
-| Complete credential boundary | A working pinned native profile must let the model client authenticate while command/file tools cannot read the full credential-bearing scope or alternate paths. Resolve the directory/executable conflict and retain positive controls. Do not read real secrets to prove denial. |
-| Command network boundary | Prove host, controller, LAN, tailnet, DNS and internet egress are denied for commands while the authenticated model client retains only its reviewed transport. The earlier offline Alpine network test does not establish this mixed network profile. |
+| Authenticated high-level command profile | One separately approved synthetic exec turn must authenticate using the existing ChatGPT login and enforce the reviewed HOME/alias, command-environment and network restrictions through high-level configuration. The direct helper bypassed this client/configuration path. |
+| Complete credential boundary | Inventory the final client's bootstrap/config/auth surface and alternate access paths without reading real secrets. A synthetic environment-marker denial is not proof that every real credential is absent. The normal authenticated client can load bootstrap state and may refresh its login. |
+| Complete network boundary | The direct namespace/route observations passed. Still establish the final worker's host/controller/LAN/tailnet/socket isolation and reviewed model-client transport; a command permission profile does not itself constrain all client service traffic. |
 | Controller and identity separation | Establish the actual job identity, exposed mounts/environment/sockets and inability to access the controller journal/publisher credentials. Existing fixture isolation remains credited. |
-| Native process recovery | Confirm owned Codex/container descendants stop before source freeze and reconcile after interruption. Existing synthetic container cleanup is not a native Codex lifecycle result. |
-| Pinned integration compatibility | Exercise the exact enrolled invocation, source export and independent verifier; flags and normalized fixtures alone are not runtime evidence. |
+| Native process recovery | Confirm owned Codex/container descendants stop before source freeze and reconcile after interruption. Synthetic process-group cleanup is not a native cgroup lifecycle result. |
+| Pinned integration compatibility | Exercise the exact enrolled invocation, source export and independent verifier. The pinned direct seam and Work fixtures are not enrollment evidence. |
+| Native GitHub and exact CI | Verify repository-limited credentials, actual permissions, checkout attestation and complete exact-revision observations. Fixture publishing/CI results cannot establish these. |
 | M2 exit | One supervised real task produces the exact verified tree and reviewable PR, with complete exact-revision CI and no merge or credential exposure. |
 
 Sleep/reboot trials remain deliberate owner actions. Cost/entitlement and image
 provenance retain their own evidence requirements. None of these gates removes
-credit for P04/F03 or the successful C04 subchecks.
+credit for P04/F03 or the successful C04/direct-helper subchecks.
 
 ## Avoiding redundant laptop work
 
-Continue CI collection, history import and deterministic fault tests in Work
-without laptop access. Do not rerun the full M0 validator or repeat the passed
-file/symlink probes merely to refresh this ledger. Any further laptop command
-must target a named remaining gate, use disposable synthetic inputs, bound
-execution and output, and distinguish an inconclusive launch from a tested
-denial. Authentication-sensitive, network-exposing and disruptive trials remain
-explicitly opt-in. A synthetic or partial pass cannot enable the native adapter.
+Do not rerun M0, launcher metadata inspection or the completed r6 direct-helper
+test. The [next single opt-in trial](M2_Laptop_Gap_Probe.md) uses the existing
+r6 file's authenticated synthetic mode, after review. It reuses synthetic
+controls to test the different high-level client-to-command path; it is not
+a refresh of the completed direct-helper evidence. No unattended engineering
+or enrollment follows. Work continues deterministic tests and read-only
+integration work without laptop access; its tests do not validate Ubuntu.
 
-The [single opt-in probe](M2_Laptop_Gap_Probe.md) now targets the directory-wide
-launcher conflict and mixed model/command profile. It is prepared for independent
-review, not run in Work. Its temporary synthetic controls use that new profile;
-P04/F03 and the old file-specific C04 checks are not rerun. Other native gates
-remain scoped to the eventual enrolled runtime.
+## Earlier startup investigation, retained with its limits
 
-The subsequent uploaded gap report stopped at `unsupported_native_executable`
-with MANUAL_REQUIRED before any CLI/authenticated turn. Its empty evidence
-object cannot distinguish size, link-count, type or permission admission.
-This is not a failed credential-isolation check. The diagnostic revision adds
-metadata-only inspection; it preserves the existing copy/trust limits and does
-not change P04/F03/C04 acceptance.
+- Launcher metadata established that the trusted 296,865,480-byte executable
+  exceeded only the old 256 MiB copy budget. The budget became 320 MiB with
+  owner/mode/link/no-follow checks unchanged. No machine security failure was
+  inferred and the metadata test need not be repeated.
+- Earlier bounded invocations returned startup signals without payload events.
+  Raw stderr was intentionally discarded; those reports cannot establish an
+  exact native cause, authentication outcome or successful denial.
+- Exact 0.163.0 source review found executable-only staging omitted the
+  relatively discovered bundled helper. Only that trusted helper is now
+  copied, bounded to 16 MiB/20 seconds, with setid bits removed and Codex's
+  compiled digest check retained where present.
+- The r5 helper staged successfully but the direct run failed. Kernel integer
+  context did not prove an AppArmor/user-namespace restriction or justify any
+  host policy change.
+- Pinned source also showed redundant HOME and HOME/.codex masks. Parent-first
+  read-only masking can prevent creation of the nested mount target. r6 keeps
+  one denied HOME, preserving descendant coverage and all canary/network
+  conditions. The actual r6 direct run now passes; this supports the correction
+  without reconstructing the old discarded error as a confirmed cause.
+- Work's separate system-bwrap mount exercise was inconclusive. Its result
+  remains separate from both the 228 passing offline tests and the owner's
+  successful r6 Ubuntu evidence.
 
-The subsequent read-only Ubuntu report resolves the admission issue: its only
-blocking reason is `exceeds_temporary_copy_limit`, with size 296,865,480 bytes
-against the old 268,435,456-byte budget. Regular-file, trusted-owner,
-non-group/world-writable and single-link checks passed. The temporary disk-I/O
-budget is corrected to 320 MiB. No machine isolation failure or C04 verdict is
-inferred, no prior check is revoked, and native execution remains disabled.
-
-The next Ubuntu opt-in run passed copying, exact-version detection and required
-exec-help checks, then returned exit code 1 with bounded_outcome=ok and an
-unknown diagnostic hint. This shows a bounded invocation failure, not its
-cause. Authentication/model-request and command-start status are unestablished;
-there is no new credential-isolation verdict. The r4 revision retains only
-fixed diagnostic categories and event flags for a future explicitly approved
-trial. It changes no runtime/security setting, makes no automatic retry, and
-cannot reconstruct or certify the failed run from discarded logs. The original
-P04/F03 passes and partial C04 evidence remain credited.
-
-The r4 report now records sandbox_startup_failed, zero stdout and no JSON
-thread/turn/command events. It confirms pinned version/help prerequisites but
-does not establish an authenticated request or the actual native cause. Exact
-upstream inspection identified a tool defect: staging the executable alone
-omits relatively discovered installed bwrap resources. The trusted helper is
-now staged separately with unchanged trust guards, a 16 MiB bound and all
-setid bits stripped. That static defect is not yet proof of the laptop cause.
-
-The next requested local action is one authentication-free direct sandbox-helper
-probe using empty temporary CODEX_HOME/PATH, no host/setuid helper fallback,
-and the pinned restricted raw permission-profile contract. Results are scoped
-to that direct enforcer; they cannot prove client authentication, client
-environment filtering, actual high-level policy compilation or native runtime
-acceptance. Failed namespace/integrity observations will remain unresolved
-without installing software or changing host policy. No new owner result is
-claimed from Work fixtures and no further authenticated retry is requested now.
-
-The r5 owner report confirms the installed helper was present/staged without
-setid bits. Its authentication-free direct invocation still exited 1 with no
-stdout and a generic sandbox signal; the 64-byte stderr was not retained.
-No denial result or authenticated request is inferred. Its kernel integer
-values do not prove an AppArmor restriction or justify a policy change.
-
-Pinned-source review established a probe policy defect: redundant HOME and
-HOME/.codex literal denies produce parent-first read-only masking before the
-child mount target is created. r6 uses only the already-denied HOME, keeping
-credential descendants denied and retaining all existing canary/network/namespace
-acceptance. This source-derived explanation is consistent with the report;
-the discarded native error cannot be reconstructed as confirmed evidence.
-Operation and errno-text signals are now allowlisted, with no raw paths or
-messages retained. Work's independent system-bwrap mount exercise was
-inconclusive and does not establish this fix on Ubuntu. P04/F03 remain passed,
-C04 remains partial and the native adapter stays disabled.
+See the guide's pinned-source references. Current permission documentation
+separates sandboxed commands from model/authentication/client service traffic;
+those surfaces retain separate acceptance requirements.
