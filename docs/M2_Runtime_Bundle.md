@@ -87,43 +87,58 @@ ELF architecture and safe metadata flags. They contain no private paths,
 owner/device/account IDs, IPs, hostnames, credentials, raw errors or binary
 content. A reported candidate is not a signed release/version-pairing verdict.
 
-## One helper-only supplement after independent review
+## r12 completed: inventory closed
 
-Save the supplied standalone file as m2_laptop_gap_probe_r12.py, then run:
+The owner supplied r12: **R01 PASS, NATIVE MANUAL_REQUIRED**. The omitted
+parent-resource bwrap is observed as a trusted, single-link, nonprivileged
+x86_64 ELF file of 529,776 bytes, SHA-256
+77360cb751ccedc5971391444ac86a8a33c15b04d6b4a6fe45f5d25496e62c4c.
+It matches the helper digest from the earlier successful runs. The
+[evidence record](M2_Runtime_Evidence.json) retains the new report/summary
+digests and exact metadata. No CLI/host content, copy, subprocess, auth or
+model request was involved. No further inventory command is requested.
+
+r11 supplies the CLI/host metadata and r12 supplies the helper metadata. This
+closes the three-component inventory within that scope; it is not a fresh
+single-run bundle attestation or an execution result. r11's original R00
+remains MANUAL_REQUIRED and runtime_bundle_verified remains false. Actual
+staging reopens and checks exact bytes against the pins; changed installed
+bytes are refused. C04 remains PARTIAL and NATIVE remains MANUAL_REQUIRED.
+
+The command below is retained only as historical provenance. **Do not rerun**:
 
 ```bash
 python3 m2_laptop_gap_probe_r12.py --inspect-helper --output-dir loopn-m2-helper-inventory-r12
 ```
 
-No merged PR, package installation, sudo, service, new login or second script
-is required. Use a new output directory; existing results are refused. This
-mode is mutually exclusive with every other mode. Use only this helper command;
-earlier authenticated commands remain on hold. The read is needed because r11
-does not record the omitted candidate, and prior reports do not include the
-helper's byte size required by the manifest. Work cannot obtain those installed
-bytes remotely. The owner is not asked to repair paths or create a manifest.
+R01 PASS is explicitly helper-only, with inventory_roles [bwrap]. No candidate
+is selected for execution. Work has compared the helper digest/architecture
+with the retained r9/r11 evidence; they match. P04/F03, prior C04 subchecks,
+r6/r8 and r9 B00 remain credited. This cannot complete C04, establish selected
+model/tool dispatch, enroll a worker or prove credential/network/descendant isolation.
 
-Share only:
+## Runtime configuration implemented
 
-- loopn-m2-helper-inventory-r12/report.json
-- loopn-m2-helper-inventory-r12/summary.txt
+policy/runtime/codex-0.163.0-linux-x86_64.pins.json now contains the three
+observed binary roles, hashes, byte sizes and declared CLI version/architecture.
+It contains no host paths, credentials, repository IDs or execution flag.
+This is prepared controller policy for review, not automatic admission of an
+owner report or proof of signed release provenance/version pairing.
 
-R01 PASS means the requested helper-only candidate set yielded an admitted
-ELF observation with no different candidate hash or unknown present alternative.
-inventory_roles is explicitly [bwrap] and runtime_bundle_verified is false.
-This is not full R00/runtime acceptance. Missing, unreadable, changed,
-unadmitted, expired or ambiguous observations remain MANUAL_REQUIRED; unknown
-architecture consistency stays null. Launcher/detection errors retain the
-requested R01 identifier and remain MANUAL_REQUIRED. No candidate is selected
-for execution. CLI version and host bytes are not rechecked. Work must compare
-the new helper digest/architecture with the separately retained r9/r11 evidence
-before preparing pins; drift must not be silently admitted.
+parse_runtime_pins(raw, source_paths=...) accepts at most 4 KiB of strict JSON
+from trusted controller configuration. It rejects duplicate/extra fields,
+report schemas, incomplete/untyped components and unsupported values. The
+caller supplies all three reviewed relative paths under the trusted install
+root; they are not inferred from metadata labels or read from agent content.
+The resulting RuntimeManifest flows directly into the existing policy-bound
+stage_runtime API. Tests exercise that flow with disposable synthetic bytes.
+Actual laptop binaries are not staged in Work.
 
-This leaves P04/F03, prior C04 subchecks, r6/r8 and r9 B00 credited. It cannot
-complete C04, establish selected model/tool dispatch, enroll a worker or prove
-credential/network/descendant isolation. After examining the safe report, Work
-can prepare the actual reviewed artifact pins and identify any remaining
-controlled runtime experiment. No owner-created manifest is requested.
+Paths join the manifest identity, so the project policy and frozen attempt must
+match before file access. A new manifest still needs the normal phase/policy
+admission; this parser cannot start a process, grant a receipt, enable the
+worker, widen an approved phase or approve a merge. There is no new local
+command. Remaining integration work is listed in [M2_Completion.md](M2_Completion.md).
 
 ## Source review and tests
 
@@ -136,14 +151,15 @@ process group and scrubs only defined environment keys, so owned CLI-group
 cleanup cannot certify all native descendants. Review the final container/
 cgroup, credentials, network, IPC and tool-dispatch boundaries before launch.
 
-The full offline Work batch passes 329 tests: all 320 prior cases, including
-all 40 unchanged M1 cases, and nine new lookup/supplement regressions. Three
-new fixtures reproduce missing parent detection, hidden candidate ambiguity
-and hidden untrusted alternatives against r11. Synthetic ELF fixtures
+The full offline Work batch passes 338 tests: all 329 prior cases, including
+all 40 unchanged M1 cases, and nine new pin-loading regressions. The prior
+lookup regressions preserve the parent-path, ambiguity and untrusted-alternative
+checks. Synthetic ELF fixtures
 are never executed. Codex, model/auth requests, container isolation and the
 actual Ubuntu inventory are not exercised by Work. Source hashes and pinned
-upstream identities are in M2_Helper_Verification.json; the earlier 320-test
-record remains historical in M2_Runtime_Verification.json. The stager now calls
+upstream identities are in the current M2_Runtime_Verification.json; the
+earlier 329-test record remains in M2_Helper_Verification.json and the original
+320-test record remains in Git history. The stager calls
 the shared candidate function with exactly its existing paths/order; executable
 experiment arguments, authentication, payloads and acceptance are unchanged.
 

@@ -23,6 +23,7 @@ OUTPUTS = {"codex": "codex", "bwrap": "codex-resources/bwrap",
            "code_mode_host": "codex-code-mode-host"}
 READ_SIZE = 1024 * 1024
 STAGING_SECONDS = 30
+MAX_PINS_BYTES = 4096
 
 
 @dataclass(frozen=True)
@@ -74,6 +75,34 @@ class RuntimeManifest:
     @property
     def identity(self):
         return fingerprint(self.document)
+
+
+def parse_runtime_pins(raw, *, source_paths):
+    """Bind trusted controller-supplied binary pins to reviewed source paths.
+
+    Pins contain no private installation paths. The caller supplies explicit
+    relative paths under its trusted installation root, outside agent control.
+    No report/discovery field becomes policy, no file is opened here, and the
+    resulting manifest still needs frozen policy binding before staging.
+    """
+    from .codex import strict_json
+    if (not isinstance(raw, bytes) or not raw or len(raw) > MAX_PINS_BYTES
+            or not isinstance(source_paths, dict) or set(source_paths) != set(LIMITS)):
+        raise BoundaryError("bounded runtime pins and explicit component paths required")
+    data = strict_json(raw)
+    if (not isinstance(data, dict)
+            or set(data) != {"schema", "cli_version", "architecture", "artifacts"}
+            or data["schema"] != "loopn.codex-runtime-pins.v1"
+            or not isinstance(data["artifacts"], list) or len(data["artifacts"]) != len(LIMITS)):
+        raise BoundaryError("reviewed runtime pins schema required")
+    artifacts = []
+    for item in data["artifacts"]:
+        if (not isinstance(item, dict) or set(item) != {"role", "sha256", "size_bytes"}
+                or not isinstance(item["role"], str) or item["role"] not in source_paths):
+            raise BoundaryError("exact runtime component pins required")
+        artifacts.append(RuntimeArtifact(item["role"], source_paths[item["role"]],
+                                         item["sha256"], item["size_bytes"]))
+    return RuntimeManifest(data["cli_version"], data["architecture"], tuple(artifacts))
 
 
 @dataclass(frozen=True)

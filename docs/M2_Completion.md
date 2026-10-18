@@ -1,0 +1,52 @@
+# M2 completion: from runtime inventory to a supervised PR
+
+Baseline remains approved architecture v0.2, sections 8–11 and milestone M2.
+This is a progress and completion boundary, not a new architecture or permission
+to start M3/M4, merge changes or execute unattended agents.
+
+## Inventory is complete
+
+The owner r11/r12 reports account for the installed CLI, Code Mode host and
+bwrap metadata. R12's helper digest matches the earlier successful runs.
+P04/F03 and the scoped C04/r6/r8/r9 B00 passes remain credited. R11's original
+R00 remains MANUAL_REQUIRED; combining its CLI/host observations with r12's
+helper observation does not rewrite that result or certify native execution.
+The [evidence record](M2_Runtime_Evidence.json) preserves those boundaries.
+
+Actual binary pins are prepared in
+[controller policy](../policy/runtime/codex-0.163.0-linux-x86_64.pins.json).
+The strict parse_runtime_pins function consumes that configuration with
+controller-reviewed relative installation paths and produces a RuntimeManifest
+for the existing hash/policy-bound stager. No owner-created manifest or further
+inventory command is requested. Work has not copied or run these laptop binaries.
+
+## Three remaining implementation blocks
+
+| Block | Implement in Work first | Completion evidence requiring the final environment |
+| --- | --- | --- |
+| Native worker and recovery | Connect runtime staging and detached source to the approved separate job identity/mounts, controlled CLI configuration, distinct model/command network boundaries and owned container/cgroup lifecycle. Bind create/start/stop/reconcile to the existing frozen envelope and journal. Handle interruption and unknown outcomes before any retry. | A controlled trial against that exact implementation establishes controller/credential denial, actual job identity, model versus command access and descendant cleanup/recovery. Prior helper/profile passes stay credited within their scopes. Sleep/reboot remain deliberate owner actions. |
+| Independent verification and native publication | Export the exact stopped/frozen tree into the reviewed offline verifier; connect its observed receipt to the repository-scoped publisher, durable intents/reconciliation and trusted exact-revision checkout/CI collection. Keep credentials in the trusted broker and enforce current phase/policy authority. | Final verifier isolation, repository-limited credential enrollment and actual revision/workflow/check identities. Work fixtures cannot enroll these components. No paid API or infrastructure fallback. |
+| Supervised M2 exit task | Prepare one bounded task and its reviewed execution/verification profile. Use the integrated path rather than another standalone diagnostic fixture. | One supervised task yields a reviewable PR whose published tree is the independently verified tree, with complete exact-revision CI and no credential exposure or merge. This is the approved M2 exit criterion. |
+
+These are implementation blocks, not three more inventory scripts or a promise
+that all laptop acceptance can be established without a real trial. Keep work
+in reviewable feature-branch PRs. No PR is merged without explicit approval.
+
+## Rules for the remaining local work
+
+Finish the runnable implementation and offline checks in Work before asking
+the owner to operate the laptop. A local request must identify the precise
+unresolved boundary, why existing evidence does not establish it, the approved
+action scope and the safe results to share. Consolidate related target-machine
+checks against the final implementation where feasible. Fix failures in Work
+and reuse completed evidence instead of requesting the same feasibility test.
+
+An authentication-sensitive or disruptive trial still needs explicit approval;
+a report or constructor flag never grants it. Keep NativeCodexAdapter disabled
+until the separately reviewed containment/enrollment boundary exists. The
+first actual task remains supervised. Manual GitHub merging is independent
+of phase approval; authenticated in-app merging stays M4.
+
+The budget remains ₹0 additional infrastructure spending. Do not install
+software, provision paid resources, weaken host security, alter KVStore or run
+EPYC validation as part of these changes.

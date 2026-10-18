@@ -8,10 +8,10 @@ unconfirmed. See [the evidence record](M2_Startup_Evidence.json) and
 command.** The command and method below are historical documentation. The
 canonical tool's r10 revision changed diagnostics only. The owner completed
 the subsequent r11 inventory; its host observation and omitted-helper-path
-defect are recorded in the [runtime guide](M2_Runtime_Bundle.md). The r12
-helper-only supplement reads no CLI/host contents and starts no session.
-None of these revisions claims a startup repair; r9 and r11 remain historical
-and must not be repeated.
+defect are recorded in the [runtime guide](M2_Runtime_Bundle.md). The completed
+r12 helper supplement passed R01 with the earlier helper digest. The runtime
+inventory is closed; no new local command is requested. None of these revisions
+claims a startup repair; r9, r11 and r12 remain historical and must not be repeated.
 
 Prepared 18 October 2026. Independent review is required before the owner elects
 to run the opt-in experiment. Work has not run real Codex or authenticated

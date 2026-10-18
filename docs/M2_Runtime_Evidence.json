@@ -87,8 +87,9 @@
     "prior_helper_source": "docs/M2_Startup_Evidence.json",
     "prior_helper_sha256": "77360cb751ccedc5971391444ac86a8a33c15b04d6b4a6fe45f5d25496e62c4c",
     "prior_helper_passes_revoked": false,
-    "actual_current_location_confirmed": false,
-    "missing_host_hypothesis": "Host is present in the normal installed sibling layout; r9 probe omitted it when detaching the CLI. Whether that caused r9 ENOENT remains unconfirmed"
+    "actual_current_location_confirmed": true,
+    "missing_host_hypothesis": "Host is present in the normal installed sibling layout; r9 probe omitted it when detaching the CLI. Whether that caused r9 ENOENT remains unconfirmed",
+    "actual_location_observation_source": "r12 supplement, parent_resource layout class; no private path retained"
   },
   "existing_ubuntu_evidence": {
     "P04": "PASS",
@@ -99,18 +100,95 @@
   "native_execution_enabled": false,
   "completed_inventory_not_to_repeat": [
     "CLI metadata/hash",
-    "Code Mode sibling-host metadata/hash"
+    "Code Mode sibling-host metadata/hash",
+    "Parent-resource bwrap metadata/hash"
   ],
   "new_laptop_request": {
-    "command": "python3 m2_laptop_gap_probe_r12.py --inspect-helper --output-dir loopn-m2-helper-inventory-r12",
-    "scope": "Read-only supplement for three fixed bwrap candidates; no CLI/host content read, copying, subprocess, auth or model turn",
+    "command": null,
+    "scope": "Runtime inventory complete; no new local command requested",
     "performed": false
   },
   "limitations": [
-    "R00 remains MANUAL_REQUIRED; no complete runtime acceptance is inferred from a partial inventory",
-    "Basic headers/hash observations do not establish release signing, matching binary versions, ABI closure or runtime containment",
-    "The omitted candidate is a confirmed tool defect; its actual current local presence requires observation, not an assumption",
+    "Original r11 R00 remains MANUAL_REQUIRED; the combined metadata scope is separate, not a retroactive test pass",
+    "Component metadata was observed across two runs, not one contemporaneous bundle snapshot. stage_runtime reopens, hashes and checks exact bytes when the controller actually stages it.",
+    "Basic headers/hashes do not establish release signing, matching binary versions, ABI/dependency closure or containment",
     "Earlier P04/F03 and scoped C04/r6/r8/r9 B00 passes remain credited; C04 overall remains PARTIAL",
-    "No new authentication/credential-denial, job identity, network, descendant cleanup, sleep/reboot, CI or supervised end-to-end result"
-  ]
+    "No new authentication/credential-denial, job identity, network, descendant cleanup, sleep/reboot, CI or supervised task result"
+  ],
+  "r12_supplement": {
+    "probe_revision": "m2-gap-r12",
+    "artifact_sha256": {
+      "report.json": "51367b2b2ab5682f5f71fe1d40edf38985734928ba9d62a649ddd2003d7cf438",
+      "summary.txt": "a5d4c5b6a831c3e6e9a16521b9322d6c3d14d0c79d87755f33da436948249420"
+    },
+    "expected_reviewed_probe_sha256": "3d34ea4d1a3515c07e64b7c06a6aec608e4bdeeb9abc88c8064c67053641fb42",
+    "probe_source_digest_scope": "Reviewed delivered source; report does not attest the script bytes actually run",
+    "result_counts": {
+      "PASS": 1,
+      "MANUAL_REQUIRED": 1
+    },
+    "helper_status": "PASS_WITHIN_METADATA_SCOPE",
+    "inventory": {
+      "schema": "loopn.runtime-inventory.v1",
+      "components": {
+        "bwrap": {
+          "resource": {
+            "state": "ABSENT"
+          },
+          "parent_resource": {
+            "state": "OBSERVED",
+            "size_bytes": 529776,
+            "sha256": "77360cb751ccedc5971391444ac86a8a33c15b04d6b4a6fe45f5d25496e62c4c",
+            "elf_architecture": "x86_64",
+            "metadata": {
+              "regular_file": true,
+              "size_bytes": 529776,
+              "copy_limit_bytes": 16777216,
+              "hardlink_count": 1,
+              "trusted_owner": true,
+              "group_or_world_writable": false,
+              "blocking_reasons": []
+            },
+            "privilege_bits_present": false
+          },
+          "sibling": {
+            "state": "ABSENT"
+          }
+        }
+      },
+      "inventory_roles": [
+        "bwrap"
+      ],
+      "runtime_bundle_verified": false,
+      "complete_supported_candidate_set": true,
+      "ambiguous_components": [],
+      "candidate_review_required": false,
+      "architecture_consistent": true,
+      "cli_version_verified_by_this_inventory": false,
+      "model_requested": false,
+      "authentication_attempted": false,
+      "subprocess_started": false,
+      "files_copied": false,
+      "scope": "Known bwrap metadata/hashes only; no CLI/host content reads or full runtime verdict"
+    },
+    "helper_digest_matches_prior_owner_evidence": true,
+    "authenticated_request_status": "not_attempted",
+    "native_execution_enabled": false
+  },
+  "combined_inventory": {
+    "status": "COMPLETE_WITHIN_METADATA_SCOPE",
+    "component_roles": [
+      "bwrap",
+      "code_mode_host",
+      "codex"
+    ],
+    "architecture": "x86_64",
+    "helper_digest_matches_prior_owner_evidence": true,
+    "contemporaneous_full_bundle_observation": false,
+    "runtime_bundle_verified": false,
+    "r11_original_R00_status": "MANUAL_REQUIRED",
+    "scope": "Combine completed r11 CLI/host observations with completed r12 helper metadata. No new execution, current file-state attestation, release signing, ABI/version pairing, C04 or enrollment verdict.",
+    "source_paths": "Private installation paths were not reported; controller supplies reviewed relative paths when binding a manifest",
+    "pins_document": "policy/runtime/codex-0.163.0-linux-x86_64.pins.json"
+  }
 }

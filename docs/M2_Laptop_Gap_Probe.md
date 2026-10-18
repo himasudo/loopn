@@ -11,9 +11,11 @@ observed no command. Do not repeat r8 or r9. See the
 r11: CLI and sibling-host metadata observed, R00/NATIVE MANUAL_REQUIRED. Its
 helper inventory omitted the parent-resource path already used by the earlier
 successful stager. The [runtime guide](M2_Runtime_Bundle.md) records that bug and
-the sole new local request: r12 --inspect-helper. It reads only the three fixed
-helper candidates, without rehashing CLI/host contents, copying or execution.
-Do not repeat r11, any passed execution check or an authenticated command.
+the completed r12 --inspect-helper supplement: R01 PASS, NATIVE MANUAL_REQUIRED.
+Its observed parent-resource helper has the same digest as earlier runs and
+supplies the missing size. The CLI/host/helper inventory is now complete within
+metadata scope. No new inventory or execution command is requested. Do not
+repeat r11/r12, any passed execution check or an authenticated command.
 
 ## Accepted evidence
 

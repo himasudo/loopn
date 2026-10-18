@@ -79,6 +79,104 @@ class RuntimeBundleTests(unittest.TestCase):
             changes.get('installation', self.install), changes.get('target', self.target),
             profile=changes.get('profile', self.profile), envelope=changes.get('envelope', self.envelope))
 
+    def pins(self):
+        return {'schema': 'loopn.codex-runtime-pins.v1', 'cli_version': '0.163.0',
+                'architecture': 'x86_64',
+                'artifacts': [{'role': item.role, 'sha256': item.sha256, 'size_bytes': item.size_bytes}
+                              for item in self.manifest.artifacts]}
+
+    def parse_pins(self, data=None, paths=None):
+        return runtime.parse_runtime_pins(json.dumps(self.pins() if data is None else data).encode(),
+            source_paths=({item.role: item.source_path for item in self.manifest.artifacts}
+                          if paths is None else paths))
+
+    def test_binary_pins_load_into_existing_policy_bound_staging_without_execution(self):
+        with mock.patch.object(subprocess, 'Popen', side_effect=AssertionError('no process')):
+            manifest = self.parse_pins()
+            self.assertEqual(manifest.identity, self.manifest.identity)
+            receipt = self.stage(manifest=manifest)
+        receipt.require(manifest, self.profile, self.envelope)
+
+    def test_pin_record_order_is_canonical_but_supplied_paths_stay_policy_bound(self):
+        data = self.pins(); data['artifacts'].reverse()
+        self.assertEqual(self.parse_pins(data).identity, self.manifest.identity)
+        paths = {item.role: item.source_path for item in self.manifest.artifacts}
+        paths['codex'] = 'another/codex'
+        changed = self.parse_pins(data, paths)
+        self.assertNotEqual(changed.identity, self.manifest.identity)
+        with mock.patch.object(runtime, '_directory', side_effect=AssertionError('no file access')), \
+                self.assertRaises(BoundaryError):
+            self.stage(manifest=changed)
+
+    def test_pin_loader_rejects_owner_reports_and_admission_flags(self):
+        for data in ({'schema': 'loopn.m2-gap-report.v1', 'checks': []},
+                     {**self.pins(), 'native_execution_enabled': True},
+                     {**self.pins(), 'source_paths': {}},
+                     {**self.pins(), 'schema': 'loopn.codex-runtime-bundle.v1'}):
+            with self.subTest(data=list(data)), self.assertRaises(BoundaryError):
+                self.parse_pins(data)
+
+    def test_pin_loader_rejects_duplicate_json_fields_including_component_pins(self):
+        raw = json.dumps(self.pins()).encode()
+        for payload in (raw.replace(b'"cli_version": "0.163.0"',
+                                     b'"cli_version": "0.163.0", "cli_version": "0.163.0"'),
+                        raw.replace(b'"size_bytes":', b'"size_bytes": 64, "size_bytes":', 1)):
+            with self.subTest(payload_length=len(payload)), self.assertRaises(BoundaryError):
+                runtime.parse_runtime_pins(payload,
+                    source_paths={item.role: item.source_path for item in self.manifest.artifacts})
+
+    def test_pin_loader_rejects_missing_extra_duplicate_and_untyped_roles(self):
+        records = self.pins()['artifacts']
+        for artifacts in (records[:-1], records + [records[0]], [records[0]] * 3,
+                          [None, *records[1:]], [{**records[0], 'role': []}, *records[1:]],
+                          [{**records[0], 'role': 'auth'}, *records[1:]],
+                          [{**records[0], 'source_path': 'auth.json'}, *records[1:]]):
+            with self.subTest(artifacts_type=type(artifacts)), self.assertRaises(BoundaryError):
+                self.parse_pins({**self.pins(), 'artifacts': artifacts})
+
+    def test_pin_loader_enforces_existing_version_architecture_size_and_digest_bounds(self):
+        for change in ({'cli_version': '0.164.0'}, {'architecture': 'unknown'},
+                       {'architecture': []}):
+            with self.subTest(change=change), self.assertRaises(BoundaryError):
+                self.parse_pins({**self.pins(), **change})
+        records = self.pins()['artifacts']
+        for change in ({'size_bytes': True}, {'size_bytes': 63}, {'size_bytes': 999999999},
+                       {'sha256': 'a' * 63}, {'sha256': 'A' * 64}):
+            with self.subTest(change=change), self.assertRaises(BoundaryError):
+                self.parse_pins({**self.pins(), 'artifacts': [{**records[0], **change}, *records[1:]]})
+
+    def test_pin_loader_requires_all_explicit_relative_paths_without_guessing(self):
+        paths = {item.role: item.source_path for item in self.manifest.artifacts}
+        for value in ({}, {**paths, 'extra': 'extra'}, {**paths, 'codex': '/bin/codex'},
+                      {**paths, 'codex': '../codex'}, {**paths, 'codex': 'bin/auth.json'},
+                      {**paths, 'codex': None}, list(paths)):
+            with self.subTest(paths_type=type(value)), self.assertRaises(BoundaryError):
+                self.parse_pins(paths=value)
+
+    def test_pin_input_is_bounded_strict_bytes_and_does_not_open_files(self):
+        paths = {item.role: item.source_path for item in self.manifest.artifacts}
+        with mock.patch.object(runtime.os, 'open', side_effect=AssertionError('no filesystem access')):
+            self.parse_pins()
+            for raw in ('{}', b'', b'\xff', b'[]', b'NaN', b' ' * (runtime.MAX_PINS_BYTES + 1)):
+                with self.subTest(raw_type=type(raw)), self.assertRaises(BoundaryError):
+                    runtime.parse_runtime_pins(raw, source_paths=paths)
+
+    def test_committed_real_binary_pins_match_all_three_retained_owner_observations(self):
+        root = Path(__file__).resolve().parents[1]
+        raw = (root / 'policy/runtime/codex-0.163.0-linux-x86_64.pins.json').read_bytes()
+        evidence = json.loads((root / 'docs/M2_Runtime_Evidence.json').read_text())
+        manifest = runtime.parse_runtime_pins(raw,
+            source_paths={item.role: item.source_path for item in self.manifest.artifacts})
+        observations = {'codex': evidence['inventory']['components']['codex']['native'],
+            'code_mode_host': evidence['inventory']['components']['code_mode_host']['sibling'],
+            'bwrap': evidence['r12_supplement']['inventory']['components']['bwrap']['parent_resource']}
+        self.assertEqual({item.role: (item.sha256, item.size_bytes) for item in manifest.artifacts},
+            {role: (value['sha256'], value['size_bytes']) for role, value in observations.items()})
+        self.assertFalse(evidence['native_execution_enabled'])
+        self.assertFalse(evidence['combined_inventory']['runtime_bundle_verified'])
+        with self.assertRaises(BoundaryError):
+            NativeCodexAdapter().execute(manifest)
+
     def test_complete_bundle_copies_only_pinned_bytes_without_starting_a_process(self):
         (self.install / 'bin/auth.json').write_text('PRIVATE_SYNTHETIC_AUTH')
         (self.install / 'bin/config.toml').write_text('PRIVATE_SYNTHETIC_CONFIG')
