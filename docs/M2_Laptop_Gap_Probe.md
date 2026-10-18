@@ -2,7 +2,9 @@
 
 Updated 18 October 2026. The owner has completed the r8 named-profile check on
 Ubuntu: **12 PASS, 0 FAIL, 0 SKIP and 1 MANUAL_REQUIRED**. No further laptop
-command is currently requested. Authenticated retries remain on hold.
+rerun of this completed check is requested. Older authenticated commands remain
+on hold. The next distinct, consolidated experiment is documented in
+[the r9 startup guide](M2_Startup_Check.md), after independent review.
 
 ## Accepted evidence
 
@@ -120,11 +122,13 @@ real secrets. The pass does not identify the cause of the earlier authenticated
 ENOENT or establish that the r8 helper/PATH hardening repaired it. Client
 bootstrap and exec/unified-tool startup are the remaining distinct path.
 
-No further local experiment is requested by this update. The pass cannot
+This historical r8 result requests no repeat. The pass cannot
 authorize or enroll engineering. Do not rerun the r6/r7 authenticated command.
 The older --approve-synthetic-c04 mode remains separately opt-in for a later
 reviewed trial and is never selected by this mode; its presence is not a
-recommendation to run it now. Default execution starts no subprocess;
+recommendation to run an older version now. The reviewed r9 flag adds a
+mandatory backend preflight and dotenv metadata guard before a synthetic turn;
+see its separate guide. Default execution starts no subprocess;
 --inspect-launcher is metadata
 only; --probe-sandbox is the already-passed raw helper path. All mode flags
 are mutually exclusive.

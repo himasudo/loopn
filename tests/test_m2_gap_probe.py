@@ -291,8 +291,10 @@ class GapProbeTests(unittest.TestCase):
             with mock.patch.object(probe, 'secure_executable', return_value=Path('/unused')), \
                     mock.patch.object(probe, 'stage_executable', return_value='a'*64), \
                     mock.patch.object(probe, 'stage_sandbox_companion', return_value=COMPANION), \
+                    mock.patch.object(probe, 'backend_preflight', return_value={key: True for key in probe.SHELL_FIELDS}) as backend, \
                     mock.patch.object(probe, 'run_bounded', side_effect=runner):
                 result, _ = probe.experiment(home, '/unused')
+            backend.assert_called_once()
             self.assertEqual(len(calls), 3)
             self.assertTrue(all(result[key] for key in probe.FIELDS))
 
@@ -392,17 +394,20 @@ class GapProbeTests(unittest.TestCase):
                     mock.patch.object(probe, 'secure_executable', return_value=Path('/unused')), \
                     mock.patch.object(probe, 'stage_executable', return_value='a'*64), \
                     mock.patch.object(probe, 'stage_sandbox_companion', return_value=COMPANION), \
+                    mock.patch.object(probe, 'backend_preflight', return_value={key: True for key in probe.SHELL_FIELDS}) as backend, \
                     mock.patch.object(probe, 'run_bounded', side_effect=[version, help_output, failure]) as runner, \
                     contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(probe.main(['--approve-synthetic-c04', '--codex', '/usr/bin/codex',
                                            '--output-dir', str(target)]), 0)
             report = json.loads((target / 'report.json').read_text())
+            backend.assert_called_once()
             self.assertEqual(runner.call_count, 3)  # No automatic retry.
             self.assertEqual(report['probe_revision'], probe.PROBE_REVISION)
             self.assertFalse(report['native_execution_enabled'])
             self.assertEqual(report['existing_ubuntu_evidence'], {'P04': 'PASS', 'F03': 'PASS', 'C04': 'PARTIAL'})
-            self.assertTrue(all(row['status'] == 'MANUAL_REQUIRED' for row in report['checks']))
-            evidence = report['checks'][0]['evidence']
+            self.assertEqual([(row['id'], row['status']) for row in report['checks']],
+                             [('B00', 'PASS'), ('G01', 'MANUAL_REQUIRED'), ('NATIVE', 'MANUAL_REQUIRED')])
+            evidence = report['checks'][1]['evidence']
             self.assertTrue(evidence['pinned_version_confirmed'])
             self.assertTrue(evidence['exec_flags_confirmed'])
             self.assertEqual(evidence['staged_executable_sha256'], 'a'*64)
@@ -764,16 +769,19 @@ class GapProbeTests(unittest.TestCase):
                     mock.patch.object(probe, 'secure_executable', return_value=Path('/unused')), \
                     mock.patch.object(probe, 'stage_executable', return_value='a'*64), \
                     mock.patch.object(probe, 'stage_sandbox_companion', return_value=COMPANION), \
+                    mock.patch.object(probe, 'backend_preflight', return_value={key: True for key in probe.SHELL_FIELDS}) as backend, \
                     mock.patch.object(probe, 'run_bounded', side_effect=[version, help_output, failure]) as runner, \
                     contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(probe.main(['--approve-synthetic-c04', '--codex', '/usr/bin/codex',
                                            '--output-dir', str(target)]), 0)
             self.assertEqual(runner.call_count, 3)
+            backend.assert_called_once()
             report = json.loads((target / 'report.json').read_text())
-            self.assertEqual(report['checks'][0]['note'], 'cli_diagnostic_item_in_synthetic_turn')
-            self.assertEqual(report['checks'][0]['evidence']['item_type_counts']['error'], 1)
-            self.assertIn('event_delivery_incomplete', report['checks'][0]['evidence']['diagnostic_signals'])
-            self.assertTrue(all(row['status'] == 'MANUAL_REQUIRED' for row in report['checks']))
+            self.assertEqual(report['checks'][1]['note'], 'cli_diagnostic_item_in_synthetic_turn')
+            self.assertEqual(report['checks'][1]['evidence']['item_type_counts']['error'], 1)
+            self.assertIn('event_delivery_incomplete', report['checks'][1]['evidence']['diagnostic_signals'])
+            self.assertEqual([(row['id'], row['status']) for row in report['checks']],
+                             [('B00', 'PASS'), ('G01', 'MANUAL_REQUIRED'), ('NATIVE', 'MANUAL_REQUIRED')])
             self.assertFalse(report['native_execution_enabled'])
             self.assertNotIn('PRIVATE_', json.dumps(report))
             self.assertNotIn(directory, json.dumps(report))

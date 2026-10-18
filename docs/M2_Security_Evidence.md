@@ -48,7 +48,8 @@ agent-message items; all other tool-type counts and unknown counts are zero.
 The existing binary/helper hashes and no-setid staging were confirmed again.
 The diagnostic classification remains generic installation/ENOENT; the report
 does not establish the exact cause, command execution or a new containment pass.
-No earlier pass is revoked. Further authenticated retries are on hold.
+No earlier pass is revoked. Older authenticated commands remain on hold;
+only the separately reviewed r9 consolidated experiment is now proposed.
 
 Provenance: owner-supplied r6, r7 and r8 report.json and summary.txt, with each
 scope and reported revision retained separately. Their hashes and safe observations are
@@ -63,7 +64,7 @@ identifiers, auth contents or raw command logs are needed in this ledger.
 
 | Gate | What remains |
 | --- | --- |
-| Authenticated high-level command profile | The raw-helper and standalone named-profile/configuration paths now have scoped Ubuntu passes. Still establish the normal authenticated client's exec/unified-tool command path with the reviewed HOME/alias, environment and network restrictions. r6/r7 observed no commands. Further authenticated retries remain on hold; no new trial is requested here. |
+| Authenticated high-level command profile | The raw-helper and standalone named-profile/configuration paths have scoped Ubuntu passes. Still establish the normal authenticated client's exec/unified-tool command path with the reviewed HOME/alias, environment and network restrictions. r6/r7 observed no commands. The r9 consolidated trial requires a model-free execution-backend preflight and dotenv metadata guard before one separately approved turn. It is not yet Ubuntu-tested. |
 | Complete credential boundary | Inventory the final client's bootstrap/config/auth surface and alternate access paths without reading real secrets. A synthetic environment-marker denial is not proof that every real credential is absent. The normal authenticated client can load bootstrap state and may refresh its login. |
 | Complete network boundary | The direct namespace/route observations passed. Still establish the final worker's host/controller/LAN/tailnet/socket isolation and reviewed model-client transport; a command permission profile does not itself constrain all client service traffic. |
 | Controller and identity separation | Establish the actual job identity, exposed mounts/environment/sockets and inability to access the controller journal/publisher credentials. Existing fixture isolation remains credited. |
@@ -80,14 +81,30 @@ credit for P04/F03 or the successful C04/direct-helper/named-profile subchecks.
 
 Do not rerun M0, launcher metadata inspection, the completed r6 direct-helper
 test or the completed r8 named-profile test. The [probe guide](M2_Laptop_Gap_Probe.md)
-now records the r8 command as historical evidence, not a new request. No laptop
-command is currently requested, and authenticated retries remain on hold.
+now records the r8 command as historical evidence, not a new request. The
+[r9 startup guide](M2_Startup_Check.md) supplies one new consolidated command
+after review; older authenticated commands remain on hold.
 The remaining diagnostic boundary is authenticated client bootstrap and the
 exec/unified-tool path. The standalone profile pass alone cannot identify or
 repair the earlier ENOENT cause; helper aliases, added runtime read roots,
 normal client bootstrap and tool startup differ between these paths. Static
 source review is not a runtime result. No unattended engineering or enrollment
 follows. Work tests and read-only integration work do not validate Ubuntu.
+
+The pinned debug-sandbox CLI directly uses TokioCommand to launch its sandbox
+child. The main exec environment uses LocalProcess and the shared sandbox/pipe
+launcher. The standalone stdio exec-server routes process/start through that
+same LocalProcess backend, allowing a fixed-command preflight without a model
+turn. This source-confirmed path distinction explains why r8 does not establish
+that backend's startup; it does not reconstruct the old ENOENT cause.
+
+Normal arg0 startup loads Codex dotenv before exec parses ignore-user-config.
+r9 refuses the authenticated stage if that file is present or its metadata is
+unavailable, without opening or changing it. An absence check is point-in-time;
+it does not defeat a compromised same-UID environment or establish the full
+client credential inventory. B00, if obtained on Ubuntu, will cover only its
+explicit raw backend policy, not named-profile/managed-requirement compilation
+or worker enrollment. No r9 Ubuntu pass is recorded yet.
 
 ## Earlier startup investigation, retained with its limits
 

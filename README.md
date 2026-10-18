@@ -13,11 +13,11 @@ pinned Codex JSONL/report ingestion. Subsequent increments add exact-revision CI
 policy and a durable publication/reconciliation protocol with fixture transports.
 The read-only CI collector, advisory history importer and separately reviewed
 opt-in laptop feasibility tool bring the complete offline Work batch to
-**245 tests**, including all 40 unchanged
+**265 tests**, including all 40 unchanged
 M1 regressions. Native agent execution, verification and publication remain
 unavailable; recorded results cannot establish laptop security or authorize live
 publication. See [M2 scope and gates](docs/M2.md) and the
-[current Work verification record](docs/M2_Event_Contract_Verification.json).
+[current Work verification record](docs/M2_Startup_Verification.json).
 
 The main adapter parser rejects typed CLI diagnostic/error items even when the
 process exits zero and the turn completes. Missing, malformed or unreviewed
@@ -40,11 +40,21 @@ C04 remains PARTIAL. Authenticated r6/r7 turns completed without an observed
 command; r7 confirms one CLI diagnostic item, two agent messages and no
 unexpected tool types. The ENOENT cause remains unresolved. The r8 profile pass
 does not establish authenticated exec/unified-tool startup or the final worker
-boundary. Further authenticated retries are on hold. The
+boundary. Older authenticated commands remain on hold. The
 [security ledger](docs/M2_Security_Evidence.md) and
 [probe status](docs/M2_Laptop_Gap_Probe.md) preserve these scopes. No laptop
-rerun is currently requested. Do not repeat M0, launcher inspection, r6 direct
-helper or r8 named-profile checks. No report enables the native worker.
+rerun of those passed checks is requested. Do not repeat M0, launcher
+inspection, r6 direct helper or r8 named profile. No report enables the worker.
+
+The [r9 startup check](docs/M2_Startup_Check.md) is the next separately reviewed
+single command. Before any authenticated synthetic turn it tests the shared
+execution backend over stdio with empty temporary client homes, strict raw
+permissions and one fixed payload. This covers process-launch code that the
+successful sandbox command bypasses. A failed/unavailable control or changed
+canary stops authentication. A present or uncheckable normal Codex dotenv also
+stops it, using metadata only. Only after those gates pass may the explicit
+approval flag start one bounded synthetic turn; there is no automatic retry.
+The prior ENOENT cause is unconfirmed and the r9 path is not yet Ubuntu-tested.
 
 Run the complete offline batch from the repository root on Python 3.11+:
 

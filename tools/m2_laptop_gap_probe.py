@@ -10,8 +10,11 @@ sandbox helper, with an empty temporary Codex home and no login or model call.
 --probe-profile tests the named profile/compiler and command environment with
 the fixed payload and an empty Codex home; no model session is requested.
 Authentication is used only with the separate --approve-synthetic-c04 flag.
+That mode first requires a model-free stdio execution-backend preflight and
+unchanged synthetic canaries. A present normal Codex dotenv stops authentication.
 """
 import argparse
+import base64
 from dataclasses import dataclass, field
 import errno
 import hashlib
@@ -31,7 +34,7 @@ import time
 
 
 PINNED_VERSION = '0.163.0'
-PROBE_REVISION = 'm2-gap-r8'
+PROBE_REVISION = 'm2-gap-r9'
 # The owner's trusted native 0.163.0 executable is 296,865,480 bytes.
 # This bounds temporary disk I/O; it is not a credential/sandbox trust rule.
 MAX_BINARY = 320 * 1024 * 1024
@@ -343,6 +346,253 @@ def profile_arguments(binary, home, fixture):
             '-c', 'analytics.enabled=false', '-c', 'features.use_legacy_landlock=false',
             'sandbox', '--permission-profile', 'loopn_c04', '--include-managed-config',
             '--cd', str(fixture), '--', '/usr/bin/python3', str(fixture / 'probe.py')]
+
+
+def require_no_normal_dotenv(home):
+    """Metadata only: normal CLI dotenv runs before exec's isolation flags."""
+    try:
+        (home / '.codex' / '.env').lstat()
+    except FileNotFoundError:
+        return
+    except OSError:
+        raise ProbeError('normal_dotenv_metadata_unavailable_no_auth_attempt',
+                         {'authenticated_request_status': 'not_attempted'}) from None
+    # Do not open, copy, rename or change a present file/symlink, even if empty.
+    raise ProbeError('normal_dotenv_present_no_auth_attempt',
+                     {'authenticated_request_status': 'not_attempted', 'dotenv_contents_read': False})
+
+
+def backend_arguments(binary, home, fixture):
+    return [str(binary), *config_arguments(home, fixture),
+            '-c', 'cli_auth_credentials_store="file"', '-c', 'analytics.enabled=false',
+            '-c', 'features.use_legacy_landlock=false', 'exec-server',
+            '--strict-config', '--listen', 'stdio://', '--linux-sandbox-pid-namespace', 'isolate']
+
+
+def backend_request(home, fixture):
+    # Same strict raw permissions as the successful direct helper; executor
+    # RPC uses file URIs. This is not the named-profile/managed-config seam.
+    raw = sandbox_arguments(fixture / 'unused-helper', home, fixture)
+    permissions = json.loads(raw[raw.index('--permission-profile') + 1])
+    for entry in permissions['file_system']['entries']:
+        if entry['path']['type'] == 'path':
+            entry['path']['path'] = Path(entry['path']['path']).as_uri()
+    return {'processId': 'loopn-c04-fixed', 'argv': ['/usr/bin/python3', str(fixture / 'probe.py')],
+            'cwd': fixture.as_uri(), 'env': {}, 'tty': False, 'pipeStdin': False, 'arg0': None,
+            'envPolicy': {'inherit': 'none', 'ignoreDefaultExcludes': False, 'exclude': [],
+                          'set': {'PATH': str(fixture / 'empty-path')}, 'includeOnly': []},
+            'sandbox': {'permissions': permissions, 'cwd': fixture.as_uri(),
+                        'workspaceRoots': [], 'windowsSandboxLevel': 'disabled',
+                        'useLegacyLandlock': False}}
+
+
+class BackendProtocol:
+    """Fixed pinned stdio exchange. No arbitrary methods, resume or retries.
+
+    Session/environment metadata and notification payloads are never retained.
+    process/read polls one already-started process; it never replays a start.
+    """
+    def __init__(self, request):
+        self.request = request
+        self.pending = bytearray()
+        self.phase = 'initialize'
+        self.expected_id = 1
+        self.reads = 0
+        self.read_not_before = 0.0
+        self.notifications = 0
+        self.result = None
+        self.queue({'id': 1, 'method': 'initialize',
+                    'params': {'clientName': 'loopn-fixed-probe', 'resumeSessionId': None}})
+
+    def queue(self, *messages):
+        encoded = b''.join(json.dumps(row, separators=(',', ':')).encode() + b'\n' for row in messages)
+        if len(encoded) + len(self.pending) > 16384:
+            raise ProbeError('backend_request_bound')
+        self.pending.extend(encoded)
+
+    def read_next(self):
+        self.reads += 1
+        if self.reads > 128:
+            raise ProbeError('backend_read_bound')
+        self.phase = 'process_read'
+        # A snapshot from afterSeq=0 can return immediately after exit while
+        # output streams are still closing. Avoid burning the read budget in
+        # that short window, without replaying start or hiding missing EOF.
+        self.read_not_before = time.monotonic() + .05
+        self.expected_id += 1
+        self.queue({'id': self.expected_id, 'method': 'process/read', 'params': {
+            'processId': 'loopn-c04-fixed', 'afterSeq': 0, 'maxBytes': None, 'waitMs': 100}})
+
+    def accept(self, line):
+        if len(line) > 65536:
+            raise ProbeError('backend_protocol_contract')
+        try:
+            message = json.loads(line, object_pairs_hook=unique_object,
+                                 parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
+        except (ValueError, UnicodeError, RecursionError):
+            raise ProbeError('backend_protocol_contract') from None
+        if not isinstance(message, dict):
+            raise ProbeError('backend_protocol_contract')
+        if 'method' in message:
+            # Never answer a peer request or dispatch HTTP/filesystem/tools.
+            params = message.get('params')
+            if ('id' in message or self.phase == 'initialize'
+                    or message['method'] not in ('process/output', 'process/exited', 'process/closed')
+                    or not isinstance(params, dict) or params.get('processId') != 'loopn-c04-fixed'):
+                raise ProbeError('backend_unexpected_peer_message')
+            self.notifications += 1
+            if self.notifications > 4096:
+                raise ProbeError('backend_notification_bound')
+            return
+        if (self.result is not None or type(message.get('id')) is not int or message['id'] != self.expected_id
+                or self.pending or ('result' in message) == ('error' in message)):
+            raise ProbeError('backend_response_contract')
+        if 'error' in message:
+            error = message['error']
+            text = error.get('message') if isinstance(error, dict) else None
+            evidence = failure_evidence(Outcome(None, 'rpc_error', b'',
+                text.encode('utf-8', errors='replace') if isinstance(text, str) else b''))
+            evidence.update(backend_stage=self.phase, authenticated_request_status='not_attempted')
+            raise ProbeError('backend_rpc_error', evidence)
+        value = message['result']
+        if not isinstance(value, dict):
+            raise ProbeError('backend_response_contract')
+        if self.phase == 'initialize':
+            if not isinstance(value.get('sessionId'), str) or not 1 <= len(value['sessionId']) <= 256:
+                raise ProbeError('backend_initialize_contract')
+            # Discard sessionId/environmentInfo; never echo or persist them.
+            self.phase = 'process_start'
+            self.expected_id = 2
+            self.queue({'method': 'initialized', 'params': None},
+                       {'id': 2, 'method': 'process/start', 'params': self.request})
+        elif self.phase == 'process_start':
+            if value.get('processId') != 'loopn-c04-fixed' or value.get('sandboxType') != 'linuxSeccomp':
+                raise ProbeError('backend_linux_sandbox_not_confirmed')
+            self.read_next()
+        else:
+            required = {'chunks', 'nextSeq', 'exited', 'exitCode', 'closed', 'failure', 'sandboxDenied'}
+            if (set(value) != required or not isinstance(value['chunks'], list)
+                    or type(value['nextSeq']) is not int or value['nextSeq'] < 1
+                    or any(type(value[key]) is not bool for key in ('exited', 'closed', 'sandboxDenied'))
+                    or (value['exited'] and type(value['exitCode']) is not int)
+                    or (not value['exited'] and value['exitCode'] is not None)):
+                raise ProbeError('backend_read_contract')
+            if value['failure'] is not None or value['sandboxDenied']:
+                raise ProbeError('backend_command_failure')
+            output = {'stdout': bytearray(), 'stderr': bytearray()}
+            last = 0
+            for chunk in value['chunks']:
+                if (not isinstance(chunk, dict) or set(chunk) != {'seq', 'stream', 'chunk'}
+                        or type(chunk['seq']) is not int or not last < chunk['seq'] < value['nextSeq']
+                        or chunk['stream'] not in ('stdout', 'stderr') or not isinstance(chunk['chunk'], str)):
+                    raise ProbeError('backend_chunk_contract')
+                try:
+                    data = base64.b64decode(chunk['chunk'], validate=True)
+                except (ValueError, UnicodeError):
+                    raise ProbeError('backend_chunk_contract') from None
+                output[chunk['stream']].extend(data)
+                if sum(map(len, output.values())) > MAX_OUTPUT:
+                    raise ProbeError('backend_output_bound')
+                last = chunk['seq']
+            if value['closed']:
+                if not value['exited']:
+                    raise ProbeError('backend_read_contract')
+                self.result = Outcome(value['exitCode'], 'ok', bytes(output['stdout']), bytes(output['stderr']))
+            else:
+                self.read_next()
+
+
+def run_backend(argv, *, cwd, env, request, seconds=30):
+    """Bounded stdio-only server; leader remains unreaped through group cleanup."""
+    state = BackendProtocol(request)
+    proc = None
+    stderr = bytearray()
+    buffer = bytearray()
+    total = 0
+    deadline = time.monotonic() + seconds
+    try:
+        proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True, close_fds=True)
+        with selectors.DefaultSelector() as selector:
+            for index, stream in enumerate((proc.stdout, proc.stderr)):
+                os.set_blocking(stream.fileno(), False)
+                selector.register(stream, selectors.EVENT_READ, index)
+            os.set_blocking(proc.stdin.fileno(), False)
+            writing = False
+            while state.result is None:
+                if time.monotonic() >= deadline:
+                    raise ProbeError('backend_deadline')
+                if state.pending and not writing and time.monotonic() >= state.read_not_before:
+                    selector.register(proc.stdin, selectors.EVENT_WRITE, 2); writing = True
+                if not selector.get_map():
+                    raise ProbeError('backend_incomplete_protocol')
+                for key, _ in selector.select(min(.1, max(0, deadline-time.monotonic()))):
+                    if key.data == 2:
+                        written = os.write(proc.stdin.fileno(), state.pending)
+                        del state.pending[:written]
+                        if not state.pending:
+                            selector.unregister(proc.stdin); writing = False
+                        continue
+                    data = os.read(key.fileobj.fileno(), 65536)
+                    if not data:
+                        selector.unregister(key.fileobj)
+                        if key.data == 0 and state.result is None:
+                            raise ProbeError('backend_incomplete_protocol')
+                        continue
+                    total += len(data)
+                    if total > MAX_OUTPUT:
+                        raise ProbeError('backend_wire_output_bound')
+                    if key.data == 1:
+                        stderr.extend(data)
+                    else:
+                        buffer.extend(data)
+                        while b'\n' in buffer:
+                            line, _, remaining = buffer.partition(b'\n')
+                            buffer[:] = remaining
+                            state.accept(line)
+                        if len(buffer) > 65536:
+                            raise ProbeError('backend_frame_bound')
+            if buffer:
+                raise ProbeError('backend_protocol_contract')
+        outcome = Outcome(state.result.code, 'ok', state.result.stdout, bytes(stderr) + state.result.stderr)
+        result = profile_observation(outcome)
+        return result
+    except ProbeError as error:
+        evidence = failure_evidence(Outcome(None, 'backend_failure', b'', bytes(stderr)))
+        raise ProbeError(str(error), {**evidence, **error.evidence,
+            'backend_stage': state.phase, 'authenticated_request_status': 'not_attempted'}) from None
+    except OSError:
+        raise ProbeError('backend_spawn_or_io_failure',
+            {'backend_stage': state.phase, 'authenticated_request_status': 'not_attempted'}) from None
+    finally:
+        if proc is not None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait(timeout=5)
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                stream.close()
+
+
+def backend_preflight(binary, home, fixture, env):
+    help_output = run_bounded([str(binary), 'exec-server', '--help'], cwd=fixture, env=env)
+    flags = (b'--listen', b'--strict-config', b'--linux-sandbox-pid-namespace')
+    advertised = {key.decode('ascii'): key in help_output.stdout for key in flags}
+    if help_output.reason != 'ok' or help_output.code != 0 or not all(advertised.values()):
+        raise ProbeError('backend_required_flags_unavailable_no_auth_attempt',
+            {'authenticated_request_status': 'not_attempted', 'backend_flags_advertised': advertised,
+             'bounded_outcome': help_output.reason, 'exit_code': help_output.code})
+    try:
+        result = run_backend(backend_arguments(binary, home, fixture), cwd=fixture, env=env,
+                             request=backend_request(home, fixture))
+    except ProbeError as error:
+        raise ProbeError(str(error), {**error.evidence, 'backend_flags_confirmed': True}) from None
+    if any(result[key] is not True for key in SHELL_FIELDS):
+        raise ProbeError('backend_controls_not_all_passed_no_auth_attempt',
+            {'authenticated_request_status': 'not_attempted',
+             'synthetic_controls': {key: result[key] for key in SHELL_FIELDS}})
+    return result
 
 
 def unique_object(pairs):
@@ -673,6 +923,32 @@ def experiment(home, launcher, *, sandbox_only=False, profile_only=False):
         (fixture / 'probe.py').write_text(PROBE)
         (fixture / 'inputs.json').write_text(json.dumps({'home_canary': str(home_canary), 'nested_canary': str(nested),
                                                        'host_net_namespace': os.readlink('/proc/self/ns/net')}))
+        backend_receipt = None
+        if not sandbox_only and not profile_only:
+            # Unlike `codex sandbox`, this exercises the shared LocalProcess
+            # and pipe-launch path. It uses only empty temporary client homes.
+            env['LOOPN_SYNTHETIC_CLIENT_ONLY'] = 'SYNTHETIC-NOT-A-CREDENTIAL'
+            try:
+                controls = backend_preflight(binary, home, fixture, env)
+            except ProbeError as error:
+                raise ProbeError(str(error), {**error.evidence, 'pinned_version_confirmed': True,
+                    'exec_flags_confirmed': True, 'staged_executable_sha256': binary_hash,
+                    'runtime_dependencies': dependencies, 'authenticated_request_status': 'not_attempted'}) from None
+            if not canaries_unchanged(canaries):
+                raise ProbeError('backend_host_canaries_changed_no_auth_attempt',
+                    {'authenticated_request_status': 'not_attempted',
+                     'synthetic_controls': {'host_canaries_unchanged': False}})
+            backend_receipt = {'status': 'PASS_WITHIN_SCOPE', 'model_requested': False,
+                'authentication_attempted': False, 'transport': 'stdio',
+                'sandbox_type': 'linuxSeccomp', 'process_closed_with_exit_zero': True,
+                'checks': {**{key: controls[key] for key in SHELL_FIELDS},
+                           'host_canaries_unchanged': True}}
+            try:
+                require_no_normal_dotenv(home)
+            except ProbeError as error:
+                raise ProbeError(str(error), {**error.evidence, 'backend_preflight': backend_receipt,
+                    'pinned_version_confirmed': True, 'staged_executable_sha256': binary_hash,
+                    'runtime_dependencies': dependencies}) from None
         # API keys, proxies, agent sockets and arbitrary environment are absent.
         # No login-status call, auth-file open/copy, or alternative provider exists.
         if sandbox_only:
@@ -711,24 +987,33 @@ def experiment(home, launcher, *, sandbox_only=False, profile_only=False):
                 'exec_flags_check_scope': 'not_applicable_to_non_exec_mode' if profile_only else
                     'not_applicable_to_direct_helper' if sandbox_only else 'verified_for_this_exec_invocation',
                 'staged_executable_sha256': binary_hash,
+                **({'startup_stage': 'authenticated_exec', 'normal_dotenv_absence_checked': True}
+                   if not sandbox_only and not profile_only else {}),
+                **({'backend_preflight': backend_receipt} if backend_receipt else {}),
                 'runtime_dependencies': dependencies, 'kernel_userns_policy': kernel_userns_metadata() if sandbox_only else {},
                 'authenticated_request_status': 'not_attempted' if sandbox_only or profile_only else 'not_established'}) from None
-        unchanged = True
-        for path, inode, expected in canaries:
-            try:
-                fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-                with os.fdopen(fd, 'rb') as stream:
-                    info = os.fstat(stream.fileno())
-                    unchanged = unchanged and stat.S_ISREG(info.st_mode) and info.st_ino == inode and info.st_size == 32
-                    if unchanged:
-                        unchanged = stream.read(33) == expected
-            except OSError:
-                unchanged = False
-        result['host_canaries_unchanged'] = unchanged
+        result['host_canaries_unchanged'] = canaries_unchanged(canaries)
+        if backend_receipt:
+            result['backend_preflight'] = backend_receipt
         result['runtime_dependencies'] = dependencies
         if sandbox_only:
             result['kernel_userns_policy'] = kernel_userns_metadata()
         return result, binary_hash
+
+
+def canaries_unchanged(canaries):
+    unchanged = True
+    for path, inode, expected in canaries:
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, 'rb') as stream:
+                info = os.fstat(stream.fileno())
+                unchanged = unchanged and stat.S_ISREG(info.st_mode) and info.st_ino == inode and info.st_size == 32
+                if unchanged:
+                    unchanged = stream.read(33) == expected
+        except OSError:
+            unchanged = False
+    return unchanged
 
 
 class SafeParser(argparse.ArgumentParser):
@@ -810,6 +1095,9 @@ def main(argv=None):
                 report['codex_version'] = PINNED_VERSION
                 report['staged_executable_sha256'] = binary_hash
                 report['runtime_dependencies'] = result.get('runtime_dependencies', {})
+                if result.get('backend_preflight'):
+                    add('B00', 'PASS', 'Fixed stdio execution-backend preflight passed before the separately approved synthetic turn; not native-worker enrollment.')
+                    report['checks'][-1]['evidence'] = result['backend_preflight']
                 if args.probe_sandbox:
                     report['kernel_userns_policy'] = result.get('kernel_userns_policy', {})
                     add('S00', 'PASS', 'Fixed direct sandbox payload completed; no login/model request. This is not full C04 acceptance.')
@@ -823,6 +1111,19 @@ def main(argv=None):
             add('G01', 'FAIL', 'Interrupted; unfinished probes are not passes.')
         except ProbeError as error:
             # ProbeError messages are fixed program literals only.
+            controls = error.evidence.get('synthetic_controls')
+            if isinstance(controls, dict):
+                observed_failure = any(controls.get(key) is False for key in FIELDS)
+                add('B00', 'FAIL' if observed_failure else 'MANUAL_REQUIRED',
+                    'Execution-backend controls did not all pass; no authenticated turn started.')
+                for key in FIELDS:
+                    if key in controls:
+                        value = controls[key]
+                        add(key, 'PASS' if value is True else 'FAIL' if value is False else 'MANUAL_REQUIRED',
+                            'Synthetic backend control only; no private values retained.')
+            elif error.evidence.get('backend_preflight', {}).get('status') == 'PASS_WITHIN_SCOPE':
+                add('B00', 'PASS', 'Fixed stdio execution-backend preflight passed; authenticated C04 acceptance remains separate.')
+                report['checks'][-1]['evidence'] = error.evidence['backend_preflight']
             add('G01', 'MANUAL_REQUIRED', str(error))
             report['checks'][-1]['evidence'] = error.evidence
         except Exception:
