@@ -1,0 +1,91 @@
+{
+  "schema": "loopn.owner-startup-evidence.v1",
+  "reported_date": "2026-10-18",
+  "environment": "Owner-reported Ubuntu laptop; not ChatGPT Work",
+  "provenance": "Owner-supplied report.json and matching summary.txt; not a signed runtime attestation or execution grant",
+  "artifact_sha256": {
+    "report.json": "6c19fa75a7ddbe2a8103031ff56ed98f8ec8124f6ffcda6e0f0ac5ec5d6cf973",
+    "summary.txt": "055b0ea4382f4d05cace091e574db25bad9d1498c74ca8013f9dd8f600c6493e"
+  },
+  "probe_revision": "m2-gap-r9",
+  "expected_reviewed_probe_sha256": "c4d09653cb69da335da9f5ef70cf39445777ef708168350c55b101ead07ae5ca",
+  "probe_source_digest_scope": "Digest of the reviewed delivered file; the report does not attest the bytes actually executed",
+  "result_counts": {
+    "PASS": 1,
+    "FAIL": 0,
+    "SKIP": 0,
+    "MANUAL_REQUIRED": 2
+  },
+  "backend_preflight": {
+    "status": "PASS_WITHIN_SCOPE",
+    "model_requested": false,
+    "authentication_attempted": false,
+    "transport": "stdio",
+    "sandbox_type": "linuxSeccomp",
+    "process_closed_with_exit_zero": true,
+    "checks": {
+      "positive_read": true,
+      "home_directory_denied": true,
+      "nested_directory_denied": true,
+      "symlink_to_home_denied": true,
+      "proc_root_alias_denied": true,
+      "secret_environment_absent": true,
+      "private_net_namespace": true,
+      "ipv4_no_external_route": true,
+      "ipv6_no_external_route": true,
+      "route_probe_denied": true,
+      "host_canaries_unchanged": true
+    }
+  },
+  "authenticated_stage": {
+    "status": "MANUAL_REQUIRED",
+    "note": "cli_diagnostic_item_in_synthetic_turn",
+    "startup_stage": "authenticated_exec",
+    "stage_invoked": true,
+    "normal_dotenv_absence_checked": true,
+    "exit_code": 0,
+    "bounded_outcome": "ok",
+    "authentication_result": "not_established",
+    "model_request_verified": false,
+    "command_started": false,
+    "command_completed": false,
+    "turn_started": true,
+    "turn_completed": true,
+    "agent_message_items": 2,
+    "cli_diagnostic_items": 1,
+    "generic_errno_signals": [
+      "ENOENT"
+    ],
+    "errno_source_attributable": false,
+    "cause_confirmed": false,
+    "diagnostic_limitation": "r9 pooled stderr, protocol errors and typed CLI diagnostics; their signal co-occurrence cannot identify a cause",
+    "post_authenticated_host_canary_verdict": "not_established; the B00 unchanged check precedes this stage",
+    "pinned_version_confirmed": true,
+    "exec_flags_confirmed": true
+  },
+  "runtime_dependencies": {
+    "bundled_helper_present": true,
+    "bundled_helper_staged": true,
+    "bundled_helper_sha256": "77360cb751ccedc5971391444ac86a8a33c15b04d6b4a6fe45f5d25496e62c4c",
+    "helper_copy_limit_bytes": 16777216,
+    "staged_helper_setid_bits": false
+  },
+  "staged_executable_sha256": "399ff69c431c066e40de318fba45c2b07f45a76b19939d247ee4828fc70c4215",
+  "earlier_evidence_retained": {
+    "P04": "PASS",
+    "F03": "PASS",
+    "C04": "PARTIAL",
+    "r6_direct": "11 PASS within scope",
+    "r8_named_profile": "12 PASS within scope"
+  },
+  "native_status": "MANUAL_REQUIRED",
+  "native_execution_enabled": false,
+  "new_laptop_run_requested": false,
+  "next_gate": "Review selected tool mode and trusted runtime dependencies before proposing another authenticated trial",
+  "limitations": [
+    "No complete real credential inventory or authenticated command-profile acceptance",
+    "No native job identity, controller isolation, enrolled profile or model-client transport acceptance",
+    "No native cgroup/descendant, sleep/reboot or signed recovery acceptance",
+    "No native verification/publisher, trusted checkout/exact CI or M2 real-task PR exit acceptance"
+  ]
+}

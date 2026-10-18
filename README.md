@@ -13,11 +13,11 @@ pinned Codex JSONL/report ingestion. Subsequent increments add exact-revision CI
 policy and a durable publication/reconciliation protocol with fixture transports.
 The read-only CI collector, advisory history importer and separately reviewed
 opt-in laptop feasibility tool bring the complete offline Work batch to
-**265 tests**, including all 40 unchanged
+**275 tests**, including all 40 unchanged
 M1 regressions. Native agent execution, verification and publication remain
 unavailable; recorded results cannot establish laptop security or authorize live
 publication. See [M2 scope and gates](docs/M2.md) and the
-[current Work verification record](docs/M2_Startup_Verification.json).
+[current Work verification record](docs/M2_Diagnostic_Verification.json).
 
 The main adapter parser rejects typed CLI diagnostic/error items even when the
 process exits zero and the turn completes. Missing, malformed or unreviewed
@@ -36,25 +36,27 @@ client marker was absent; this does not inventory real credentials. It used
 empty temporary HOME/CODEX_HOME, file-only credential storage, managed
 requirements and no login/model session. The remaining entry is NATIVE.
 
-C04 remains PARTIAL. Authenticated r6/r7 turns completed without an observed
-command; r7 confirms one CLI diagnostic item, two agent messages and no
-unexpected tool types. The ENOENT cause remains unresolved. The r8 profile pass
-does not establish authenticated exec/unified-tool startup or the final worker
-boundary. Older authenticated commands remain on hold. The
+C04 remains PARTIAL. The owner's r9 Ubuntu run adds **B00 PASS**: all 11 controls
+passed through the model-free stdio execution backend. The later authenticated
+stage emitted one CLI diagnostic item, two agent messages and no command
+events, followed by a completed turn and process exit zero. G01 and NATIVE
+remain MANUAL_REQUIRED; authentication and command enforcement were not
+established. The generic ENOENT has no confirmed cause. Older authenticated
+commands remain on hold. The
 [security ledger](docs/M2_Security_Evidence.md) and
 [probe status](docs/M2_Laptop_Gap_Probe.md) preserve these scopes. No laptop
 rerun of those passed checks is requested. Do not repeat M0, launcher
 inspection, r6 direct helper or r8 named profile. No report enables the worker.
 
-The [r9 startup check](docs/M2_Startup_Check.md) is the next separately reviewed
-single command. Before any authenticated synthetic turn it tests the shared
-execution backend over stdio with empty temporary client homes, strict raw
-permissions and one fixed payload. This covers process-launch code that the
-successful sandbox command bypasses. A failed/unavailable control or changed
-canary stops authentication. A present or uncheckable normal Codex dotenv also
-stops it, using metadata only. Only after those gates pass may the explicit
-approval flag start one bounded synthetic turn; there is no automatic retry.
-The prior ENOENT cause is unconfirmed and the r9 path is not yet Ubuntu-tested.
+The [r9 startup check](docs/M2_Startup_Check.md) is now a historical trial;
+**do not repeat it**. Its [owner evidence](docs/M2_Startup_Evidence.json) records
+the completed backend controls separately from the unsuccessful later stage.
+The [startup investigation](docs/M2_Startup_Investigation.md) records a known
+staging omission for Code Mode and its limits: the report does not identify
+whether that dependency was selected or caused this failure. The diagnostic
+revision separates stderr, protocol-error and CLI-diagnostic classifications
+without retaining private messages or changing execution/security policy.
+There is no new laptop command or authenticated retry request at this point.
 
 Run the complete offline batch from the repository root on Python 3.11+:
 

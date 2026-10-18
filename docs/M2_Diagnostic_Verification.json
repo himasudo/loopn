@@ -1,0 +1,120 @@
+{
+  "schema": "loopn.work-verification.v1",
+  "recorded_at_utc": "2026-10-18T06:24:33.043666+00:00",
+  "environment": "ChatGPT Work; clean staged-tree export; not owner Ubuntu",
+  "base_main_commit": "506ea52f6f219c04e1a0d4d990ba5f2632533270",
+  "parent_pr_head": "a634259f0c85f41501b9218ce8c38862d53d469e",
+  "tested_source_tree_sha": "bd5bc65098d3fedee736f60b5bc94366859dc20a",
+  "tested_source_tree_scope": "Clean staged-tree export before this manifest; hashes bind final Python files",
+  "command": "python3 -m unittest discover -s tests -v",
+  "result": "PASS",
+  "total_tests": 275,
+  "unchanged_m1_tests": 40,
+  "m2_tests": 235,
+  "seconds": 2.722,
+  "source_sha256": {
+    "loopn/__init__.py": "a3ddcfa61d6785823e60fad3858204d6c58adb801b3ba798553a7c452bd608ef",
+    "loopn/engineering/__init__.py": "388259fcc7b4bbaa52f8c099efd0b16b3610ad458153f4cbdc55ccf7d9e4894d",
+    "loopn/engineering/ci.py": "62f13e5c78c54dc9bddd02b02c99eb0ad9570ae501e2d6c6691340f5469dc53a",
+    "loopn/engineering/codex.py": "6bc110dc6ea6bb7ac925016245e258877b6f65ba0c04af30d69e9a7fac03aa93",
+    "loopn/engineering/collector.py": "8946acc81f4af6a21e3efd601980ae81d47c83cc4a34a0c784fd34e13c842520",
+    "loopn/engineering/contracts.py": "b4bd427639d97450dfc559ed9cdd799e3b7696b346e3fb9fdfc282efd9307cd8",
+    "loopn/engineering/github.py": "f8dd435afccba6576dbb2de776b91088b321f74807d8d92bf66a97c1848b6660",
+    "loopn/engineering/gitstore.py": "77959a61f3d2da53bd50940e62f0c5d8d8bc5d8eb665f429f93cf034cdde24d2",
+    "loopn/engineering/history.py": "e2dd90ffa3edd61ad10d09951446d7a8740957e7f3860c45eb64e5dabded4a0d",
+    "loopn/engineering/journal.py": "e6fef31cf7834a1801d27cc00ca9ee78cf5405102c9a9bdfde321e940cfb221a",
+    "loopn/engineering/profile.py": "54f03b7df465309abde354b90436375d862b97d9b6deda735bc4e01c4e0c90be",
+    "loopn/engineering/publication.py": "5fe35f053d40db1944b327ada82cfd588c3720132d0f92ff65177a8827d815ef",
+    "loopn/engineering/verification.py": "d4fac03af32b17f62b8ef91778c5cff9c12fae01f382fb637416d05faf4da1f3",
+    "loopn/engineering/workspace.py": "e532c8aa6d05a23c342d16344656cae58eceb198f152dd32a89c86603cfc5422",
+    "loopn/store.py": "904070b622e8de94ce820ee19638a52d7bad6cb4ab81a246fdcce5178401d1b6",
+    "tests/test_ci.py": "6e80a1d71682f1c0845e8f720968a05c3c17155247e29881bd903f40efa55676",
+    "tests/test_collector.py": "8e3932c56123abe6b13fd1037cbca6b4731e115bcb9da28606e6a9d667a3ec53",
+    "tests/test_engineering.py": "ed2ac13094a434b97d5fd342f25666d294ec0f348702f278c884ea0e4e28177f",
+    "tests/test_history.py": "a435a31d011e635a69fd62404e41d65d463d68c8434b2b952888436563887acb",
+    "tests/test_m2_diagnostic_sources.py": "0241a5f5e4224c4b4f7c0af0a2ca2852ce95af4c71f27ca8e2e7bb5213e30c0b",
+    "tests/test_m2_gap_probe.py": "c3e7e84df20bc99b57bbbd1f43fcaeed1385ad6d93fd21e9ac98f80261b5b9f1",
+    "tests/test_m2_startup_probe.py": "6dc6649fb719d584f7c4d11571a91eaa8b4299b1749bd1b658083426dc0c3f1f",
+    "tests/test_publication.py": "78f2df57d45708c71ebaeee7d9599c629a7b70e314b97522183244d3ed348773",
+    "tests/test_store.py": "e0f09b698ecdad20b20638e3754974ecaf1719fc6d33f8cd94782af22f9eadf1",
+    "tools/__init__.py": "d9517012f522d308d606c796ee510a8d40c0dd3779e2caede0dbdaaaf781b79c",
+    "tools/m2_laptop_gap_probe.py": "551bb9db416165830ae15183f25ad797ce4fbfa3bb28abaac4eb27baf75b2280"
+  },
+  "unchanged_m1_git_blob_ids": {
+    "loopn/store.py": "2616691717ff5af914d053a5a3614c38b2c71a1c",
+    "tests/test_store.py": "8738bfdf29632130c9b837cfa7920a0954a0f722"
+  },
+  "probe_revision": "m2-gap-r10",
+  "probe_scope": "Diagnostic-only correction; not an authenticated startup fix or new experiment request",
+  "changed_probe_functions": [
+    "failure_evidence"
+  ],
+  "other_probe_function_and_class_asts_unchanged": 30,
+  "earlier_265_test_record": "docs/M2_Startup_Verification.json",
+  "owner_r9_evidence": "docs/M2_Startup_Evidence.json",
+  "native_codex_or_authentication_run_in_work": false,
+  "native_execution_enabled": false,
+  "automatic_merge_enabled": false,
+  "paid_services_started": false,
+  "new_laptop_run_requested": false,
+  "regression_before_fix": {
+    "batch": "Ten new diagnostic-source methods against r9",
+    "result": "FAIL",
+    "record": "Missing per-source fields, missing Code Mode classification and cross-message configuration-key association reproduced; no native execution"
+  },
+  "interrupted_work_batch": {
+    "complete": false,
+    "observed_error_test": "test_owned_server_group_is_signalled_before_its_leader_is_reaped",
+    "cause_confirmed": false,
+    "scope": "Initial yielded Work process ended before traceback/summary; not a completed suite or native-runtime verdict"
+  },
+  "followup_supervision_batch": {
+    "test": "test_owned_server_group_is_signalled_before_its_leader_is_reaped",
+    "repetitions": 25,
+    "result": "PASS",
+    "seconds": 3.003,
+    "assertions_unchanged": true,
+    "native_cleanup_acceptance": false
+  },
+  "new_test_methods": [
+    "test_stderr_errno_is_not_attributed_to_a_different_cli_diagnostic",
+    "test_source_labels_follow_the_observation_and_not_the_error_category",
+    "test_configuration_key_does_not_borrow_a_failure_from_another_channel",
+    "test_configuration_key_does_not_borrow_a_failure_from_another_message",
+    "test_model_prose_unknown_items_and_tool_payloads_are_not_diagnostic_sources",
+    "test_turn_failure_uses_its_typed_message_without_retaining_ids_or_other_fields",
+    "test_each_channel_retains_only_fixed_categories_not_private_values",
+    "test_known_missing_host_messages_are_classified_without_enabling_a_runtime",
+    "test_diagnostic_still_blocks_an_otherwise_successful_fixed_command",
+    "test_report_keeps_completed_backend_pass_separate_from_failed_authenticated_turn"
+  ],
+  "unchanged_boundaries": [
+    "CLI argv/configuration and fixed synthetic payload",
+    "Executable/helper trust and bounded copying",
+    "Root/HOME/nested/alias denial and command network/environment restrictions",
+    "Authentication gating, dotenv metadata check and no fallback",
+    "Process limits and owned-group cleanup",
+    "Strict synthetic acceptance and B00/G01/NATIVE separation",
+    "M1 behavior and all original tests"
+  ],
+  "scope_limitations": [
+    "Generic r9 ENOENT cannot be assigned to a retained message or component",
+    "The probe omits a Code Mode host; selected tool mode and actual failure cause remain unestablished",
+    "No new owner Ubuntu result for r10; no new laptop trial requested",
+    "Full credentials/controller/job identity/network/model transport and native descendant recovery remain open",
+    "Native verification/publication, trusted checkout/exact CI and supervised M2 PR acceptance remain open"
+  ],
+  "pinned_source_review": {
+    "repository": "openai/codex",
+    "ref": "rust-v0.163.0",
+    "source_git_blob_ids": {
+    "codex-rs/install-context/src/lib.rs": "899211bcb2f6aca17fe9a838d154b5a8e677c6e8",
+    "codex-rs/core/src/tools/mod.rs": "501ce5fe4eb8395ae84f8b7a1b7f14b530a22e5e",
+    "codex-rs/code-mode/src/remote_session.rs": "36e4e1a74f57847f12608fc714b5d1228158c925",
+    "codex-rs/code-mode/src/remote_session/connection.rs": "ed5a22074b12191272a3becb77a55fd745778b8a",
+    "codex-rs/core/src/tools/code_mode/mod.rs": "2b241ffc7d0351bdea5c18089b63db17dce7577c",
+    "codex-rs/exec/src/event_processor_with_jsonl_output.rs": "73e0c9d911c82aae67c44e6b1a4ce54c7092b6be"
+    },
+    "scope": "Static source data only; not executed"
+  }
+}

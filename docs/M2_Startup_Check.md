@@ -1,4 +1,13 @@
-# M2 r9 consolidated startup check
+# M2 r9 consolidated startup check — completed trial
+
+The owner has supplied the actual r9 Ubuntu result: **B00 PASS**, G01 and NATIVE
+MANUAL_REQUIRED. All eleven model-free backend controls passed; the later
+authenticated stage emitted no command and a CLI diagnostic. Its cause remains
+unconfirmed. See [the evidence record](M2_Startup_Evidence.json) and
+[current investigation](M2_Startup_Investigation.md). **Do not rerun this
+command.** The command and method below are historical documentation. The
+canonical tool's r10 revision changes diagnostics only; it is not a startup
+repair and no new laptop experiment is requested.
 
 Prepared 18 October 2026. Independent review is required before the owner elects
 to run the opt-in experiment. Work has not run real Codex or authenticated
@@ -19,9 +28,9 @@ backend. r9 can first exercise it using a fixed command without a model turn,
 then conditionally perform one expressly approved synthetic exec turn. This is
 a feasibility diagnostic, not an architectural replacement or worker launch.
 
-## One command, after reviewing the revised script
+## Historical reviewed command — do not repeat
 
-Save the supplied standalone file as m2_laptop_gap_probe_r9.py, then run once:
+The owner ran the reviewed standalone r9 file with:
 
 ```bash
 python3 m2_laptop_gap_probe_r9.py --approve-synthetic-c04 --output-dir loopn-m2-startup-results-r9

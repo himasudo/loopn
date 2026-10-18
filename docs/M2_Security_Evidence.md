@@ -19,6 +19,7 @@ executable enrollment grant. Native execution remains disabled.
 | r8 configured filesystem boundary | PASS within scope | Readable control, HOME/nested denial, symlink-to-HOME and proc-root alias denial, and unchanged host canaries passed under the named profile. |
 | r8 configured command environment | PASS within scope | The synthetic client-only marker was absent in the command. This is one controlled marker, not a complete real-secret inventory or authenticated-client bootstrap result. |
 | r8 configured command-network observations | PASS within scope | Private network namespace, IPv4/IPv6 absence of external routes and UDP route-selection denial passed through the named-profile path. No network payload was sent. Final client/controller/socket/LAN/tailnet isolation remains separate. |
+| r9 stdio execution-backend preflight (B00) | PASS within scope | The fixed Python command completed through the pinned native execution backend, acknowledged linuxSeccomp, exited/closed with code zero and passed all eleven synthetic controls. Empty temporary client homes, no model/authentication request and explicit raw permissions; this is separate from r8's managed-profile/compiler result. Host canaries were rechecked before the later authenticated stage. |
 
 The r6 direct report has **11 PASS, 0 FAIL, 0 SKIP and 1 MANUAL_REQUIRED**. The
 remaining entry is NATIVE: actual rootless job identity, controller isolation,
@@ -48,12 +49,23 @@ agent-message items; all other tool-type counts and unknown counts are zero.
 The existing binary/helper hashes and no-setid staging were confirmed again.
 The diagnostic classification remains generic installation/ENOENT; the report
 does not establish the exact cause, command execution or a new containment pass.
-No earlier pass is revoked. Older authenticated commands remain on hold;
-only the separately reviewed r9 consolidated experiment is now proposed.
+No earlier pass is revoked. Older authenticated commands remain on hold.
 
-Provenance: owner-supplied r6, r7 and r8 report.json and summary.txt, with each
+The actual **r9 Ubuntu report** now has **1 PASS and 2 MANUAL_REQUIRED**. B00
+credits all eleven model-free backend controls. The later authenticated-stage
+process exited zero and completed a turn, but emitted no command events, two
+agent messages and one CLI diagnostic item. The normal dotenv absence guard
+passed, version/flags and existing executable/helper digests were confirmed,
+and helper setid bits remained absent. G01 remains MANUAL_REQUIRED with
+authentication not_established. The generic ENOENT cannot identify the failing
+component: the old classifier pooled stderr and typed diagnostic messages.
+Neither a model-backed command nor a post-authenticated-stage canary verdict
+is established by this report. B00's preflight result stays credited. NATIVE
+remains MANUAL_REQUIRED and native_execution_enabled is false. Do not rerun r9.
+
+Provenance: owner-supplied r6, r7, r8 and r9 report.json and summary.txt, with each
 scope and reported revision retained separately. Their hashes and safe observations are
-recorded in M2_Gap_Probe_Verification.json. These are owner-reported runtime
+recorded in M2_Gap_Probe_Verification.json and M2_Startup_Evidence.json. These are owner-reported runtime
 evidence, not a signed runtime attestation or authorization grant. Earlier
 P04/F03 and C04 provenance is the owner's correction and recorded conversation;
 the saved report(3).json predates those results. No missing raw artifact turns
@@ -64,7 +76,7 @@ identifiers, auth contents or raw command logs are needed in this ledger.
 
 | Gate | What remains |
 | --- | --- |
-| Authenticated high-level command profile | The raw-helper and standalone named-profile/configuration paths have scoped Ubuntu passes. Still establish the normal authenticated client's exec/unified-tool command path with the reviewed HOME/alias, environment and network restrictions. r6/r7 observed no commands. The r9 consolidated trial requires a model-free execution-backend preflight and dotenv metadata guard before one separately approved turn. It is not yet Ubuntu-tested. |
+| Authenticated high-level command profile | The raw-helper, standalone named profile and r9 model-free execution backend have scoped Ubuntu passes. The later r9 authenticated stage still observed no command, as in r6/r7. Resolve the selected tool runtime and trusted dependency packaging before proposing another authenticated trial. A B00 pass does not certify that higher-level path. |
 | Complete credential boundary | Inventory the final client's bootstrap/config/auth surface and alternate access paths without reading real secrets. A synthetic environment-marker denial is not proof that every real credential is absent. The normal authenticated client can load bootstrap state and may refresh its login. |
 | Complete network boundary | The direct namespace/route observations passed. Still establish the final worker's host/controller/LAN/tailnet/socket isolation and reviewed model-client transport; a command permission profile does not itself constrain all client service traffic. |
 | Controller and identity separation | Establish the actual job identity, exposed mounts/environment/sockets and inability to access the controller journal/publisher credentials. Existing fixture isolation remains credited. |
@@ -82,8 +94,9 @@ credit for P04/F03 or the successful C04/direct-helper/named-profile subchecks.
 Do not rerun M0, launcher metadata inspection, the completed r6 direct-helper
 test or the completed r8 named-profile test. The [probe guide](M2_Laptop_Gap_Probe.md)
 now records the r8 command as historical evidence, not a new request. The
-[r9 startup guide](M2_Startup_Check.md) supplies one new consolidated command
-after review; older authenticated commands remain on hold.
+[r9 startup guide](M2_Startup_Check.md) now records a completed trial, not a new
+command request. Its model-free backend pass need not be repeated. All older
+authenticated commands remain on hold; no new laptop run is requested.
 The remaining diagnostic boundary is authenticated client bootstrap and the
 exec/unified-tool path. The standalone profile pass alone cannot identify or
 repair the earlier ENOENT cause; helper aliases, added runtime read roots,
@@ -102,9 +115,11 @@ Normal arg0 startup loads Codex dotenv before exec parses ignore-user-config.
 r9 refuses the authenticated stage if that file is present or its metadata is
 unavailable, without opening or changing it. An absence check is point-in-time;
 it does not defeat a compromised same-UID environment or establish the full
-client credential inventory. B00, if obtained on Ubuntu, will cover only its
-explicit raw backend policy, not named-profile/managed-requirement compilation
-or worker enrollment. No r9 Ubuntu pass is recorded yet.
+client credential inventory. The obtained B00 pass covers only its explicit
+raw backend policy, not named-profile/managed-requirement compilation or worker
+enrollment. The [current investigation](M2_Startup_Investigation.md) identifies
+the tool's missing Code Mode host staging, but does not attribute the old
+ENOENT to it or silently copy/enable another runtime.
 
 ## Earlier startup investigation, retained with its limits
 

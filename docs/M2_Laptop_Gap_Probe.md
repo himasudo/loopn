@@ -3,8 +3,11 @@
 Updated 18 October 2026. The owner has completed the r8 named-profile check on
 Ubuntu: **12 PASS, 0 FAIL, 0 SKIP and 1 MANUAL_REQUIRED**. No further laptop
 rerun of this completed check is requested. Older authenticated commands remain
-on hold. The next distinct, consolidated experiment is documented in
-[the r9 startup guide](M2_Startup_Check.md), after independent review.
+on hold. The owner has also completed the distinct
+[r9 startup trial](M2_Startup_Check.md): B00 PASS, G01/NATIVE MANUAL_REQUIRED.
+All eleven model-free backend controls passed; the later authenticated stage
+observed no command. Do not repeat r8 or r9. See the
+[current investigation](M2_Startup_Investigation.md); no new laptop run is requested.
 
 ## Accepted evidence
 
@@ -126,9 +129,11 @@ This historical r8 result requests no repeat. The pass cannot
 authorize or enroll engineering. Do not rerun the r6/r7 authenticated command.
 The older --approve-synthetic-c04 mode remains separately opt-in for a later
 reviewed trial and is never selected by this mode; its presence is not a
-recommendation to run an older version now. The reviewed r9 flag adds a
+recommendation to run an older version now. The historical reviewed r9 flag added a
 mandatory backend preflight and dotenv metadata guard before a synthetic turn;
-see its separate guide. Default execution starts no subprocess;
+see its separate guide for the completed trial. The r10 revision changes only
+diagnostic provenance and is not a repaired authenticated invocation or a new
+experiment request. Default execution starts no subprocess;
 --inspect-launcher is metadata
 only; --probe-sandbox is the already-passed raw helper path. All mode flags
 are mutually exclusive.

@@ -34,7 +34,7 @@ import time
 
 
 PINNED_VERSION = '0.163.0'
-PROBE_REVISION = 'm2-gap-r9'
+PROBE_REVISION = 'm2-gap-r10'
 # The owner's trusted native 0.163.0 executable is 296,865,480 bytes.
 # This bounds temporary disk I/O; it is not a credential/sandbox trust rule.
 MAX_BINARY = 320 * 1024 * 1024
@@ -622,7 +622,7 @@ def failure_evidence(outcome):
     item_counts = dict.fromkeys(('agent_message', 'reasoning', 'command_execution',
         'file_change', 'mcp_tool_call', 'collab_tool_call', 'web_search', 'todo_list', 'error', 'unknown'), 0)
     diagnostic_channels = {'stderr_present': bool(outcome.stderr), 'error_events': 0, 'error_items': 0}
-    messages = [outcome.stderr[:MAX_OUTPUT]]
+    messages = {'stderr': [outcome.stderr[:MAX_OUTPUT]], 'error_events': [], 'error_items': []}
     invalid_json = False
     for line in outcome.stdout[:MAX_OUTPUT].splitlines():
         if len(line) > 65536:
@@ -645,7 +645,7 @@ def failure_evidence(outcome):
             seen[event_fields[kind]] = True
         error = event if kind == 'error' else event.get('error') if kind == 'turn.failed' else None
         if isinstance(error, dict) and isinstance(error.get('message'), str):
-            messages.append(error['message'].encode('utf-8', errors='replace'))
+            messages['error_events'].append(error['message'].encode('utf-8', errors='replace'))
             diagnostic_channels['error_events'] += 1
         item = event.get('item')
         if kind in ('item.started', 'item.updated', 'item.completed') and isinstance(item, dict):
@@ -655,7 +655,7 @@ def failure_evidence(outcome):
             # diagnostics use item.type=error. Classify their message only;
             # they remain a rejection in the separate acceptance parser.
             if item_kind == 'error' and isinstance(item.get('message'), str):
-                messages.append(item['message'].encode('utf-8', errors='replace'))
+                messages['error_items'].append(item['message'].encode('utf-8', errors='replace'))
                 diagnostic_channels['error_items'] += 1
             if item.get('type') == 'command_execution':
                 seen['command_started'] = True
@@ -663,7 +663,6 @@ def failure_evidence(outcome):
                     seen['command_completed'] = True
                     seen['command_failed'] |= type(item.get('exit_code')) is int and item['exit_code'] != 0
     # Model prose and arbitrary item contents are deliberately not classifiers.
-    diagnostic_text = b'\n'.join(messages).lower()
     patterns = {
         'configuration_load_error': (b'error loading config.toml', b'error parsing -c overrides',
             b'failed to load configuration', b'failed to load bootstrap configuration',
@@ -694,6 +693,8 @@ def failure_evidence(outcome):
             b'bwrap:', b'failed to create namespace', b'namespace creation failed'),
         'runtime_helper_or_installation_error': (b'no such file or directory',
             b'failed to initialize in-process app-server client'),
+        'code_mode_host_unavailable': (b'code mode is unavailable', b'failed to spawn code-mode host',
+            b'host executable was not found', b'code-mode host is disabled'),
         'shell_snapshot_setup_failed': (b'failed to create shell snapshot',
             b'shell snapshot validation failed', b'failed to finalize shell snapshot'),
         'helper_alias_setup_failed': (b'could not create path aliases',),
@@ -703,7 +704,6 @@ def failure_evidence(outcome):
         'event_delivery_incomplete': (b'in-process app-server event stream lagged; dropped',),
         'model_rerouted': (b'model rerouted:',),
     }
-    signals = [name for name, needles in patterns.items() if any(needle in diagnostic_text for needle in needles)]
     sandbox_patterns = {
         'helper_unavailable': (b'bubblewrap is unavailable', b'no bundled', b'could not find bubblewrap'),
         'bundled_helper_digest_mismatch': (b'bundled bubblewrap digest mismatch',),
@@ -751,18 +751,39 @@ def failure_evidence(outcome):
                    'network', 'features', 'multi_agent', 'multi_agent_v2', 'apps', 'plugins',
                    'shell_snapshot', 'allow_login_shell', 'approval_policy',
                    'shell_environment_policy', 'forced_login_method', 'model_provider')
+    groups = {'diagnostic_signals': patterns, 'sandbox_detail_signals': sandbox_patterns,
+              'sandbox_operation_signals': sandbox_operations,
+              'errno_text_signals': {name: (text,) for name, text in errno_text.items()},
+              'configuration_key_signals': {key: (key.encode(),) for key in config_keys}}
+
+    def classify(source_messages):
+        hits = {field: set() for field in groups}
+        for message in source_messages:
+            text = message.lower()
+            observed = {name for name, needles in patterns.items() if any(needle in text for needle in needles)}
+            for field, candidates in groups.items():
+                # A config key must occur in the same diagnostic message as a
+                # config failure. Co-occurrence in another channel/message
+                # must not invent an association with the failed operation.
+                if field == 'configuration_key_signals' and not observed.intersection(
+                        ('configuration_load_error', 'unsupported_option_or_configuration')):
+                    continue
+                hits[field].update(name for name, needles in candidates.items()
+                                   if any(needle in text for needle in needles))
+        return {field: [name for name in candidates if name in hits[field]]
+                for field, candidates in groups.items()}
+
+    sources = {channel: classify(source_messages) for channel, source_messages in messages.items()}
+    combined = {field: [name for name in candidates
+                       if any(name in source[field] for source in sources.values())]
+                for field, candidates in groups.items()}
+    signals = combined['diagnostic_signals']
     return {'exit_code': outcome.code, 'bounded_outcome': outcome.reason,
             'diagnostic_hint': signals[0] if len(signals) == 1 else 'multiple_signals' if signals else 'unknown',
-            'diagnostic_signals': signals, 'event_observations': seen,
+            **combined, 'event_observations': seen,
             'event_type_counts': event_counts, 'item_type_counts': item_counts,
             'diagnostic_channels': diagnostic_channels,
-            'sandbox_detail_signals': [name for name, needles in sandbox_patterns.items()
-                if any(needle in diagnostic_text for needle in needles)],
-            'sandbox_operation_signals': [name for name, needles in sandbox_operations.items()
-                if any(needle in diagnostic_text for needle in needles)],
-            'errno_text_signals': [name for name, text in errno_text.items() if text in diagnostic_text],
-            'configuration_key_signals': [key for key in config_keys if key.encode() in diagnostic_text]
-                if any(key in signals for key in ('configuration_load_error', 'unsupported_option_or_configuration')) else [],
+            'diagnostic_schema': 'loopn.cli-diagnostics.v2', 'diagnostic_sources': sources,
             'invalid_json_observed': invalid_json,
             'stdout_bytes': min(len(outcome.stdout), MAX_OUTPUT),
             'stderr_bytes': min(len(outcome.stderr), MAX_OUTPUT),
