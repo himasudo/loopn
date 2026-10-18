@@ -1,7 +1,8 @@
 # M2 laptop gap probe
 
-Updated 18 October 2026. Further authenticated retries are on hold while the
-command/configuration path is isolated. No real agent is run by the next check.
+Updated 18 October 2026. The owner has completed the r8 named-profile check on
+Ubuntu: **12 PASS, 0 FAIL, 0 SKIP and 1 MANUAL_REQUIRED**. No further laptop
+command is currently requested. Authenticated retries remain on hold.
 
 ## Accepted evidence
 
@@ -9,17 +10,25 @@ command/configuration path is isolated. No real agent is run by the next check.
 - The actual Ubuntu r6 direct helper passed all 11 scoped checks: the fixed
   payload, positive read, HOME/nested and alias denial, private network
   namespace/routes, route-selection denial and unchanged synthetic canaries.
+- The actual Ubuntu r8 named-profile run passed P00 and all 11 synthetic
+  controls, including the client-only environment marker. The command ran
+  through the standalone profile/configuration compiler with managed
+  requirements and empty temporary HOME/CODEX_HOME; no login/model session
+  was attempted. Its remaining entry is NATIVE. Executable/helper hashes
+  match prior runs, with no staged helper setid bits.
 - The authenticated r6 and r7 attempts remain inconclusive. r7 confirms one CLI
   diagnostic item and two agent messages, zero command executions, a completed
   turn and a generic installation/ENOENT signal. No unexpected tool type was
   observed. The exact native cause remains unconfirmed.
 
 Overall C04 is PARTIAL. Native execution and automatic merging remain disabled.
-Do not rerun M0, launcher inspection or the passed direct-helper check.
+Do not rerun M0, launcher inspection, the passed direct-helper check or r8's
+named-profile check. See [the security ledger](M2_Security_Evidence.md).
 
-## One new authentication-free check, after review
+## Completed authentication-free check (historical command)
 
-Download and review m2_laptop_gap_probe_r8.py. Then run once:
+The owner already ran the reviewed r8 script with this command. It is retained
+for provenance; **do not run it again**:
 
 ~~~bash
 python3 m2_laptop_gap_probe_r8.py --probe-profile --output-dir loopn-m2-profile-results-r8
@@ -77,13 +86,17 @@ No software is installed, firewall/VPN/system security policy changed, service
 exposed, paid resource provisioned, repository code executed, PR merged or EPYC
 benchmark started. There is no automatic retry or transition to a model session.
 
-## Share only two files
+## Evidence already received
+
+The owner supplied both files below. No replacement upload or raw logs are
+requested. Artifact hashes and check statuses are recorded in
+M2_Gap_Probe_Verification.json.
 
 - loopn-m2-profile-results-r8/report.json
 - loopn-m2-profile-results-r8/summary.txt
 
-A complete scoped success has P00 and all 11 synthetic controls PASS;
-NATIVE stays MANUAL_REQUIRED. A launch/configuration failure stays explicit,
+The supplied result has P00 and all 11 synthetic controls PASS;
+NATIVE stays MANUAL_REQUIRED. A launch/configuration failure would stay explicit,
 and an observed denied-control leak is FAIL. A zero script exit means a report
 was produced, not that every gate passed. Report labels distinguish command
 completion from each security observation.
@@ -95,18 +108,24 @@ auth/config files, environment, device addresses or account identifiers.
 
 ## What this does not establish
 
-A scoped pass establishes only this standalone named-profile/compiler and
+This scoped pass establishes only the standalone named-profile/compiler and
 command-environment path. It does not prove the normal authenticated client's
 bootstrap/dotenv/credential inventory, exec's agent/unified-tool startup,
 reviewed model transport, final rootless job identity, controller/journal/
 publisher/socket separation, independent native verification, exact checkout/CI,
 cgroup descendants, sleep/reboot recovery or M2's supervised PR exit.
 
-This is the next diagnostic before considering another authenticated trial;
-passing it cannot itself authorize or enroll engineering. Do not rerun the
-r6/r7 authenticated command. The older --approve-synthetic-c04 mode remains
-separately opt-in for a later reviewed trial, and is never selected by this
-mode. Default execution starts no subprocess; --inspect-launcher is metadata
+The environment result concerns one synthetic marker, not an inventory of
+real secrets. The pass does not identify the cause of the earlier authenticated
+ENOENT or establish that the r8 helper/PATH hardening repaired it. Client
+bootstrap and exec/unified-tool startup are the remaining distinct path.
+
+No further local experiment is requested by this update. The pass cannot
+authorize or enroll engineering. Do not rerun the r6/r7 authenticated command.
+The older --approve-synthetic-c04 mode remains separately opt-in for a later
+reviewed trial and is never selected by this mode; its presence is not a
+recommendation to run it now. Default execution starts no subprocess;
+--inspect-launcher is metadata
 only; --probe-sandbox is the already-passed raw helper path. All mode flags
 are mutually exclusive.
 

@@ -22,24 +22,23 @@ publication. See [M2 scope and gates](docs/M2.md) and the
 P04/F03 already passed on the Ubuntu laptop. The owner's r6 direct sandbox run
 also passed all 11 scoped checks: the fixed payload, synthetic read/denial and
 alias controls, private network namespace/routes and unchanged host canaries.
-C04 remains partially verified because this run used no authentication or model
-client. The [security ledger](docs/M2_Security_Evidence.md) preserves those
-completed checks. The subsequent authenticated r6 turn completed without an
-observed command; it remains inconclusive. The r7 reporter now preserves safe
-event/item-type counts and typed CLI diagnostic categories without accepting
-them as passes. Its authenticated synthetic profile explicitly disables login
-shells, snapshots and unnecessary app/plugin/multi-agent surfaces. See the
-[single opt-in trial](docs/M2_Laptop_Gap_Probe.md), after review. Do not repeat
-M0, launcher inspection or the successful direct sandbox run. Neither the
-report nor a synthetic trial enables the native worker.
+The owner's subsequent Ubuntu r8 named-profile run has **12 PASS, 0 FAIL,
+0 SKIP and 1 MANUAL_REQUIRED**. It establishes the standalone configuration
+compiler and synthetic command-environment path, including HOME/nested/alias
+denial, private network/route observations and unchanged canaries. A synthetic
+client marker was absent; this does not inventory real credentials. It used
+empty temporary HOME/CODEX_HOME, file-only credential storage, managed
+requirements and no login/model session. The remaining entry is NATIVE.
 
-The latest Ubuntu r7 result confirms a CLI diagnostic item, two agent messages
-and no command execution. Its ENOENT cause remains unresolved. Further
-authenticated retries are on hold. The r8 tool adds an authentication-free
-named-profile/compiler and environment check using a fixed command, empty
-temporary HOME/CODEX_HOME, file-only credential storage and managed requirements.
-It exercises a layer the successful raw-helper check bypassed. No model session
-is requested, and its outcome cannot establish authenticated exec acceptance.
+C04 remains PARTIAL. Authenticated r6/r7 turns completed without an observed
+command; r7 confirms one CLI diagnostic item, two agent messages and no
+unexpected tool types. The ENOENT cause remains unresolved. The r8 profile pass
+does not establish authenticated exec/unified-tool startup or the final worker
+boundary. Further authenticated retries are on hold. The
+[security ledger](docs/M2_Security_Evidence.md) and
+[probe status](docs/M2_Laptop_Gap_Probe.md) preserve these scopes. No laptop
+rerun is currently requested. Do not repeat M0, launcher inspection, r6 direct
+helper or r8 named-profile checks. No report enables the native worker.
 
 Run the complete offline batch from the repository root on Python 3.11+:
 

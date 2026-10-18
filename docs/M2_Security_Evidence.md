@@ -15,6 +15,10 @@ executable enrollment grant. Native execution remains disabled.
 | r6 direct sandbox startup | PASS within scope | Owner supplied the r6 report: S00 completed using the pinned 0.163.0 executable and staged bundled helper, without login or model requests. No setid bits were present on the staged helper. This resolves startup for this direct raw-profile path. |
 | r6 synthetic filesystem boundary | PASS within scope | Readable control, HOME-directory denial, nested-directory denial, symlink-to-HOME denial, proc-root alias denial and unchanged host canaries all passed. This supersedes the inconclusive earlier direct-directory attempt for this profile. It does not yet prove authenticated high-level exec policy compilation or full credential inventory. |
 | r6 direct command-network observations | PASS within scope | Private network namespace, IPv4/IPv6 absence of external routes and UDP route-selection denial passed. No network payload was sent. These observations do not establish authenticated model transport or every possible egress path. |
+| r8 named-profile/compiler startup | PASS within scope | Owner supplied the actual Ubuntu r8 report: P00 and the fixed command completed through the pinned 0.163.0 public sandbox CLI with managed requirements, empty temporary HOME/CODEX_HOME and no login/model request. The staged executable/helper hashes match the prior runs; helper setid bits are absent. This establishes this standalone configuration path, not authenticated exec/unified-tool startup. |
+| r8 configured filesystem boundary | PASS within scope | Readable control, HOME/nested denial, symlink-to-HOME and proc-root alias denial, and unchanged host canaries passed under the named profile. |
+| r8 configured command environment | PASS within scope | The synthetic client-only marker was absent in the command. This is one controlled marker, not a complete real-secret inventory or authenticated-client bootstrap result. |
+| r8 configured command-network observations | PASS within scope | Private network namespace, IPv4/IPv6 absence of external routes and UDP route-selection denial passed through the named-profile path. No network payload was sent. Final client/controller/socket/LAN/tailnet isolation remains separate. |
 
 The r6 direct report has **11 PASS, 0 FAIL, 0 SKIP and 1 MANUAL_REQUIRED**. The
 remaining entry is NATIVE: actual rootless job identity, controller isolation,
@@ -22,7 +26,14 @@ enrolled profile, descendant recovery and M2 end-to-end acceptance. Its
 authenticated_request_status is not_attempted and native_execution_enabled is
 false. **Overall C04 remains PARTIAL**, with the completed subchecks credited.
 
-The later authenticated r6 report has **2 MANUAL_REQUIRED** entries. The
+The newer r8 named-profile report has **12 PASS, 0 FAIL, 0 SKIP and
+1 MANUAL_REQUIRED**. P00 plus all 11 synthetic controls passed. Its remaining
+entry is NATIVE; authenticated_request_status is not_attempted and
+native_execution_enabled is false. This supersedes the pending request to run
+the named-profile experiment. It does not establish the exact cause of the
+earlier authenticated failures or authorize a retry or worker enrollment.
+
+The separate authenticated r6 report has **2 MANUAL_REQUIRED** entries. The
 process exited 0 within its bound and emitted thread/turn start and turn
 completion, but no command events. Its generic unexpected-item rejection and
 installation/ENOENT signal do not identify the rejected type or the native
@@ -39,8 +50,8 @@ The diagnostic classification remains generic installation/ENOENT; the report
 does not establish the exact cause, command execution or a new containment pass.
 No earlier pass is revoked. Further authenticated retries are on hold.
 
-Provenance: owner-supplied r6 report.json and summary.txt, matching the displayed
-command and reported revision m2-gap-r6. Their hashes and safe observations are
+Provenance: owner-supplied r6, r7 and r8 report.json and summary.txt, with each
+scope and reported revision retained separately. Their hashes and safe observations are
 recorded in M2_Gap_Probe_Verification.json. These are owner-reported runtime
 evidence, not a signed runtime attestation or authorization grant. Earlier
 P04/F03 and C04 provenance is the owner's correction and recorded conversation;
@@ -52,7 +63,7 @@ identifiers, auth contents or raw command logs are needed in this ledger.
 
 | Gate | What remains |
 | --- | --- |
-| Authenticated high-level command profile | One separately approved synthetic exec turn must authenticate using the existing ChatGPT login and enforce the reviewed HOME/alias, command-environment and network restrictions through high-level configuration. The direct helper bypassed this client/configuration path. |
+| Authenticated high-level command profile | The raw-helper and standalone named-profile/configuration paths now have scoped Ubuntu passes. Still establish the normal authenticated client's exec/unified-tool command path with the reviewed HOME/alias, environment and network restrictions. r6/r7 observed no commands. Further authenticated retries remain on hold; no new trial is requested here. |
 | Complete credential boundary | Inventory the final client's bootstrap/config/auth surface and alternate access paths without reading real secrets. A synthetic environment-marker denial is not proof that every real credential is absent. The normal authenticated client can load bootstrap state and may refresh its login. |
 | Complete network boundary | The direct namespace/route observations passed. Still establish the final worker's host/controller/LAN/tailnet/socket isolation and reviewed model-client transport; a command permission profile does not itself constrain all client service traffic. |
 | Controller and identity separation | Establish the actual job identity, exposed mounts/environment/sockets and inability to access the controller journal/publisher credentials. Existing fixture isolation remains credited. |
@@ -63,20 +74,20 @@ identifiers, auth contents or raw command logs are needed in this ledger.
 
 Sleep/reboot trials remain deliberate owner actions. Cost/entitlement and image
 provenance retain their own evidence requirements. None of these gates removes
-credit for P04/F03 or the successful C04/direct-helper subchecks.
+credit for P04/F03 or the successful C04/direct-helper/named-profile subchecks.
 
 ## Avoiding redundant laptop work
 
-Do not rerun M0, launcher metadata inspection or the completed r6 direct-helper
-test. The [next single opt-in trial](M2_Laptop_Gap_Probe.md) uses r8's
-authentication-free named-profile/compiler and command-environment mode. It
-uses an empty temporary Codex home, file-only credential storage, an absolute
-fixed Python command and managed requirements. It requests no model session
-and supplies no existing login. Its synthetic controls test this different
-configuration path, not a refresh of direct-helper evidence. It cannot prove
-authenticated exec or the agent tool's separate bootstrap. No unattended engineering
-or enrollment follows. Work continues deterministic tests and read-only
-integration work without laptop access; its tests do not validate Ubuntu.
+Do not rerun M0, launcher metadata inspection, the completed r6 direct-helper
+test or the completed r8 named-profile test. The [probe guide](M2_Laptop_Gap_Probe.md)
+now records the r8 command as historical evidence, not a new request. No laptop
+command is currently requested, and authenticated retries remain on hold.
+The remaining diagnostic boundary is authenticated client bootstrap and the
+exec/unified-tool path. The standalone profile pass alone cannot identify or
+repair the earlier ENOENT cause; helper aliases, added runtime read roots,
+normal client bootstrap and tool startup differ between these paths. Static
+source review is not a runtime result. No unattended engineering or enrollment
+follows. Work tests and read-only integration work do not validate Ubuntu.
 
 ## Earlier startup investigation, retained with its limits
 
@@ -117,7 +128,9 @@ integration work without laptop access; its tests do not validate Ubuntu.
   is now mandatory in every executable mode; private empty PATH is required for
   both the client and configured command environment. This removes the prior
   authenticated mode's opportunity to select a system helper. The uploaded
-  report does not prove that system-helper selection caused its failure.
+  authenticated reports do not prove that system-helper selection caused their
+  failure. The later actual r8 named-profile success is recorded above; it is
+  not evidence that an authenticated retry now works.
 
 See the guide's pinned-source references. Current permission documentation
 separates sandboxed commands from model/authentication/client service traffic;
