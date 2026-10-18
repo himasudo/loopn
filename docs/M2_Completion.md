@@ -13,22 +13,27 @@ child launcher/watchdog, private pinned Podman/helper configuration, separate
 worker daemon composition, strict client configuration and an exact-head
 checkout observer are now implemented behind the closed gate. Actual identity,
 kernel/runtime compatibility and authentication are not enrolled. The existing
-453-test baseline is unchanged; the current offline batch has 482 passing tests.
+453-test baseline and all 482 tests from that increment are unchanged. The
+relay integration's current Work batch and provenance are recorded in
+[M2_Relay_Verification.json](M2_Relay_Verification.json).
 
 The [single Ubuntu acceptance procedure](M2_Ubuntu_Acceptance.md) is prepared
 for review, with explicit readiness prerequisites. It is not a request to run
-another probe. In particular the authenticated outer client/network execution
-and source-return path still need integration before a runnable consolidated
-trial can be supplied. No constructor, report or unit template enables native
+another probe. The relay increment now connects the native outer client,
+isolated Code Mode host, durable agent IPC and stopped-source return to the
+existing verifier/publisher/CI pipeline. Actual final-image authentication,
+token refresh, tool denial and recovery remain unaccepted. No constructor,
+report or unit template enables native
 execution. Existing P04/F03 and scoped C04/runtime evidence remain unchanged.
 
-The remaining model-routing implementation reaches an architecture decision:
-[ADR 001](ADR_001_Model_Egress.md) proposes a credentialless, private Unix-socket
-relay with no ordinary client network route. The alternative is direct rootless
-client egress with greater reliance on the inner sandbox. The additional trusted
-relay is proposed for owner review before authentication is wired into it;
-neither choice is silently enrolled. Implementation, installation and supervised
-trial authorization are distinct. No new laptop test is requested.
+[ADR 001](ADR_001_Model_Egress.md) is **approved for implementation**. Its
+credentialless private Unix relay is implemented with exact ChatGPT model/auth
+destinations, validated numeric dialing and opaque end-to-end TLS. The outer
+client has no direct route. Commands and Code Mode require actual namespace
+and file/socket denial, with hooks/browser/plugin paths disabled. No direct
+or paid API fallback exists. See [relay integration](M2_Model_Relay.md) for
+interfaces, fault handling and compatibility limits. Installation/login/native
+trial authorization is still separate. No new laptop test is requested.
 
 ## Inventory is complete
 
@@ -67,9 +72,10 @@ acceptance. No new laptop command is requested.
 | Independent verification and native publication | Export the exact stopped/frozen tree into the reviewed offline verifier; connect its observed receipt to the repository-scoped publisher, durable intents/reconciliation and trusted exact-revision checkout/CI collection. Keep credentials in the trusted broker and enforce current phase/policy authority. | Final verifier isolation, repository-limited credential enrollment and actual revision/workflow/check identities. Work fixtures cannot enroll these components. No paid API or infrastructure fallback. |
 | Supervised M2 exit task | Prepare one bounded task and its reviewed execution/verification profile. Use the integrated path rather than another standalone diagnostic fixture. | One supervised task yields a reviewable PR whose published tree is the independently verified tree, with complete exact-revision CI and no credential exposure or merge. This is the approved M2 exit criterion. |
 
-Remaining work within those blocks is native identity/runtime enrollment,
-actual cgroup/kernel acceptance, authenticated model-client/command execution
-and source return, and production checkout/publisher enrollment. The controller pipeline and worker source/IO
+Remaining work within those blocks is native identity/runtime/image enrollment,
+scoped supervised admission and actual cgroup/kernel/authenticated model,
+refresh, command and Code Mode acceptance, plus production checkout/publisher
+enrollment. Native source return is now connected, not accepted. The controller pipeline and worker source/IO
 connections no longer need to be replaced by more standalone feasibility
 probes. Native cleanup still cannot issue a stop receipt from absence or CLI
 exit; a cgroup-bound profile requires its owned kernel-scope receipt. The integrated Work fixture is explicitly simulated; it does not close

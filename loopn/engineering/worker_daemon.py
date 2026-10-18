@@ -26,6 +26,33 @@ from .worker_process import PodmanProcessPolicy, WorkerPodmanTransport
 from .workspace import PathPolicy
 
 
+def decode_client_setup(raw, binding, jobs, cgroups, process, profiles):
+    """Optional private native client enrollment; no report/flag grants launch."""
+    from .client_boundary import ClientBoundary
+    from .native_policy import CodexClientPolicy
+    from .relay import RelayPolicy
+    from .runtime import RuntimeArtifact, RuntimeManifest
+    if not isinstance(raw, bytes) or not 1 <= len(raw) <= 32768: raise BoundaryError('bounded private client policy required')
+    value = strict_json(raw)
+    if (not isinstance(value, dict) or set(value) != {'schema','client','relay','paths','helper_digest','runtime_manifest'}
+            or value['schema'] != 'loopn.native-client.v1'):
+        raise BoundaryError('exact private native client policy required')
+    try:
+        relay = dict(value['relay']); relay['hosts'] = tuple(relay['hosts'])
+        relay, client = RelayPolicy(**relay), CodexClientPolicy(**value['client'])
+        document = value['runtime_manifest']
+        manifest = RuntimeManifest(document['cli_version'], document['architecture'], tuple(
+            RuntimeArtifact(**{k:v for k,v in item.items() if k != 'output_path'}) for item in document['artifacts']))
+        if encode(manifest.document) != encode(document): raise BoundaryError('native runtime manifest has changed fields')
+        boundary = ClientBoundary(binding, client, relay, jobs, cgroups.identity, process.identity,
+                                  **value['paths'], helper_digest=value['helper_digest'])
+        if manifest.identity != client.runtime_digest or any(p.native_client_digest != boundary.identity
+                or p.codex_policy_digest != client.identity or p.runtime_bundle_digest != manifest.identity for p in profiles):
+            raise BoundaryError('client/runtime differs from enrolled repository policies')
+        return boundary, manifest
+    except (TypeError, KeyError, AttributeError): raise BoundaryError('invalid private native client policy fields') from None
+
+
 def decode_profile(raw):
     if not isinstance(raw, dict): raise BoundaryError('typed local repository policy required')
     try:
@@ -37,7 +64,7 @@ def decode_profile(raw):
             CIPolicy(tuple(RequiredJob(**r) for r in ci['required']), ci['max_age_seconds']),
             CommitAuthor(**raw['commit_author']) if raw['commit_author'] is not None else None,
             **{key: raw[key] for key in ('runtime_bundle_digest', 'job_policy_digest', 'worker_binding_digest',
-                'worker_process_digest', 'cgroup_policy_digest', 'codex_policy_digest', 'checkout_contract_digest') if key in raw})
+                'worker_process_digest', 'cgroup_policy_digest', 'codex_policy_digest', 'checkout_contract_digest', 'native_client_digest') if key in raw})
         if encode(profile.document) != encode(raw): raise BoundaryError('local repository policy has unsupported/changed fields')
         return profile
     except (TypeError, KeyError, ValueError):
@@ -120,6 +147,7 @@ def serve(service, listener):
 def main(argv=None):
     parser = argparse.ArgumentParser(description='Loopn separate worker; no native execution enrollment is available.')
     parser.add_argument('--config', required=True)
+    parser.add_argument('--client-config')
     args = parser.parse_args(argv)
     ledger = listener = None
     try:
@@ -132,6 +160,18 @@ def main(argv=None):
         scopes = CgroupRegistry(ledger, kernel)
         transport = WorkerPodmanTransport(process, scopes=scopes, identity=identity)
         service = WorkerService(ledger, profiles, jobs, PodmanBackend(transport), binding=binding, generation=generation, scopes=scopes)
+        if args.client_config is not None:
+            from .agent import WorkerAgent
+            from .agent_process import NativeAgentProcess
+            from .agent_rpc import AgentService, WorkerRouter
+            target = Path(args.client_config)
+            parent = _directory(target.parent, private=True)
+            try: raw = _read(parent, target.name, 32768, time.monotonic() + 10)
+            finally: os.close(parent)
+            boundary, manifest = decode_client_setup(raw, binding, jobs, cgroups, process, profiles)
+            native = NativeAgentProcess(transport, boundary, manifest, source_root=Path(__file__).resolve().parent)
+            agent = WorkerAgent(ledger, boundary, profiles, scopes, native, b'')
+            service = WorkerRouter(service, AgentService(agent))
         listener = inherited_listener(binding)
         serve(service, listener)
         return 0

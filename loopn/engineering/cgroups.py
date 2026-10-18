@@ -264,6 +264,22 @@ class KernelCgroups:
             raise
         finally: os.close(fd)
 
+    def require_member(self, ident, pin):
+        """Verify a trusted relay child inherited its already-owned driver leaf."""
+        require_native_execution()
+        root = _directory(self.policy.root, private=True)
+        try:
+            _cgfs(root)
+            fd = os.open('loopn-' + opaque_id(ident), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=root)
+            try:
+                _cgfs(fd); info = os.fstat(fd)
+                if (info.st_uid != os.getuid() or info.st_mode & 0o077
+                        or {'boot': _boot(), 'device': info.st_dev, 'inode': info.st_ino} != pin
+                        or _self_group() != self.policy.path(ident).removeprefix('/sys/fs/cgroup') + '/driver'):
+                    raise BoundaryError('relay is not inside the pinned owned job scope')
+            finally: os.close(fd)
+        finally: os.close(root)
+
 
 @dataclass(frozen=True)
 class CleanupReceipt:

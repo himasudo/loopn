@@ -72,6 +72,9 @@ class OwnedJobs:
         c = self.controller
         with c.tx() as cursor:
             self.journal._bound(cursor, candidate.envelope, profile)
+            agent = cursor.execute('SELECT state FROM m2_agents WHERE attempt_id=?', (candidate.envelope.attempt_id,)).fetchone()
+            if agent is not None and agent['state'] != 'READY':
+                raise BoundaryError('independent verification cannot overlap an unreturned agent/relay')
             if candidate.policy.allowed != candidate.envelope.allowed_paths:
                 raise BoundaryError("candidate paths differ from the frozen phase")
             run = cursor.execute("SELECT simulated FROM m2_runs WHERE attempt_id=?", (plan.envelope.attempt_id,)).fetchone()

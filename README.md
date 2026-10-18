@@ -13,11 +13,11 @@ pinned Codex JSONL/report ingestion. Subsequent increments add exact-revision CI
 policy and a durable publication/reconciliation protocol with fixture transports.
 The read-only CI collector, advisory history importer and separately reviewed
 opt-in laptop feasibility tool bring the complete offline Work batch to
-**482 tests**, including all 40 unchanged
+**519 tests**, including all 40 unchanged
 M1 regressions. Native agent execution, verification and publication remain
 unavailable; recorded results cannot establish laptop security or authorize live
 publication. See [M2 scope and gates](docs/M2.md) and the
-[current Work verification record](docs/M2_Native_Boundary_Verification.json).
+[current Work verification record](docs/M2_Relay_Verification.json).
 
 The main adapter parser rejects typed CLI diagnostic/error items even when the
 process exits zero and the turn completes. Missing, malformed or unreviewed
@@ -104,16 +104,29 @@ The [consolidated Ubuntu acceptance procedure](docs/M2_Ubuntu_Acceptance.md) is
 prepared for review and explicitly **not ready to run**. Authenticated native
 client execution and enrollment remain open; no new diagnostic run is requested.
 
+The approved [ADR 001 relay](docs/ADR_001_Model_Egress.md) is now implemented
+behind the closed gate, together with an isolated Code Mode host, durable agent
+RPC, attached native client IO and stopped source return into the existing
+verifier/publisher/exact-CI pipeline. See [integration and recovery](docs/M2_Model_Relay.md).
+Only exact ChatGPT model/auth destinations are allowed; there is no direct
+network or paid API fallback. Hooks/browser/plugin paths are disabled. Local
+TLS forwarding and the full simulated agent-to-PR/CI path are tested; actual
+final-image authentication, refresh, every tool path, identities and cgroups
+still require separately authorized consolidated supervised acceptance.
+
 Run the complete offline batch from the repository root on Python 3.11+:
 
 ```bash
 python3 -m unittest discover -s tests -v
 ```
 
-No Python dependencies, credentials, sudo, network, containers or model calls
+No additional Python dependencies, credentials, sudo, external network, containers or model calls
 are required. The M2 Git-object comparison uses the installed system Git in
 disposable private fixtures. Verification command results are recorded fixtures;
 repository build/test commands are never executed by that adapter.
+The relay TLS fixture uses installed OpenSSL to create an ephemeral test
+certificate for anonymous Unix sockets; it is skipped explicitly if OpenSSL
+is unavailable. No real auth material is used or published.
 
 No automatic merging, paid API fallback, infrastructure provisioning, laptop
 security-policy change or EPYC test is implemented.

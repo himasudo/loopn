@@ -254,7 +254,20 @@ def require_job_arguments(ident, plan, arguments, row):
     opaque_id(ident)
     if row is None or row['plan'] != encode(plan.document):
         raise BoundaryError('native IO differs from its durable job subject')
-    _arguments(arguments)
+    from .agent import AgentPlan
+    if isinstance(plan, AgentPlan):
+        # A separate, locally recompiled client recipe. It never passes the
+        # verifier recipe's parser or admits caller-supplied flags.
+        if not isinstance(arguments, tuple) or len(arguments) < 3:
+            raise BoundaryError('typed agent IO recipe required')
+        if arguments[1] == 'create':
+            if arguments != plan.create_arguments(ident): raise BoundaryError('agent creation recipe differs')
+        elif arguments[1] == 'start':
+            if row['container_id'] is None or arguments != ('container', 'start', '--attach', '--interactive', row['container_id']):
+                raise BoundaryError('agent start requires exact attached IO')
+        else: _arguments(arguments)
+    else:
+        _arguments(arguments)
     kind = arguments[1]
     known = row['container_id']
     if kind == 'create':
@@ -361,7 +374,7 @@ class WorkerPodmanTransport:
             for fd in (events, kill, reader, writer, ready_read, ready_write):
                 if fd is not None: os.close(fd)
 
-    def _execute(self, arguments, *, ident=None, plan=None):
+    def _execute(self, arguments, *, ident=None, plan=None, attached=False):
         require_native_execution()  # cannot bypass by changing a fixture marker
         if os.getuid() != self.policy.binding.worker_uid or os.geteuid() != os.getuid():
             raise BoundaryError('separate rootless worker identity required')
@@ -371,11 +384,18 @@ class WorkerPodmanTransport:
         self.policy.require_configuration()
         opaque_id(ident)
         from .podman import JobPlan
-        if not isinstance(plan, JobPlan) or plan.simulated:
+        from .agent import AgentPlan
+        if not isinstance(plan, (JobPlan, AgentPlan)) or plan.simulated:
             raise BoundaryError('native IO requires the exact native job plan')
         row = self.scopes.ledger.db.execute('SELECT * FROM worker_jobs WHERE id=?', (ident,)).fetchone()
         require_job_arguments(ident, plan, arguments, row)
-        argv = _arguments(arguments)
+        if isinstance(plan, AgentPlan) and arguments[1] in ('create', 'start'):
+            if attached != (arguments[1] == 'start'):
+                raise BoundaryError('agent start requires its bounded attached transport')
+            argv = GLOBALS + arguments
+        else:
+            if attached: raise BoundaryError('only an agent may use attached IO')
+            argv = _arguments(arguments)
         launching = arguments[1] in ('create', 'start')
         if launching:
             self.scopes.launchable(ident, plan)
@@ -444,7 +464,7 @@ class WorkerPodmanTransport:
                 reader, writer = os.pipe2(os.O_CLOEXEC)
                 ack_read, ack_write = os.pipe2(os.O_CLOEXEC)
                 process = subprocess.Popen(('/proc/self/fd/' + str(interpreter), '-I', '-S', '-c', BLOCKED_EXEC,
-                    str(reader), str(binary), str(interpreter), str(membership), str(ack_write), *argv), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                    str(reader), str(binary), str(interpreter), str(membership), str(ack_write), *argv), stdin=subprocess.PIPE if attached else subprocess.DEVNULL, stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL, cwd=self.policy.home, env=self.policy.environment,
                     close_fds=True, pass_fds=(binary, interpreter, reader, membership, ack_write), start_new_session=True)
                 os.close(reader); reader = None
@@ -457,7 +477,9 @@ class WorkerPodmanTransport:
                     self.scopes.attach(ident, plan, process)
                     if os.write(writer, b'R') != 1: raise BoundaryError('launcher release was not sent')
                 except BaseException:
-                    _stop_cli(process); process.stdout.close(); raise
+                    _stop_cli(process); process.stdout.close()
+                    if process.stdin is not None: process.stdin.close()
+                    raise
                 finally:
                     os.close(writer); writer = None
             else:
@@ -467,7 +489,7 @@ class WorkerPodmanTransport:
                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                     cwd=self.policy.home, env=self.policy.environment, close_fds=True,
                     pass_fds=(binary,), start_new_session=True)
-            return _collect(process)
+            return process if attached else _collect(process)
         except (Exception, KeyboardInterrupt):
             raise BackendError('worker CLI outcome unavailable; reconciliation required') from None
         finally:

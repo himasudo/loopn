@@ -9,8 +9,9 @@ reports. It does not certify an installed laptop or authorize execution.
 controller, worker, independent verifier, publication and CI contracts fit the
 approved design. Several cross-component failure paths needed correction.
 Those corrections and dormant native containment are implemented in this
-increment. Authenticated model/command separation still has no enrolled native
-implementation. No M2 completion or unattended readiness is claimed.
+increment. The approved ADR 001 relay and native agent prefix are now connected
+in the subsequent relay increment described below, but not enrolled or accepted
+on the laptop. No M2 completion or unattended readiness is claimed.
 
 ## Frozen review scope
 
@@ -44,7 +45,7 @@ Historical diagnostic tools remain evidence tools, not the product runner.
 | --- | --- | --- |
 | Phase → attempt | Exact phase/policy/repository/base, current generation, dependency and attempt budget; one global slot | Existing M1/M2 checks retained. Verification deadlines now also stop at phase authorization expiry. Reports and M1 principal strings cannot enroll a native run. |
 | Attempt → worker | Kernel peer identity, enrolled repository/command/image, durable deduplication, no raw shell RPC | Binding substitution is now rejected at the connected service entry. New daemon checks real/saved UID/GID, supplementary groups and effective/permitted/ambient capabilities. Native IO rebinds arguments and targets to the worker journal. |
-| Runtime → client | Complete three-component runtime; configuration cannot widen authority | Existing observed hashes retained. A separate strict client compiler rejects project startup overrides and denies command reads of the client/auth area. It is not a runnable native agent adapter. |
+| Runtime → client | Complete three-component runtime; configuration cannot widen authority | Existing observed hashes retained. The relay increment connects strict policy, the isolated Code Mode host, actual native adapter and dedicated auth metadata checks behind the unchanged closed gate. Source alignment is not authenticated acceptance. |
 | Job → stop | Stop all owned descendants, fence future launch, then observe aggregate emptiness | New cgroup v2 custody, boot/inode checks, durable fencing and required cleanup receipts. Container absence and a dead CLI remain insufficient. Actual kernel behavior is unverified on the laptop. |
 | Source → verifier | Exact stopped/frozen bytes, no Git metadata/config execution, same tree for every command | SourceStore and verifier receipts retained. New GitHubSourceReader reconstructs the base tree from exact blobs with repository/ref rechecks and bounds; no clone, hooks, filters or source code is executed. |
 | Verifier → publisher | Every required command actually launched, exited zero and closed; exact candidate/tree/policy/provenance | Cgroup-bound profiles now require every durable stop receipt too. Existing publication intents/read-back and unknown-result rules retained. |
@@ -121,11 +122,11 @@ they are not silently deleted from a baseline.
 Auth preflight checks dedicated-directory/file metadata only. No token is read,
 copied, hashed or exported. A dedicated worker login is required; an owner-home
 mount or copied login is not a substitute. **An outer-network policy digest is
-not network enforcement.** The client compiler neither implements nor enrolls
-the model egress bridge or an authenticated native agent adapter. Mutable agent
-workspace/output return, model routing and the final stop-to-freeze handoff
-must be connected before an authenticated acceptance run is offered. This is
-a remaining implementation boundary, not a failed old C04 result.
+not network enforcement.** At PR #14 these were remaining implementation
+boundaries. The approved relay increment now connects the bridge, native
+adapter, mutable workspace and stop-to-freeze handoff, without enrolling any
+of them. Actual authenticated acceptance remains separate from scoped old C04
+results. No existing credential context is adopted.
 
 ### R05 — Checkout metadata alone did not prove the tested revision
 
@@ -152,28 +153,72 @@ collection exceptions or interruption now do so too before propagation. This
 does not retry verification, publication or an agent. A historical ready event
 remains historical and cannot become current green evidence.
 
+### R07 — A standalone Code Mode process was not an OS isolation boundary
+
+Pinned Codex source starts its separate host with stdio and a process group,
+and exposes in-process fallback. Neither establishes file/socket denial. The
+relay increment overlays a generated wrapper at the resolved host path. It
+closes extra descriptors and execs the original pinned binary inside bwrap's
+private mount/PID/network namespaces, without client auth/socket/source mounts
+or inherited environment. Both host selection and no-fallback are explicit.
+Original runtime bytes remain pinned independently of generated policy bytes.
+Builtin filesystem helpers and all nested tool paths still need native
+acceptance. A shell-only denial test cannot certify them.
+
+### R08 — Default lifecycle hooks added a different subprocess path
+
+The pinned feature registry enables hooks and browser integration by default.
+The policy now disables those, plugins, tool suggestions and both shell
+snapshot paths. Auth preflight also rejects hook/plugin/startup overrides.
+Untrusted source configuration is rejected before launch; it is not loaded
+then removed. This narrows the accepted tool surface rather than assuming
+every subprocess inherits the ordinary shell sandbox.
+
+### R09 — Mutable agent custody conflicted with immutable verifier custody
+
+An integrated counterexample showed that placing agent files under the
+verifier's attempt directory violates SourceStore's exact directory receipt.
+Agent source/policy now lives under a separate `agent-workspaces` namespace.
+The strict original verifier import and its tests are unchanged. A controller
+agent row must be READY before any verifier job can be prepared. The worker's
+single active cgroup independently prevents concurrent agent/verifier launch.
+Return requires relay fencing, same-scope cleanup, confirmed container removal,
+owned socket cleanup and bounded regular-source capture.
+
+### R10 — A lost final reply could strand a fully cleaned attempt
+
+The worker may have drained and frozen an agent before the controller loses
+the reply. Repeating START or FINISH cannot reconstruct the prompt or grant
+execution authority. Cancellation now reconciles terminal FROZEN/FAILED state
+using its existing owned cleanup receipt, revalidates the scope and closes
+the controller row. A malformed result is persisted separately from successful
+cleanup; it cannot count as independent verification. Lost prepare/start/finish,
+restart, generation replacement and cancellation all retain the slot until
+their own cleanup/remote-outcome obligations are satisfied.
+
 ## Remaining release blockers
 
 | ID | Blocker | Needed before closing it |
 | --- | --- | --- |
 | L01 | No actual separate worker/delegated service installation | Review and locally authorize identity/group/subuid/subgid, installed-code custody, socket, private runtime and systemd delegation. No owner credential is moved. Work cannot provision or inspect that laptop. |
-| L02 | Authenticated native client path not connected/enrolled | Target-bound runtime/client image and dedicated login context; enforced model-only routing; authenticated command and Code Mode denial; owned stop before source export. Code/configuration alone cannot establish these kernel/toolchain facts. |
+| L02 | Authenticated native client path connected but not enrolled/accepted | The approved relay, private client namespace, isolated Code Mode host, worker RPC and source return are implemented. Need actual final-image model/refresh and every tool path's denial, under the separately authorized dedicated login context. |
 | L03 | Native nested compatibility and recovery unproved | Against the final implementation: checked-descriptor Podman execution, rootless helpers, nested sandbox, cgroup layout, parent death, cleanup and explicit sleep/reboot checkpoints. No automatic host-policy relaxation. |
 | L04 | Production checkout contract and publishing credential not enrolled | Reviewed real action/image/workflow/command pins, required workflow on base, repository-limited controller credential, verified zero-charge CI arrangement. Work publication of implementation PRs is not this runtime enrollment. |
 | L05 | Supervised M2 exit task not performed | The integrated implementation yields exactly one reviewable PR with identical stopped, verified and published source, fresh exact-revision CI, recovery evidence and no merge. |
 
-L01/L03 require the laptop. L02 includes unfinished native integration; it must
-not be disguised as a request to repeat another historical authentication probe.
+L01/L03 require the laptop. L02 now concerns final-image/native acceptance;
+it must not be disguised as another historical authentication probe.
 L04 requires an owner-reviewed activation/base change and budget evidence, not
 blindly adding an active workflow to this PR. These remain blockers regardless
 of the number of passing offline tests. The consolidated acceptance procedure
 records readiness prerequisites; it is not advertised as a runnable test yet.
 
-The next material decision within L02 is [ADR 001](ADR_001_Model_Egress.md):
-approve a restricted per-attempt Unix-socket model relay, or explicitly accept
-direct rootless client egress and its greater reliance on inner sandboxing.
-The relay is recommended. A policy digest alone implements neither choice;
-the additional trusted routing component has not been silently introduced.
+[ADR 001](ADR_001_Model_Egress.md) was approved for implementation on
+18 October 2026. The restricted per-attempt Unix relay is implemented; direct
+egress remains excluded. The next approval boundary is scoped installation,
+dedicated authentication and supervised native acceptance, not a repeat of
+the architecture choice. No report, plan, constructor or environment value
+can lift the unconditional native execution gate in this implementation.
 
 ## Evidence reuse and limits
 
@@ -189,7 +234,11 @@ with fake OS/clock modules, not real kernel writes or process signals. The
 normal temporary filesystem is correctly rejected as cgroup v2 evidence.
 No Work result proves a different UID, nested sandbox, live authentication,
 laptop sleep, hosted workflow or real supervised task. See the
-[verification manifest](M2_Native_Boundary_Verification.json).
+[original review manifest](M2_Native_Boundary_Verification.json) and
+[relay integration manifest](M2_Relay_Verification.json). The original 482
+tests are byte-for-byte retained. New relay tests additionally use actual local
+TLS over anonymous Unix socket pairs; no external IP socket/model request is
+opened. This verifies opaque forwarding, not real Codex proxy/auth acceptance.
 
 Host-root/kernel compromise and compromise of the trusted controller are outside
 the containment guarantee. A compromised worker can invalidate its own receipts;

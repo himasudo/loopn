@@ -72,13 +72,19 @@ class CodexClientPolicy:
             'cli_auth_credentials_store': 'file', 'web_search': 'disabled', 'analytics.enabled': False,
             'features.multi_agent': False, 'features.multi_agent_v2': False, 'features.apps': False,
             'features.plugins': False, 'features.shell_snapshot': False, 'allow_login_shell': False,
+            'features.hooks': False, 'features.in_app_browser': False, 'features.browser_annotation_api': False,
+            'features.shell_snapshot_v2': False, 'features.tool_suggest': False,
+            'features.code_mode_host': {'enabled': True, 'disable_in_process_fallback': True},
+            'features.code_mode_host_grpc': True, 'features.respect_system_proxy': False,
+            'features.system_proxy_fallback': False,
             'features.use_legacy_landlock': False,
             'shell_environment_policy.inherit': 'none',
             'shell_environment_policy.set': {'PATH': '/usr/bin:/bin', 'HOME': '/workspace', 'TMPDIR': '/tmp', 'LANG': 'C.UTF-8'},
             'default_permissions': 'loopn_m2', 'permissions.loopn_m2.extends': ':read-only',
             'permissions.loopn_m2.filesystem': {':root': 'deny', ':minimal': 'read', '/workspace': 'write',
                 '/workspace/.codex': 'deny', '/workspace/.agents': 'deny', '/workspace/.mcp.json': 'deny',
-                '/client': 'deny', '/runtime': 'deny', '/policy': 'deny', '/out': 'deny', '/tmp': 'write'},
+                '/client': 'deny', '/runtime': 'deny', '/host-runtime': 'deny', '/bridge': 'deny',
+                '/policy': 'deny', '/out': 'deny', '/tmp': 'write'},
             'permissions.loopn_m2.network.enabled': False}
 
     @property
@@ -123,7 +129,8 @@ class CodexClientPolicy:
         import stat
         fd = _directory(directory, private=True)
         try:
-            for name in ('.env', 'config.toml'):
+            for name in ('.env', 'config.toml', 'AGENTS.md', 'skills', 'agents', 'mcp.json',
+                         'hooks.json', '.codex', '.agents', '.mcp.json', 'plugins'):
                 try: os.stat(name, dir_fd=fd, follow_symlinks=False)
                 except FileNotFoundError: continue
                 raise BoundaryError('dedicated auth directory contains an unreviewed startup override')

@@ -3,6 +3,11 @@ import os
 from pathlib import Path
 import sys
 
+# Use reviewed source, never an older timestamp-valid cache. Isolated Python
+# already excludes ambient startup paths; this also avoids writing bytecode.
+sys.dont_write_bytecode = True
+sys.pycache_prefix = '/dev/null'
+
 
 root = Path(__file__).resolve().parent.parent
 try:

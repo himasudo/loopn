@@ -62,6 +62,7 @@ class RepositoryProfile:
     cgroup_policy_digest: str | None = None
     codex_policy_digest: str | None = None
     checkout_contract_digest: str | None = None
+    native_client_digest: str | None = None
 
     def __post_init__(self):
         if (type(self.repository_id) is not int or self.repository_id <= 0
@@ -81,7 +82,7 @@ class RepositoryProfile:
             digest(self.worker_binding_digest)
         if self.worker_process_digest is not None:
             digest(self.worker_process_digest)
-        for value in (self.cgroup_policy_digest, self.codex_policy_digest, self.checkout_contract_digest):
+        for value in (self.cgroup_policy_digest, self.codex_policy_digest, self.checkout_contract_digest, self.native_client_digest):
             if value is not None: digest(value)
 
     @property
@@ -102,7 +103,7 @@ class RepositoryProfile:
             document["worker_binding_digest"] = self.worker_binding_digest
         if self.worker_process_digest is not None:
             document["worker_process_digest"] = self.worker_process_digest
-        for key in ('cgroup_policy_digest', 'codex_policy_digest', 'checkout_contract_digest'):
+        for key in ('cgroup_policy_digest', 'codex_policy_digest', 'checkout_contract_digest', 'native_client_digest'):
             value = getattr(self, key)
             if value is not None: document[key] = value
         return document
