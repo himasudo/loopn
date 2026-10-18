@@ -14,6 +14,14 @@ from loopn.store import fingerprint
 MAX_STREAM = 1024 * 1024
 MAX_LINE = 64 * 1024
 MAX_EVENTS = 4096
+# Pinned 0.163.0 ThreadItemDetails discriminators. Error items also carry CLI
+# warnings/config diagnostics; none may be discarded into a ready report.
+# This admits labels for advisory ingestion, not tool execution authority or
+# evidence that any command, file change or reported test actually succeeded.
+ITEM_TYPES = frozenset({
+    "agent_message", "reasoning", "command_execution", "file_change",
+    "mcp_tool_call", "collab_tool_call", "web_search", "todo_list",
+})
 REPORT_SCHEMA = {
     "type": "object", "additionalProperties": False,
     "properties": {
@@ -136,6 +144,13 @@ def parse_result(stream: bytes, final_report: bytes, *, exit_code, redactor=None
         elif kind in ("item.started", "item.updated", "item.completed"):
             if not started or not isinstance(event.get("item"), dict):
                 raise BoundaryError("item outside a started turn")
+            item_kind = event["item"].get("type")
+            if item_kind == "error":
+                # Pinned CLI diagnostics can accompany exit zero and a
+                # completed turn. Keep their free-text messages out of errors.
+                raise BoundaryError("agent emitted a diagnostic item")
+            if not isinstance(item_kind, str) or item_kind not in ITEM_TYPES:
+                raise BoundaryError("unsupported agent item contract")
             # Command text, stdout, reasoning, MCP payloads and arbitrary event
             # fields are not retained as logs or accepted as observed evidence.
         else:

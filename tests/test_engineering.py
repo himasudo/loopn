@@ -132,6 +132,47 @@ class CodexContractTests(unittest.TestCase):
             with self.subTest(row=row), self.assertRaises(BoundaryError):
                 parse_result(events(row), report(), exit_code=0)
 
+    def test_diagnostic_items_block_reports_despite_zero_exit_and_completed_turn(self):
+        for event_type in ("item.started", "item.updated", "item.completed"):
+            for status in ("ready", "needs_decision", "failed"):
+                row = {"type": event_type, "item": {
+                    "type": "error", "id": "item_1", "message": "SYNTHETIC-PRIVATE-DIAGNOSTIC"}}
+                with self.subTest(event=event_type, status=status):
+                    with self.assertRaises(BoundaryError) as raised:
+                        parse_result(events(row), report(status=status), exit_code=0)
+                    self.assertEqual(str(raised.exception), "agent emitted a diagnostic item")
+
+    def test_r7_shaped_diagnostic_cannot_be_overruled_by_agent_messages(self):
+        # Shape from owner-supplied type counts, with synthetic messages only.
+        rows = ({"type": "item.completed", "item": {"type": "agent_message", "text": "Starting."}},
+                {"type": "item.completed", "item": {"type": "error", "message": "synthetic startup diagnostic"}},
+                {"type": "item.completed", "item": {"type": "agent_message", "text": "Ready."}})
+        with self.assertRaisesRegex(BoundaryError, "^agent emitted a diagnostic item$"):
+            parse_result(events(*rows), report(), exit_code=0)
+
+    def test_unknown_missing_or_malformed_item_types_fail_without_private_values(self):
+        for event_type in ("item.started", "item.updated", "item.completed"):
+            for item in ({}, {"type": None}, {"type": False}, {"type": 7},
+                         {"type": []}, {"type": {}}, {"type": "SYNTHETIC-PRIVATE-UNREVIEWED-TYPE"}):
+                with self.subTest(event=event_type, item=item):
+                    with self.assertRaises(BoundaryError) as raised:
+                        parse_result(events({"type": event_type, "item": item}), report(), exit_code=0)
+                    self.assertEqual(str(raised.exception), "unsupported agent item contract")
+
+    def test_pinned_item_labels_remain_advisory_and_discard_raw_payloads(self):
+        secret = "SYNTHETIC-PRIVATE-ITEM-PAYLOAD"
+        # Reviewed 0.163.0 labels. Acceptance does not validate a tool's payload,
+        # success, permission or lifecycle; those remain separate boundaries.
+        for item_kind in ("agent_message", "reasoning", "command_execution", "file_change",
+                          "mcp_tool_call", "collab_tool_call", "web_search", "todo_list"):
+            for event_type in ("item.started", "item.updated", "item.completed"):
+                with self.subTest(item=item_kind, event=event_type):
+                    value = parse_result(events({"type": event_type, "item": {
+                        "type": item_kind, "text": secret, "payload": secret}}), report(), exit_code=0)
+                    self.assertEqual(value.provenance, "agent_reported")
+                    self.assertFalse(hasattr(value, "verified"))
+                    self.assertNotIn(secret, repr(value))
+
     def test_missing_reordered_or_duplicate_terminal_semantics_rejected(self):
         cases = [b"", b'{"type":"turn.completed"}',
                  events() + b'\n{"type":"turn.completed"}',

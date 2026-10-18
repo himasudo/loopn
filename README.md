@@ -13,11 +13,17 @@ pinned Codex JSONL/report ingestion. Subsequent increments add exact-revision CI
 policy and a durable publication/reconciliation protocol with fixture transports.
 The read-only CI collector, advisory history importer and separately reviewed
 opt-in laptop feasibility tool bring the complete offline Work batch to
-**241 tests**, including all 40 unchanged
+**245 tests**, including all 40 unchanged
 M1 regressions. Native agent execution, verification and publication remain
 unavailable; recorded results cannot establish laptop security or authorize live
 publication. See [M2 scope and gates](docs/M2.md) and the
-[current Work verification record](docs/M2_Gap_Probe_Verification.json).
+[current Work verification record](docs/M2_Event_Contract_Verification.json).
+
+The main adapter parser rejects typed CLI diagnostic/error items even when the
+process exits zero and the turn completes. Missing, malformed or unreviewed
+item types also block ingestion. Recognized item labels remain advisory;
+accepting a label grants no tool permission or verification authority. Raw
+payloads and diagnostic messages are discarded.
 
 P04/F03 already passed on the Ubuntu laptop. The owner's r6 direct sandbox run
 also passed all 11 scoped checks: the fixed payload, synthetic read/denial and
