@@ -208,7 +208,7 @@ class PodmanBackend:
             raise BackendError("worker response contract unavailable")
         return reply
 
-    def create(self, ident, plan):
+    def create(self, ident, plan, *, operation=None, deadline=None):
         reply = self._call(plan.create_arguments(ident))
         if reply.code != 0:
             raise BackendError("container creation outcome unavailable")
@@ -217,7 +217,7 @@ class PodmanBackend:
         except (UnicodeError, BoundaryError):
             raise BackendError("container creation identity unavailable") from None
 
-    def inspect(self, ident, plan, known_id=None):
+    def inspect(self, ident, plan, known_id=None, *, deadline=None):
         target = container_id(known_id) if known_id is not None else job_name(ident)
         exists = self._call(("container", "exists", target))
         if exists.code == 1:
@@ -252,15 +252,15 @@ class PodmanBackend:
         except (BoundaryError, ValueError, TypeError, KeyError, IndexError, AttributeError):
             raise BackendError("container inspection contract unavailable") from None
 
-    def start(self, ident):
-        if self._call(("container", "start", container_id(ident))).code != 0:
+    def start(self, cid, **context):
+        if self._call(("container", "start", container_id(cid))).code != 0:
             raise BackendError("container start outcome unavailable")
 
-    def stop(self, ident):
-        if self._call(("container", "kill", "--signal=KILL", container_id(ident))).code != 0:
+    def stop(self, cid, **context):
+        if self._call(("container", "kill", "--signal=KILL", container_id(cid))).code != 0:
             raise BackendError("container stop outcome unavailable")
 
-    def remove(self, ident):
+    def remove(self, cid, **context):
         # No force/prune/all/name fallback; caller first observes this full ID.
-        if self._call(("container", "rm", container_id(ident))).code != 0:
+        if self._call(("container", "rm", container_id(cid))).code != 0:
             raise BackendError("container removal outcome unavailable")

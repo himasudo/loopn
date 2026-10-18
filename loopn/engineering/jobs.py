@@ -60,6 +60,8 @@ class OwnedJobs:
                 or profile.job_policy_digest != policy.identity
                 or type(ordinal) is not int or not 0 <= ordinal < len(profile.verification.commands)):
             raise BoundaryError("matching admitted offline job policy and candidate required")
+        if hasattr(self.backend, "binding") and profile.worker_binding_digest != self.backend.binding.identity:
+            raise BoundaryError("worker identity/channel differs from the approved repository policy")
         if candidate.changed_paths != gate_change(candidate.baseline, candidate.frozen, candidate.policy):
             raise BoundaryError("candidate change identity differs from the frozen source")
         plan = JobPlan(candidate.envelope, profile.identity, policy, ordinal, candidate.frozen.tree_sha,
@@ -180,7 +182,7 @@ class OwnedJobs:
                 return self._status(row, plan)
             known_id = row["container_id"]
         try:
-            observation = self.backend.inspect(ident, plan, known_id)
+            observation = self.backend.inspect(ident, plan, known_id, deadline=row["deadline"])
             self._observe(ident, observation)
         except (BackendError, OwnershipError) as error:
             with self.controller.tx() as cursor:
@@ -195,8 +197,9 @@ class OwnedJobs:
     def create(self, ident):
         operation, plan, _ = self._begin(ident, "CREATE")
         try:
-            cid = self.backend.create(ident, plan)
-            observation = self.backend.inspect(ident, plan, cid)
+            deadline = self.status(ident)["deadline"]
+            cid = self.backend.create(ident, plan, operation=operation, deadline=deadline)
+            observation = self.backend.inspect(ident, plan, cid, deadline=deadline)
             if observation is None:
                 raise BackendError("created container identity not observed")
             self._observe(ident, observation)
@@ -209,9 +212,9 @@ class OwnedJobs:
     def start(self, ident):
         # Reinspect identity immediately before selecting a full-ID target.
         self.reconcile(ident)
-        operation, _, cid = self._begin(ident, "START")
+        operation, plan, cid = self._begin(ident, "START")
         try:
-            self.backend.start(cid)
+            self.backend.start(cid, ident=ident, plan=plan, operation=operation, deadline=self.status(ident)["deadline"])
         except BaseException as error:
             self._failed(ident, operation, error)
             raise
@@ -225,9 +228,10 @@ class OwnedJobs:
         for kind, states in (("STOP", ("RUNNING",)), ("REMOVE", ("CREATED", "EXITED"))):
             state = self.status(ident)["state"]
             if state in states:
-                operation, _, cid = self._begin(ident, kind)
+                operation, plan, cid = self._begin(ident, kind)
                 try:
-                    (self.backend.stop if kind == "STOP" else self.backend.remove)(cid)
+                    (self.backend.stop if kind == "STOP" else self.backend.remove)(
+                        cid, ident=ident, plan=plan, operation=operation, deadline=self.status(ident)["deadline"])
                 except BaseException as error:
                     self._failed(ident, operation, error)
                     raise
