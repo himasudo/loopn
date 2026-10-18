@@ -42,11 +42,18 @@ events,kill,control,ready=map(int,sys.argv[1:5])
 clean=False
 try:
     deadline=float(sys.argv[5]); wall=time.time(); boot=time.clock_gettime(time.CLOCK_BOOTTIME)
+    supervisor=int(sys.argv[6]) if len(sys.argv)>6 else None
+    pulse=time.monotonic() if supervisor is not None else None
     os.write(ready,b'R'); os.close(ready)
     while True:
         now=time.time(); elapsed=time.clock_gettime(time.CLOCK_BOOTTIME)-boot
         if now>=deadline or elapsed>=deadline-wall or abs((now-wall)-elapsed)>5: break
-        ready,_,_=select.select([control],[],[],min(.25,max(0,deadline-now)))
+        if supervisor is not None and time.monotonic()-pulse>1: break
+        ready,_,_=select.select([control]+([] if supervisor is None else [supervisor]),[],[],min(.25,max(0,deadline-now)))
+        if supervisor is not None and supervisor in ready:
+            if not os.read(supervisor,4096): break
+            pulse=time.monotonic()
+        ready=[fd for fd in ready if fd==control]
         if ready:
             value=os.read(control,1)
             if value==b'D':
@@ -353,15 +360,17 @@ class WorkerPodmanTransport:
         _, pin = self.scopes._row(ident, plan)
         deadline = self.scopes.ledger.db.execute('SELECT deadline FROM worker_jobs WHERE id=?', (ident,)).fetchone()[0]
         if time.time() >= deadline: raise BoundaryError('owned job budget expired before watchdog')
-        events = kill = reader = writer = ready_read = ready_write = None
+        events = kill = reader = writer = ready_read = ready_write = supervisor = None
         try:
             events, kill = self.scopes.driver.guard_files(ident, pin)
             reader, writer = os.pipe2(os.O_CLOEXEC)
             ready_read, ready_write = os.pipe2(os.O_CLOEXEC)
+            from .supervision import supervisor_watch
+            supervisor = supervisor_watch()
             process = subprocess.Popen(('/proc/self/fd/' + str(interpreter), '-I', '-S', '-c', DEADLINE_GUARD,
-                str(events), str(kill), str(reader), str(ready_write), str(deadline)), stdin=subprocess.DEVNULL,
+                str(events), str(kill), str(reader), str(ready_write), str(deadline), str(supervisor)), stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True,
-                pass_fds=(interpreter, events, kill, reader, ready_write), env=self.policy.environment, cwd=self.policy.home,
+                pass_fds=(interpreter, events, kill, reader, ready_write, supervisor), env=self.policy.environment, cwd=self.policy.home,
                 start_new_session=True)
             os.close(ready_write); ready_write = None
             import select
@@ -371,7 +380,7 @@ class WorkerPodmanTransport:
             self.guards[ident] = process, writer
             writer = None  # owned until drain or parent death
         finally:
-            for fd in (events, kill, reader, writer, ready_read, ready_write):
+            for fd in (events, kill, reader, writer, ready_read, ready_write, supervisor):
                 if fd is not None: os.close(fd)
 
     def _execute(self, arguments, *, ident=None, plan=None, attached=False):
@@ -397,6 +406,7 @@ class WorkerPodmanTransport:
             if attached: raise BoundaryError('only an agent may use attached IO')
             argv = _arguments(arguments)
         launching = arguments[1] in ('create', 'start')
+        require_native_execution('job_launch' if launching else 'cleanup',plan=plan)
         if launching:
             self.scopes.launchable(ident, plan)
             # Force payload cgroups under the same aggregate job boundary as

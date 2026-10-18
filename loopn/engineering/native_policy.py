@@ -84,7 +84,7 @@ class CodexClientPolicy:
             'permissions.loopn_m2.filesystem': {':root': 'deny', ':minimal': 'read', '/workspace': 'write',
                 '/workspace/.codex': 'deny', '/workspace/.agents': 'deny', '/workspace/.mcp.json': 'deny',
                 '/client': 'deny', '/runtime': 'deny', '/host-runtime': 'deny', '/bridge': 'deny',
-                '/policy': 'deny', '/out': 'deny', '/tmp': 'write'},
+                '/policy': 'deny', '/m2_probe.py':'read', '/out': 'deny', '/tmp': 'write'},
             'permissions.loopn_m2.network.enabled': False}
 
     @property

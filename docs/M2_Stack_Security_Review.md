@@ -266,3 +266,12 @@ purchase, API fallback, PR merge or EPYC operation is added.
   delegate-owned subtrees and the broker subgroup.
 - [GitHub workflow events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows):
   pull-request merge refs and explicit PR-head checkout.
+
+## Subsequent preparation review
+
+This is the historical PR #2–#13 review with #15 relay findings retained. The
+current composed PR #2–#15 and finite-supervision review is
+[M2_Stack_Integration_Review.md](M2_Stack_Integration_Review.md). Public pins,
+installation/rollback and the consolidated acceptance implementation are now
+prepared for owner review. Actual installation/authentication/native/CI evidence
+is still absent; this update grants no execution authority or PR merging.

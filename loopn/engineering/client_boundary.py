@@ -17,17 +17,25 @@ from .worker import WorkerBinding
 
 
 CODE_MODE_WRAPPER = '''#!/usr/bin/python3 -I
-import os,sys
+import json,os,socket,sys
 if sys.argv[1:]!=['--listen','grpc+stdio://']: raise SystemExit(125)
 os.closerange(3,min(os.sysconf('SC_OPEN_MAX'),1048576))
+with open('/policy/client.json','rb') as source: spec=json.loads(source.read(32769))
+nonce=spec.get('audit_nonce')
+if not isinstance(nonce,str) or len(nonce)!=64 or any(c not in '0123456789abcdef' for c in nonce): raise SystemExit(125)
+audit=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);audit.settimeout(1);audit.connect('/out/code-mode.audit')
+if audit.fileno()!=3: raise SystemExit(125)
+os.set_inheritable(3,True)
 args=['/runtime/codex-resources/bwrap','--unshare-all','--die-with-parent','--new-session','--clearenv',
- '--cap-drop','ALL','--ro-bind','/usr','/usr','--symlink','usr/bin','/bin',
+ '--preserve-fds','1','--cap-drop','ALL','--ro-bind','/usr','/usr','--symlink','usr/bin','/bin',
  '--symlink','usr/lib','/lib','--symlink','usr/lib64','/lib64',
  '--ro-bind','/host-runtime/code-mode-host','/host','--proc','/proc','--dev','/dev','--tmpfs','/tmp',
- '--chdir','/tmp','--setenv','HOME','/tmp','--setenv','PATH','/usr/bin:/bin',
- '--setenv','LANG','C.UTF-8','--','/host','--listen','grpc+stdio://']
+ '--ro-bind','/policy/code_mode_init.py','/init.py','--chdir','/tmp','--setenv','HOME','/tmp',
+ '--setenv','PATH','/usr/bin:/bin','--setenv','LANG','C.UTF-8',
+ '--','/usr/bin/python3','-I','-S','/init.py',nonce]
 os.execve(args[0],args,{'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'})
 '''
+
 
 
 def private_path(value):
@@ -99,6 +107,13 @@ class ClientBoundary:
         return {'root': str(root), 'workspace': str(root / 'workspace'), 'policy': str(root / 'policy'),
                 'relay': str(Path(self.relay_root) / (envelope.attempt_id + '.sock'))}
 
+    def enrollment_arguments(self,envelope,profile):
+        from .acceptance import EMPTY_TREE,ENROLL_PROMPT
+        from .codex import Invocation
+        args,_=self.arguments(envelope.attempt_id,envelope,profile,EMPTY_TREE,prompt=ENROLL_PROMPT)
+        argv=('/runtime/codex','-c','forced_login_method=\"chatgpt\"','-c','cli_auth_credentials_store=\"file\"','login','--device-auth')
+        return args,Invocation(envelope.identity,'0.163.0',argv,ENROLL_PROMPT.encode())
+
     def arguments(self, ident, envelope, profile, tree, *, prompt):
         if ident != envelope.attempt_id: raise BoundaryError('agent job identity must be its attempt identity')
         self.require(profile, envelope)
@@ -114,7 +129,7 @@ class ClientBoundary:
             '--http-proxy=false', '--unsetenv-all', '--workdir=/workspace', '--timeout=' + str(envelope.runtime_seconds),
             '--stop-timeout=2', '--entrypoint=/usr/bin/python3']
         for source, target, readonly in ((paths['workspace'], '/workspace', False),
-                (paths['policy'], '/policy', True), (self.runtime_root, '/runtime', True),
+                (paths['policy'], '/policy', True), (paths['policy']+'/m2_probe.py','/m2_probe.py',True), (self.runtime_root, '/runtime', True),
                 (self.auth_root, '/client', False), (self.relay_root, '/bridge', True),
                 (self.runtime_root + '/codex-code-mode-host', '/host-runtime/code-mode-host', True),
                 (paths['policy'] + '/code-mode-wrapper', '/runtime/codex-code-mode-host', True)):

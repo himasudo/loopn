@@ -95,7 +95,7 @@ def decode_setup(raw):
                 or process.python_sha256 is None or not process.helper_pins):
             raise BoundaryError('native process/identity/cgroup policy binding mismatch')
         profiles = tuple(decode_profile(p) for p in data['repositories'])
-        if (len({p.repository_id for p in profiles}) != len(profiles)
+        if (len({p.identity for p in profiles}) != len(profiles)
                 or any(p.worker_binding_digest != binding.identity or p.job_policy_digest != jobs.identity
                        or p.worker_process_digest != process.identity or p.cgroup_policy_digest != cgroups.identity for p in profiles)):
             raise BoundaryError('native repository policy enrollment mismatch')
@@ -148,10 +148,25 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description='Loopn separate worker; no native execution enrollment is available.')
     parser.add_argument('--config', required=True)
     parser.add_argument('--client-config')
+    parser.add_argument('--supervised-acceptance', action='store_true', help='Bind a live root-approved finite acceptance session, never a scheduler')
     args = parser.parse_args(argv)
     ledger = listener = None
     try:
+        if args.supervised_acceptance:
+            from .supervision import bind_supervised
+            bind_supervised('worker')
         require_native_execution()  # before config, listener, database or kernel I/O
+        if args.supervised_acceptance:
+            import hashlib
+            from .supervisor import root_read,PLAN
+            from .acceptance import decode_run_plan
+            reviewed=decode_run_plan(root_read(PLAN,2*1024*1024))
+            for path,key in ((args.config,'worker_config_sha256'),(args.client_config,'client_config_sha256')):
+                if path is None: raise BoundaryError('supervised client policy required')
+                target=Path(path);parent=_directory(target.parent,private=True)
+                try: observed=_read(parent,target.name,65536,time.monotonic()+10)
+                finally: os.close(parent)
+                if hashlib.sha256(observed).hexdigest()!=reviewed[key]: raise BoundaryError('installed private policy differs from root-approved plan')
         binding, identity, jobs, cgroups, process, profiles, generation = load_setup(args.config)
         identity.require_current(); process.require_configuration()
         ledger = WorkerLedger(Path(process.home) / 'ledger/worker.sqlite')

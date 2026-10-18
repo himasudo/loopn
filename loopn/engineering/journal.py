@@ -132,6 +132,15 @@ class EngineeringJournal:
 
     def reserve_simulated(self, task_id, profile, *, base_sha):
         """Exercise admission only. Native admission has no public enable path."""
+        return self._reserve(task_id,profile,base_sha=base_sha)
+
+    def reserve_supervised(self,envelope,profile):
+        """One exact root-approved task, never promotion of a fake attempt."""
+        from .contracts import require_native_execution
+        require_native_execution('job_launch',envelope=envelope)
+        return self._reserve(envelope.task_id,profile,base_sha=envelope.base_sha,supervised=envelope)
+
+    def _reserve(self,task_id,profile, *, base_sha,supervised=None):
         c = self.controller
         object_id(base_sha)
         with c.tx() as cursor:
@@ -162,15 +171,16 @@ class EngineeringJournal:
             allowed_paths = profile.task_paths(phase_paths(manifest["scope"])).allowed
             if cursor.execute("SELECT COUNT(*) FROM attempts WHERE task_id=?", (task_id,)).fetchone()[0] >= limits["max_attempts"]:
                 raise BoundaryError("authorized attempt budget exhausted")
-            ident = secrets.token_hex(16)
+            ident = secrets.token_hex(16) if supervised is None else supervised.attempt_id
             envelope = Envelope(task["project_id"], task["repository_id"], task_id, ident,
                                 task["phase_hash"], task["current_policy"], base_sha,
                                 c.generation, task["kind"], limits["runtime_seconds"], allowed_paths)
+            if supervised is not None and envelope!=supervised: raise BoundaryError('supervised phase/task differs from reviewed subject')
             cursor.execute("INSERT INTO attempts VALUES(?,?,?,?,?,?)", (ident, task_id, c.generation, "RUNNING", c.clock(), None))
-            cursor.execute("INSERT INTO m2_runs VALUES(?,?,?,?,1)", (ident, encode(envelope.__dict__), profile.identity, "RESERVED"))
+            cursor.execute("INSERT INTO m2_runs VALUES(?,?,?,?,?)", (ident, encode(envelope.__dict__), profile.identity, "RESERVED",int(supervised is None)))
             cursor.execute("INSERT INTO m2_slot VALUES(1,?)", (task_id,))
             cursor.execute("UPDATE tasks SET state='ACTIVE' WHERE id=?", (task_id,))
-            c.event(cursor, "attempt", ident, "m2_simulated_reserved", {"generation": c.generation})
+            c.event(cursor, "attempt", ident, "m2_simulated_reserved" if supervised is None else "m2_supervised_reserved", {"generation": c.generation})
         return envelope
 
     def bind_publication(self, envelope, profile):

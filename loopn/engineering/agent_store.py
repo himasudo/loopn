@@ -53,13 +53,19 @@ def runtime_receipt(root, manifest, profile, envelope):
 
 
 class AgentStore:
-    def __init__(self, boundary): self.boundary = boundary
+    def __init__(self, boundary, *, simulated=False):
+        if type(simulated) is not bool:raise BoundaryError('explicit source store provenance required')
+        self.boundary=boundary
+        self.code_mode_init=b'# Recorded supervisor fixture; never native.\n' if simulated else None
 
     def policy_files(self, plan, client_helper):
         spec = {'schema': 'loopn.client-init.v1', 'argv': list(plan.invocation.argv),
                 'env': self.boundary.client.client_environment,
-                'relay_name': plan.envelope.attempt_id + '.sock', 'deadline': plan.deadline}
-        return {'client.json': encode(spec).encode(), 'report.schema.json': encode(REPORT_SCHEMA).encode(),
+                'relay_name': plan.envelope.attempt_id + '.sock', 'deadline': plan.deadline,'audit_nonce':plan.identity}
+        from .acceptance import PROBE
+        init=self.code_mode_init
+        if not isinstance(init,bytes) or not init or len(init)>65536:raise BoundaryError('verified Code Mode supervisor bytes required')
+        return {'code_mode_init.py':init,'m2_probe.py':PROBE,'client.json': encode(spec).encode(), 'report.schema.json': encode(REPORT_SCHEMA).encode(),
                 'code-mode-wrapper': CODE_MODE_WRAPPER.encode(), 'client_init.py': client_helper}
 
     def require_prepared(self, plan, client_helper):

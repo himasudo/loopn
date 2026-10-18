@@ -66,7 +66,7 @@ def checked_python(expected):
     finally: os.close(fd)
 
 
-def collect_attached(process, prompt, deadline, output):
+def collect_attached(process, prompt, deadline, output, device_auth=False):
     """No journal access in this thread. All pipes, bytes and waits are bounded."""
     chunks, size, view = [], 0, memoryview(prompt)
     prompt = None
@@ -92,6 +92,9 @@ def collect_attached(process, prompt, deadline, output):
                         if not data: selector.unregister(stream)
                         else:
                             chunks.append(data); size += len(data)
+                            if device_auth:
+                                from .supervision import device_code
+                                device_code(b''.join(chunks))
                             if size > MAX_STREAM: raise BoundaryError('attached stream exceeds bound')
             code = process.wait(timeout=min(REAP_SECONDS, max(.001, deadline - time.time())))
         output.append((b''.join(chunks), code))
@@ -114,6 +117,7 @@ class NativeAgentProcess:
         self.transport, self.boundary, self.manifest = transport, boundary, manifest
         self.scopes, self.source_root = transport.scopes, str(source_root)
         self.backend, self.relays, self.active = PodmanBackend(transport), None, {}
+        self.observations,self.auth_before={},{}
 
     def bind(self, relays):
         if self.relays is not None or relays.scopes is not self.scopes: raise BoundaryError('relay custody cannot change')
@@ -130,9 +134,20 @@ class NativeAgentProcess:
         self.transport.policy.require_configuration()
         self.boundary.require(profile, plan.envelope)
         runtime_receipt(self.boundary.runtime_root, self.manifest, profile, plan.envelope)
-        self.boundary.client.require_auth_metadata(self.boundary.auth_root)
+        if plan.purpose=='device_auth':
+            require_native_execution('authenticate',envelope=plan.envelope)
+            fd=_directory(self.boundary.auth_root,private=True)
+            try:
+                if os.listdir(fd): raise BoundaryError('device enrollment requires an empty dedicated auth directory')
+            finally: os.close(fd)
+        else:
+            self.boundary.client.require_auth_metadata(self.boundary.auth_root)
+            info=os.stat(self.boundary.auth_root+'/auth.json',follow_symlinks=False)
+            self.auth_before[plan.envelope.attempt_id]=(info.st_dev,info.st_ino,info.st_mtime_ns)
         fd = _directory(self.source_root)
-        try: return read_artifact(fd, 'client_init.py', 65536, time.monotonic() + 10)
+        try:
+            self.code_mode_init=read_artifact(fd,'code_mode_init.py',65536,time.monotonic()+10)
+            return read_artifact(fd, 'client_init.py', 65536, time.monotonic() + 10)
         finally: os.close(fd)
 
     def _relay(self, plan, lease):
@@ -155,6 +170,7 @@ class NativeAgentProcess:
             raw = encode(spec).encode()
             if len(raw) > 32768 or os.write(config, raw) != len(raw): raise BoundaryError('relay config write failed')
             fcntl.fcntl(config, fcntl.F_ADD_SEALS, fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL)
+            meter_read,meter_write=os.pipe2(os.O_CLOEXEC|os.O_NONBLOCK);opened.extend((meter_read,meter_write))
             control, controller = os.pipe2(os.O_CLOEXEC); opened.extend((control, controller))
             ready, notify = os.pipe2(os.O_CLOEXEC); opened.extend((ready, notify))
             gate, release = os.pipe2(os.O_CLOEXEC); opened.extend((gate, release))
@@ -164,15 +180,15 @@ class NativeAgentProcess:
                 target = os.dup(interpreter); opened.append(target)
                 self.transport._guard(ident, plan, interpreter)
                 code = ("import sys;sys.dont_write_bytecode=True;sys.pycache_prefix='/dev/null';sys.path.insert(0," + repr(str(Path(self.source_root).parent.parent))
-                        + ');from loopn.engineering.relay_entry import main;main()')
+                        + ');from loopn.engineering.supervision import bind_supervised;bind_supervised(\"worker\");from loopn.engineering.relay_entry import main;main()')
                 process = subprocess.Popen(('/proc/self/fd/' + str(interpreter), '-I', '-S', '-c', RELAY_EXEC,
                     str(gate), str(target), str(interpreter), str(membership), str(answer), '-I', '-S', '-c', code,
-                    str(config), str(listener.fileno()), str(control), str(notify)),
+                    str(config), str(listener.fileno()), str(control), str(notify),str(meter_write)),
                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                     env={'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'}, cwd=self.source_root,
-                    close_fds=True, pass_fds=(interpreter, target, gate, membership, answer, config, listener.fileno(), control, notify),
+                    close_fds=True, pass_fds=(interpreter, target, gate, membership, answer, config, listener.fileno(), control, notify,meter_write),
                     start_new_session=True)
-                for fd in (gate, membership, answer, control, notify): os.close(fd); opened.remove(fd)
+                for fd in (gate, membership, answer, control, notify,meter_write): os.close(fd); opened.remove(fd)
                 if not select.select([ack], [], [], REAP_SECONDS)[0] or os.read(ack, 1) != b'A':
                     raise BoundaryError('relay self-placement was not acknowledged')
                 self.scopes.attach(ident, plan, process)
@@ -180,8 +196,8 @@ class NativeAgentProcess:
                 os.close(release); opened.remove(release)
                 if not select.select([ready], [], [], REAP_SECONDS)[0] or os.read(ready, 1) != b'R' or process.poll() is not None:
                     raise BoundaryError('relay readiness was not observed')
-                opened.remove(controller)
-                return process, controller
+                opened.remove(controller);opened.remove(meter_read)
+                return process, controller,meter_read
         except BaseException:
             if process is not None: _stop_cli(process)
             raise
@@ -190,11 +206,11 @@ class NativeAgentProcess:
             for fd in opened: os.close(fd)
 
     def start(self, plan, lease):
-        require_native_execution()
+        require_native_execution('agent',plan=plan)
         ident = plan.envelope.attempt_id
         if ident in self.active or plan.cleanup_only: raise BoundaryError('native agent cannot be replayed')
-        relay, control = self._relay(plan, lease)
-        self.active[ident] = {'relay': relay, 'control': control, 'process': None, 'thread': None, 'output': []}
+        relay, control,meter = self._relay(plan, lease)
+        self.active[ident] = {'relay': relay, 'control': control, 'meter':meter,'process': None, 'thread': None, 'output': []}
         self.scopes.ledger.db.execute("INSERT INTO worker_agent_effects VALUES(?,'CREATE','DISPATCHING')", (ident,))
         cid = self.backend.create(ident, plan)
         self.scopes.ledger.db.execute('UPDATE worker_jobs SET container_id=? WHERE id=?', (cid, ident))
@@ -206,7 +222,7 @@ class NativeAgentProcess:
         process = self.transport._execute(('container', 'start', '--attach', '--interactive', cid),
                                           ident=ident, plan=plan, attached=True)
         slot = self.active[ident]; slot['process'] = process
-        thread = threading.Thread(target=collect_attached, args=(process, plan.invocation.stdin, plan.deadline, slot['output']), daemon=True)
+        thread = threading.Thread(target=collect_attached, args=(process, plan.invocation.stdin, plan.deadline, slot['output'],plan.purpose=='device_auth'), daemon=True)
         slot['thread'] = thread; thread.start()
 
     def _observe(self, plan):
@@ -268,6 +284,22 @@ class NativeAgentProcess:
         finally: os.close(root)
         slot = self.active.pop(ident, None)
         if slot:
+            meter_bytes=b''
+            try:
+                while True:
+                    block=os.read(slot['meter'],64)
+                    if not block: break
+                    meter_bytes+=block
+                    if len(meter_bytes)>32 or set(meter_bytes)-set(b'AM'): raise BoundaryError('relay observation exceeds reviewed bounds')
+            except BlockingIOError: pass
+            finally: os.close(slot['meter'])
+            replaced=False
+            if ident in self.auth_before:
+                self.boundary.client.require_auth_metadata(self.boundary.auth_root)
+                info=os.stat(self.boundary.auth_root+'/auth.json',follow_symlinks=False)
+                old=self.auth_before.pop(ident)
+                replaced=(info.st_dev,info.st_ino)!=(old[0],old[1])
+            self.observations[ident]={'model_connections':meter_bytes.count(b'M'),'auth_connections':meter_bytes.count(b'A'),'auth_replaced':replaced}
             for name in ('relay', 'process'):
                 if slot[name] is not None: _stop_cli(slot[name])
             if slot['thread'] is not None:

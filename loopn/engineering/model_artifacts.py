@@ -14,7 +14,7 @@ ARTIFACTS = ('relay.py', 'relay_io.py', 'relay_runtime.py', 'client_boundary.py'
              'agent.py', 'agent_process.py', 'agent_store.py', 'relay_entry.py', 'model_artifacts.py',
              'native_policy.py', 'worker_process.py', 'cgroups.py', 'agent_rpc.py', 'agent_controller.py',
              'worker.py', 'worker_daemon.py', 'podman.py', 'runtime.py', 'contracts.py', 'codex.py',
-             'profile.py', 'handoff.py')
+             'profile.py', 'handoff.py', 'supervision.py', 'supervisor.py', 'acceptance.py', 'installation.py', 'native_acceptance.py', 'credential.py', 'kernel_observation.py', 'code_mode_init.py', 'prepare_acceptance.py', 'install_runtime.py')
 
 
 def read_artifact(parent, name, limit, deadline, *, mode=None):

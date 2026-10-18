@@ -162,7 +162,7 @@ def create_listener(directory, lease, identity, scopes):
     finally: os.close(root)
 
 
-def serve_owned(listener, control, lease, policy, identity, kernel, pin, *, ready=None):
+def serve_owned(listener, control, lease, policy, identity, kernel, pin, *, ready=None,meter=None):
     """Called only in the trusted relay child after confirmed cgroup placement."""
     require_native_execution()
     if (type(kernel) is not KernelCgroups or not isinstance(identity, WorkerIdentityPolicy)
@@ -181,7 +181,7 @@ def serve_owned(listener, control, lease, policy, identity, kernel, pin, *, read
     threads, clients, lock = [], set(), threading.Lock()
     wall, boot = time.time(), time.clock_gettime(time.CLOCK_BOOTTIME)
     def run(client):
-        try: handle_connection(client, NativeRelayIO(), budget)
+        try: handle_connection(client, NativeRelayIO(meter), budget)
         except Exception: budget.stop.set()  # no traceback/raw context from a worker thread
         finally:
             with lock: clients.discard(client)

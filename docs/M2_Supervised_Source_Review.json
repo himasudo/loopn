@@ -1,0 +1,74 @@
+{
+  "schema": "loopn.supervised-source-review.v1",
+  "repository": "openai/codex",
+  "commit": "83086188ae0614bd882818ff1aa23f3194962012",
+  "review_scope": "Pinned protocol, JSON event observability, device login and sandboxed filesystem source; not installed/authenticated compatibility evidence.",
+  "sources": [
+    {
+      "path": "codex-rs/code-mode-protocol/src/grpc/codex.code_mode.v1.proto",
+      "blob_sha": "4e4134c21cfc19e14e29261a6e8ca63f6bf84ab3",
+      "url": "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/code-mode-protocol/src/grpc/codex.code_mode.v1.proto"
+    },
+    {
+      "path": "codex-rs/code-mode-host/src/grpc_stdio.rs",
+      "blob_sha": "c05bf8e1351599d4453aedfd7ec8d73a3c5bb881",
+      "url": "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/code-mode-host/src/grpc_stdio.rs"
+    },
+    {
+      "path": "codex-rs/core/src/tools/handlers/view_image.rs",
+      "blob_sha": "25468f3749a974a2237721a45418d5c257aed4ed",
+      "url": "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/core/src/tools/handlers/view_image.rs"
+    },
+    {
+      "path": "codex-rs/login/src/device_code_auth.rs",
+      "blob_sha": "f9f8f1993bf4b2792dd66b72a7f4e1592824d768",
+      "url": "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/login/src/device_code_auth.rs"
+    },
+    {
+      "path": "codex-rs/core/src/tools/mod.rs",
+      "blob_sha": "501ce5fe4eb8395ae84f8b7a1b7f14b530a22e5e",
+      "url": "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/core/src/tools/mod.rs"
+    },
+    {
+      "path": "codex-rs/exec-server-protocol/src/protocol.rs",
+      "blob_sha": "26614350c343003cf9da3b5d2429ae807a382255",
+      "url": "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/exec-server-protocol/src/protocol.rs"
+    },
+    {
+      "path": "codex-rs/exec-server/src/server/file_system_handler.rs",
+      "blob_sha": "199c1188fd5d6cd7cf1342171e802bc725b77cc6",
+      "url": "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/exec-server/src/server/file_system_handler.rs"
+    },
+    {
+      "path": "codex-rs/file-system/src/environment_accessor.rs",
+      "blob_sha": "159edeb44640454c0bb704ca762930c3d93b8696",
+      "url": "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/file-system/src/environment_accessor.rs"
+    },
+    {
+      "path": "codex-rs/exec/src/event_processor_with_jsonl_output.rs",
+      "blob_sha": "73e0c9d911c82aae67c44e6b1a4ce54c7092b6be",
+      "url": "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/exec/src/event_processor_with_jsonl_output.rs"
+    }
+  ],
+  "published_pins": "policy/acceptance/m2.pins.json",
+  "references": [
+    {
+      "url": "https://www.freedesktop.org/software/systemd/man/255/systemd.resource-control.html",
+      "claim": "Reviewed systemd 255 delegation and resource-control interfaces; not target installation evidence."
+    },
+    {
+      "url": "https://docs.github.com/en/billing/concepts/product-billing/github-actions",
+      "claim": "Private-repository included quotas; no-payment usage block and possible overage charges. Account-specific zero-paid-usage enforcement not established."
+    },
+    {
+      "url": "https://docs.github.com/en/actions/reference/security/secure-use",
+      "claim": "Full commit-SHA action pins; not trust in arbitrary mutable action tags."
+    },
+    {
+      "url": "https://docs.podman.io/en/v4.9.3/markdown/podman-create.1.html",
+      "claim": "Pinned Podman 4.9.3 create interfaces; final local compatibility unaccepted."
+    }
+  ],
+  "native_ubuntu_tested": false,
+  "authentication_started": false
+}

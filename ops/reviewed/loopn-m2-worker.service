@@ -1,0 +1,29 @@
+[Unit]
+Description=Loopn finite supervised M2 worker
+Requires=loopn-m2-worker.socket
+After=loopn-m2-worker.socket
+ConditionPathExists=/run/loopn-m2-supervision/permit.json
+
+[Service]
+Type=simple
+User=loopn-worker
+Group=loopn-worker
+SupplementaryGroups=loopn-m2-ipc
+UMask=0077
+WorkingDirectory=/var/lib/loopn-worker
+RuntimeDirectory=loopn-m2-worker/private
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/bin/python3 -I -S /opt/loopn/bin/loopn-worker --supervised-acceptance --config /var/lib/loopn-worker/policy/worker.json --client-config /var/lib/loopn-worker/policy/client.json
+Delegate=cpu memory pids
+DelegateSubgroup=broker
+TasksMax=512
+MemoryMax=1536M
+CPUQuota=200%
+KillMode=control-group
+TimeoutStopSec=5
+SendSIGKILL=yes
+Restart=no
+# No [Install], restart, TCP listener, NNP/empty capability bounding set at
+# this broker: reviewed setuid uidmap helpers must work for rootless Podman.
+# Payloads enforce no-new-privileges, cap drops and network=none themselves.

@@ -103,3 +103,21 @@ of phase approval; authenticated in-app merging stays M4.
 The budget remains ₹0 additional infrastructure spending. Do not install
 software, provision paid resources, weaken host security, alter KVStore or run
 EPYC validation as part of these changes.
+
+## Supervised preparation increment
+
+The Work preparation requested after PR #15 is now implemented: finite
+supervised-only admission, exact inactive systemd/CI contracts, reviewed public
+image/action pins, actual-host/target-CI binding, dedicated-login path, native
+observation and the one integrated acceptance driver. Read the
+[preparation](M2_Supervised_Preparation.md), [stack review](M2_Stack_Integration_Review.md),
+[install/rollback plan](M2_Ubuntu_Install_Rollback.md) and
+[acceptance procedure](M2_Ubuntu_Acceptance.md) as the current readiness boundary.
+Earlier sections preserve historical implementation/evidence scope.
+
+This closes preparation work, not M2 acceptance. The production adapter remains
+closed; the finite mechanism needs separate installation/auth/execution/CI
+approvals and actual Ubuntu evidence. Natural refresh, final tool namespaces,
+owned kernel cleanup, target workflow/credential enrollment, deliberate recovery
+and one exact-CI PR remain governed by the procedure. Existing Ubuntu passes
+are preserved, and no additional standalone inventory is requested.

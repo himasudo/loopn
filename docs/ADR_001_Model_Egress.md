@@ -205,7 +205,61 @@ interfaces; it does not prove the installed binaries' authenticated behavior.
 Work's tests exercise real local TLS over anonymous Unix sockets using an
 ephemeral test certificate, plus recorded native effects and durable fault
 recovery. They do not open an external model connection. Native admission is
-still unconditionally closed. Implementation approval authorizes no installer,
+closed by default; the finite supervised acceptance mechanism below is separate.
+Implementation approval authorizes no installer,
 login, service activation, host policy change, paid service, native trial,
 unattended task or merge. The consolidated Ubuntu procedure is the next review
 boundary; no additional standalone laptop probe is requested.
+
+## Supervised preparation: implementation-specific findings
+
+The preparation increment adds a distinct installed root/TTY admission broker,
+not production enrollment. Its boot/nonce/source/UID/attempt catalogue permits
+only ordered, bounded, explicitly confirmed acceptance stages. The normal
+NativeCodexAdapter remains unavailable even in that session. Static units have
+no restart or boot enablement. Reports, M1 actor labels and environment flags
+cannot open the gate. Installation/authentication/execution/CI actions still
+need their separate owner approvals.
+
+Pinned `exec --json` does not expose all tool activity, so model completion
+cannot certify Code Mode or filesystem denial. A trusted stdio proxy inside the
+isolated Code Mode namespace observes one successful matching gRPC cell and
+forwards bytes unchanged. It is non-dumpable, retains its private audit FD and
+closes extra descriptors to the host child. A root observer separately samples
+only the approved auth cgroup, checks pinned executable/PID-birth identity,
+actual namespace/credential/socket metadata and retains booleans. A missed
+short-lived helper or unsupported protocol/tool remains MANUAL_REQUIRED.
+These observers add trusted code; neither is exhaustive tool-path attestation.
+
+The Code Mode witness uses the protocol at pinned commit
+`83086188ae0614bd882818ff1aa23f3194962012`, not the model's JSON summary. The
+readonly public shell probe is mounted as `/m2_probe.py`, outside denied
+`/policy`; otherwise a nested read grant would recreate the earlier mask
+conflict. Directory denial uses a real directory read attempt. Live auth paths
+are tested with metadata-only O_PATH, never credential reads. A public ASCII
+PPM keeps source intake's existing UTF-8 restriction; actual image-tool/codec
+availability is unaccepted and cannot be inferred from source inspection.
+
+Device authentication is a separate exact pinned `login --device-auth` recipe
+through the same relay, with no owner auth adoption. Only its bounded one-time
+code reaches the local root terminal, never shared files. Refresh evidence is
+an explicitly source-attributed inference from allowed auth/model connections,
+atomic dedicated-auth identity replacement and successful model completion.
+Opaque TLS cannot prove the HTTP refresh path/status. A fresh login may not
+refresh within a bounded session; do not force token edits or widen routes.
+Explicit retained-auth mode can later collect fresh witnesses without another
+login, old layout tests, background execution or replay of an unknown attempt.
+
+The reviewed public image/action pins and actual-host enrollment are in
+`policy/acceptance/m2.pins.json`. Published image metadata is not executable
+compatibility evidence. `/usr/bin/python3`, CA/loader paths, nested bwrap and
+kernel visibility need the approved final-layout session. Actual host hashes
+and actual target workflow ID are deliberately not invented. No workflow is
+active in this increment. Account quota and enforceable paid-usage blocking
+must be confirmed before GitHub-hosted CI activation.
+
+See [the full integration review](M2_Stack_Integration_Review.md),
+[install/rollback plan](M2_Ubuntu_Install_Rollback.md) and
+[one consolidated acceptance procedure](M2_Ubuntu_Acceptance.md). The owner is
+reviewing those scopes; no installation, login, native session, host-policy
+change, paid service, PR merge or unattended authority is implied.

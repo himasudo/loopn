@@ -114,6 +114,16 @@ TLS forwarding and the full simulated agent-to-PR/CI path are tested; actual
 final-image authentication, refresh, every tool path, identities and cgroups
 still require separately authorized consolidated supervised acceptance.
 
+The [supervised preparation](docs/M2_Supervised_Preparation.md) now supplies a
+finite root/TTY acceptance path, dedicated authentication, native observation,
+reviewed inactive image/workflow/unit pins and an exact installation/rollback
+plan. The [complete PR #2–#15 review](docs/M2_Stack_Integration_Review.md) and
+[one acceptance procedure](docs/M2_Ubuntu_Acceptance.md) are ready for review.
+No installation, authentication, native session, active CI, merge or paid usage
+is authorized. The production adapter stays closed. The
+[current offline verification](docs/M2_Supervised_Verification.json) preserves
+all 519 baseline tests and historical Ubuntu evidence; it is not laptop proof.
+
 Run the complete offline batch from the repository root on Python 3.11+:
 
 ```bash

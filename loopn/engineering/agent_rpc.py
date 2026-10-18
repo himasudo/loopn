@@ -14,7 +14,7 @@ from .worker import FramedChannel, UnixWorkerTransport, WorkerBinding
 
 
 SCHEMA = 'loopn.agent-rpc.v1'
-OPERATIONS = {'PREPARE', 'START', 'FINISH', 'CANCEL', 'STATUS'}
+OPERATIONS = {'PREPARE', 'ENROLL', 'START', 'FINISH', 'CANCEL', 'STATUS'}
 SQL = '''CREATE TABLE IF NOT EXISTS worker_agent_operations(
  id TEXT PRIMARY KEY, attempt_id TEXT NOT NULL, kind TEXT NOT NULL,
  request_hash TEXT NOT NULL, state TEXT NOT NULL, response TEXT);
@@ -50,16 +50,16 @@ class AgentService:
             if old['request_hash'] != request_hash or old['state'] != 'OBSERVED':
                 raise BoundaryError('changed or unknown agent operation cannot dispatch again')
             return strict_json(old['response'])
-        if kind in ('PREPARE', 'START') and db.execute('SELECT 1 FROM worker_agent_operations WHERE attempt_id=? AND kind=?', (ident, kind)).fetchone():
+        if kind in ('PREPARE','ENROLL', 'START') and db.execute('SELECT 1 FROM worker_agent_operations WHERE attempt_id=? AND kind=?', (ident, kind)).fetchone():
             raise BoundaryError('agent launch operation was already dispatched')
         db.execute("INSERT INTO worker_agent_operations VALUES(?,?,?,?,'DISPATCHING',NULL)", (operation, ident, kind, request_hash))
         try:
-            if kind == 'PREPARE':
+            if kind in ('PREPARE','ENROLL'):
                 if set(payload) != {'envelope', 'source', 'prompt', 'deadline'}: raise BoundaryError('exact prepare fields required')
                 subject = dict(payload['envelope']); subject['allowed_paths'] = tuple(subject['allowed_paths'])
                 envelope = Envelope(**subject)
                 if envelope.attempt_id != ident: raise BoundaryError('agent request subject differs')
-                plan = self.agent.prepare(envelope, decode_source(payload['source']), payload['prompt'], payload['deadline'])
+                plan = self.agent.prepare(envelope, decode_source(payload['source']), payload['prompt'], payload['deadline'],purpose='device_auth' if kind=='ENROLL' else 'engineering')
                 self.plans[ident] = plan
                 result = {'state': 'PREPARED'}
             else:
@@ -120,7 +120,7 @@ class AgentBackend:
     def request(self, plan, kind, *, operation=None, source=None, prompt=None):
         if not self.simulated: require_native_execution()
         if kind not in OPERATIONS or plan.simulated != self.simulated: raise BoundaryError('agent operation/provenance differs')
-        payload = {} if kind != 'PREPARE' else {'envelope': plan.envelope.__dict__, 'source': source_packet(source),
+        payload = {} if kind not in ('PREPARE','ENROLL') else {'envelope': plan.envelope.__dict__, 'source': source_packet(source),
             'prompt': prompt, 'deadline': plan.deadline}
         operation = secrets.token_hex(16) if operation is None else opaque_id(operation)
         try:

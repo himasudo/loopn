@@ -36,9 +36,11 @@ def decode(raw):
 def main(argv=None):
     require_native_execution()  # before descriptors, imports of policy data or sockets
     args = sys.argv[1:] if argv is None else argv
-    if len(args) != 4 or any(not str(a).isdigit() for a in args):
+    if len(args) not in (4,5) or any(not str(a).isdigit() for a in args):
         raise BoundaryError('four inherited private descriptors required')
-    config, endpoint, control, ready = map(int, args)
+    config, endpoint, control, ready = map(int, args[:4])
+    meter=int(args[4]) if len(args)==5 else None
+    if meter is not None and (meter<3 or meter in (config,endpoint,control,ready)): raise BoundaryError('relay observation descriptor aliases denied')
     if min(config, endpoint, control, ready) < 3 or len({config, endpoint, control, ready}) != 4:
         raise BoundaryError('relay descriptor aliases denied')
     seals = fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL
@@ -49,7 +51,7 @@ def main(argv=None):
     finally: os.close(config)
     for fd in (endpoint, control, ready): os.set_inheritable(fd, False)
     with socket.socket(fileno=endpoint) as listener:
-        serve_owned(listener, control, lease, policy, identity, KernelCgroups(cgroups), pin, ready=ready)
+        serve_owned(listener, control, lease, policy, identity, KernelCgroups(cgroups), pin, ready=ready,meter=meter)
 
 
 if __name__ == '__main__':

@@ -19,6 +19,8 @@ print(json.dumps([[r[0],r[4][0]] for r in rows],separators=(',',':')))
 class NativeRelayIO:
     simulated = False
 
+    def __init__(self,meter=None): self.meter=meter
+
     def connect(self, host, deadline):
         require_native_execution()
         if host not in HOSTS or not 0 < deadline - time.monotonic() <= 3.1:
@@ -48,6 +50,8 @@ class NativeRelayIO:
                     peer = stream.getpeername()
                     if public_address(peer[0]) != public_address(address) or peer[1] != 443:
                         raise BoundaryError('relay peer differs from validated DNS destination')
+                    if self.meter is not None:
+                        if os.write(self.meter,b'A' if host=='auth.openai.com' else b'M')!=1: raise BoundaryError('relay observation interrupted')
                     return stream
                 except OSError:
                     stream.close()

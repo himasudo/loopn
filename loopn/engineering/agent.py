@@ -28,12 +28,13 @@ class AgentPlan:
     simulated: bool
     prompt_digest: str = ''
     cleanup_only: bool = field(default=False, compare=False, repr=False)
+    purpose: str = 'engineering'
 
     def __post_init__(self):
         object_id(self.base_tree)
         if (not isinstance(self.envelope, Envelope) or not isinstance(self.boundary, ClientBoundary)
                 or not isinstance(self.invocation, Invocation) or self.invocation.envelope_digest != self.envelope.identity
-                or type(self.simulated) is not bool or type(self.cleanup_only) is not bool
+                or self.purpose not in ('engineering','device_auth') or type(self.simulated) is not bool or type(self.cleanup_only) is not bool
                 or type(self.deadline) not in (float, int) or not math.isfinite(self.deadline)
                 or not isinstance(self.arguments, tuple)):
             raise BoundaryError('typed approved agent job required')
@@ -52,10 +53,12 @@ class AgentPlan:
     def source(self): return self.boundary.paths(self.envelope)['workspace']
     @property
     def document(self):
-        return {'schema': 'loopn.agent-job.v1', 'envelope': self.envelope.__dict__,
+        value = {'schema': 'loopn.agent-job.v1', 'envelope': self.envelope.__dict__,
             'boundary': self.boundary.identity, 'tree': self.base_tree, 'argv': self.invocation.argv,
             'prompt_digest': self.prompt_digest, 'arguments': self.arguments,
             'deadline': self.deadline, 'simulated': self.simulated}
+        if self.purpose!='engineering': value['purpose']=self.purpose
+        return value
     @property
     def identity(self): return fingerprint(self.document)
     def labels(self, ident): return {LABEL + 'envelope': self.envelope.identity, LABEL + 'job': ident, LABEL + 'plan': self.identity}
@@ -70,18 +73,20 @@ def decode_plan(raw, boundary, profile):
     """Reconstruct cleanup authority only. Lost prompt bytes never get resumed."""
     if not isinstance(raw, (str, bytes)) or len(raw) > 32768: raise BoundaryError('bounded stored agent plan required')
     data = strict_json(raw)
-    if (not isinstance(data, dict) or set(data) != {'schema', 'envelope', 'boundary', 'tree', 'argv', 'prompt_digest', 'arguments', 'deadline', 'simulated'}
+    if (not isinstance(data, dict) or set(data)-{'purpose'} != {'schema', 'envelope', 'boundary', 'tree', 'argv', 'prompt_digest', 'arguments', 'deadline', 'simulated'}
             or data['schema'] != 'loopn.agent-job.v1' or data['boundary'] != boundary.identity):
         raise BoundaryError('stored agent plan schema or custody differs')
     try:
         subject = dict(data['envelope']); subject['allowed_paths'] = tuple(subject['allowed_paths'])
         envelope = Envelope(**subject)
-        args, invocation = boundary.arguments(envelope.attempt_id, envelope, profile, FrozenTree(()), prompt='cleanup only')
+        purpose=data.get('purpose','engineering')
+        if purpose=='device_auth': args,invocation=boundary.enrollment_arguments(envelope,profile)
+        else: args, invocation = boundary.arguments(envelope.attempt_id, envelope, profile, FrozenTree(()), prompt='cleanup only')
         if list(args) != data['arguments'] or list(invocation.argv) != data['argv']:
             raise BoundaryError('stored agent recipe differs from local policy')
         result = AgentPlan(envelope, boundary, data['tree'],
             Invocation(envelope.identity, invocation.cli_version, invocation.argv, b''), args,
-            data['deadline'], data['simulated'], data['prompt_digest'], True)
+            data['deadline'], data['simulated'], data['prompt_digest'], True,purpose)
         if encode(result.document) != encode(data): raise BoundaryError('stored agent plan changed')
         return result
     except (TypeError, KeyError, AttributeError): raise BoundaryError('invalid stored agent plan fields') from None
@@ -118,13 +123,13 @@ class WorkerAgent:
             raise BoundaryError('agent/relay/container need identical worker ownership')
         self.ledger, self.boundary, self.scopes, self.process, self.clock = ledger, boundary, scopes, process, clock
         self.client_helper, self.profiles = client_helper, {p.identity: p for p in profiles}
-        self.relays, self.store = RelayRegistry(scopes, boundary.relay, clock=clock), AgentStore(boundary)
+        self.relays, self.store = RelayRegistry(scopes, boundary.relay, clock=clock), AgentStore(boundary,simulated=process.simulated)
         self.simulated = process.simulated
         process.bind(self.relays)
         ledger.db.executescript(SCHEMA)
         ledger.db.execute("UPDATE worker_agents SET state='UNKNOWN' WHERE state IN ('PREPARING','DISPATCHING','RUNNING','CLEANING')")
 
-    def prepare(self, envelope, tree, prompt, deadline):
+    def prepare(self, envelope, tree, prompt, deadline, *, purpose='engineering'):
         if not self.simulated: require_native_execution()
         profile = self.profiles.get(envelope.policy_digest)
         if profile is None or not isinstance(tree, FrozenTree): raise BoundaryError('agent repository is not enrolled')
@@ -133,8 +138,16 @@ class WorkerAgent:
         if (generation is None or generation[0] != envelope.generation or type(deadline) not in (float, int)
                 or not math.isfinite(deadline) or not self.clock() < deadline <= self.clock() + envelope.runtime_seconds):
             raise BoundaryError('agent launch authority is expired, stale or unbounded')
-        arguments, invocation = self.boundary.arguments(envelope.attempt_id, envelope, profile, tree, prompt=prompt)
-        plan = AgentPlan(envelope, self.boundary, tree.tree_sha, invocation, arguments, deadline, self.simulated)
+        if purpose=='device_auth':
+            from .acceptance import ENROLL_PROMPT,EMPTY_TREE
+            if self.simulated or tree!=EMPTY_TREE or prompt!=ENROLL_PROMPT: raise BoundaryError('fixed native enrollment only')
+            require_native_execution('authenticate',envelope=envelope)
+            arguments,invocation=self.boundary.enrollment_arguments(envelope,profile)
+        elif purpose=='engineering':
+            arguments, invocation = self.boundary.arguments(envelope.attempt_id, envelope, profile, tree, prompt=prompt)
+        else: raise BoundaryError('unknown native client purpose')
+        plan = AgentPlan(envelope, self.boundary, tree.tree_sha, invocation, arguments, deadline, self.simulated,purpose=purpose)
+        if not self.simulated: require_native_execution('agent',plan=plan)
         ident = envelope.attempt_id
         if self.ledger.db.execute('SELECT 1 FROM worker_jobs WHERE id=?', (ident,)).fetchone():
             raise BoundaryError('agent attempt already prepared or outcome unknown; no implicit resume')
@@ -142,7 +155,9 @@ class WorkerAgent:
         self.ledger.db.execute("INSERT INTO worker_agents VALUES(?,?,'PREPARING',?,NULL,NULL,NULL,NULL)",
                                (ident, plan.identity, tree.manifest_digest))
         try:
-            if not self.simulated: self.client_helper = self.process.preflight(plan, profile)
+            if not self.simulated:
+                self.client_helper = self.process.preflight(plan, profile)
+                self.store.code_mode_init=self.process.code_mode_init
             staged = self.store.prepare(plan, tree, self.client_helper)
             self.scopes.reserve(ident, plan); self.relays.reserve(ident, plan)
             self.ledger.db.execute("UPDATE worker_agents SET state='PREPARED',staging_hash=? WHERE id=?", (staged, ident))
@@ -168,13 +183,15 @@ class WorkerAgent:
         return plan
 
     def start(self, plan):
-        if not self.simulated: require_native_execution()
+        if not self.simulated: require_native_execution('agent',plan=plan)
         ident = plan.envelope.attempt_id
         generation = self.ledger.db.execute("SELECT value FROM worker_meta WHERE key='generation'").fetchone()
         if (self._row(plan)['state'] != 'PREPARED' or self.clock() >= plan.deadline or plan.cleanup_only
                 or generation is None or generation[0] != plan.envelope.generation):
             raise BoundaryError('agent start is expired or already dispatched')
-        if not self.simulated: self.client_helper = self.process.preflight(plan, self.profiles[plan.envelope.policy_digest])
+        if not self.simulated:
+            self.client_helper = self.process.preflight(plan, self.profiles[plan.envelope.policy_digest])
+            self.store.code_mode_init=self.process.code_mode_init
         self.store.require_prepared(plan, self.client_helper)
         self.scopes.launchable(ident, plan); self.relays.dispatch(ident, plan)
         self.ledger.db.execute("UPDATE worker_agents SET state='DISPATCHING' WHERE id=?", (ident,))
@@ -223,12 +240,41 @@ class WorkerAgent:
                 return cleanup
             if cancel or result is None: raise BoundaryError('agent stopped without a publishable result')
             stream, code = result
-            parsed = final_result(stream, code)
+            if plan.purpose=='device_auth':
+                if code!=0: raise BoundaryError('dedicated device authentication did not complete')
+                self.boundary.client.require_auth_metadata(self.boundary.auth_root)
+                # A public synthetic file makes a denied builtin read a real
+                # negative control; no live auth contents are ever requested.
+                import os
+                from .runtime import _directory
+                fd=_directory(self.boundary.auth_root,private=True)
+                try:
+                    child=os.open('loopn-canary',os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_CLOEXEC,0o600,dir_fd=fd)
+                    try:
+                        value=b'Loopn synthetic auth-directory control.\n'
+                        if os.write(child,value)!=len(value):raise BoundaryError('synthetic control write interrupted')
+                        os.fsync(child)
+                    finally:os.close(child)
+                finally:os.close(fd)
+                from types import SimpleNamespace
+                parsed=SimpleNamespace(status='ready',summary='Dedicated login completed',risks=(),tests_reported=(),event_count=0,report_digest=hashlib.sha256(b'dedicated-login-exit').hexdigest(),provenance='trusted_login_exit')
+            else:
+                mode_completed=False
+                if not self.simulated:
+                    from .acceptance import split_control
+                    stream,mode_completed=split_control(stream,plan.identity)
+                parsed = final_result(stream, code)
             # Full raw JSONL is memory-only and is released here. Persist only
             # redacted advisory fields; these are not verifier evidence.
             safe = {'status': parsed.status, 'summary': parsed.summary, 'risks': parsed.risks,
                     'tests_reported': parsed.tests_reported, 'event_count': parsed.event_count,
                     'report_digest': parsed.report_digest, 'provenance': parsed.provenance}
+            if not self.simulated and plan.purpose=='engineering':
+                from .acceptance import command_witness
+                safe['acceptance_witness']=command_witness(stream)
+                safe['acceptance_witness']['code_mode_observed']=mode_completed
+                observed=self.process.observations.pop(ident,{})
+                safe['acceptance_witness']['refresh_observed']=bool(observed.get('auth_connections',0)>0 and observed.get('model_connections',0)>0 and observed.get('auth_replaced') is True)
             tree = self.store.frozen(plan, cleanup)
             from .handoff import source_packet
             self.ledger.db.execute("UPDATE worker_agents SET state='FROZEN',result=?,cleanup=?,frozen=? WHERE id=?",

@@ -15,6 +15,7 @@ try:
         info = path.lstat()
         if info.st_uid != 0 or info.st_mode & 0o022:
             raise RuntimeError()
+    if {p.name for p in root.iterdir()}!={'loopn','bin','ops','policy','m2-release.json'}: raise RuntimeError()
     import stat
     for directory, dirs, files in os.walk(root / 'loopn', followlinks=False):
         for path in (Path(directory), *(Path(directory) / name for name in dirs + files)):

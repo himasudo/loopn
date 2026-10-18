@@ -39,19 +39,23 @@ def require_container():
 def decode(raw):
     if not isinstance(raw, bytes) or not 1 <= len(raw) <= 32768: raise ValueError()
     value = json.loads(raw, object_pairs_hook=_unique, parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
-    if (not isinstance(value, dict) or set(value) != {'schema', 'argv', 'env', 'relay_name', 'deadline'}
+    if (not isinstance(value, dict) or set(value)-{'audit_nonce'} != {'schema', 'argv', 'env', 'relay_name', 'deadline'}
             or value['schema'] != 'loopn.client-init.v1' or not isinstance(value['argv'], list)
-            or not 10 <= len(value['argv']) <= 160 or value['argv'][:2] != ['/runtime/codex', 'exec']
+            or not 7 <= len(value['argv']) <= 160
             or any(not isinstance(a, str) or not a or len(a) > 8192 or '\0' in a for a in value['argv'])
-            or value['argv'][-1] != '-' or not isinstance(value['env'], dict)
+            or not isinstance(value['env'], dict)
             or set(value['env']) != {'PATH', 'HOME', 'CODEX_HOME', 'TMPDIR', 'LANG'}
             or value['env'] != {'PATH': '/runtime:/usr/bin:/bin', 'HOME': '/client', 'CODEX_HOME': '/client',
                                'TMPDIR': '/tmp', 'LANG': 'C.UTF-8'}
             or not isinstance(value['relay_name'], str) or len(value['relay_name']) != 37
             or value['relay_name'][-5:] != '.sock' or any(c not in '0123456789abcdef' for c in value['relay_name'][:32])
             or type(value['deadline']) not in (int, float) or not math.isfinite(value['deadline'])): raise ValueError()
-    for flag in ('--strict-config', '--ignore-user-config', '--ignore-rules', '--ephemeral', '--json'):
-        if flag not in value['argv']: raise ValueError()
+    if 'audit_nonce' in value and (not isinstance(value['audit_nonce'],str) or len(value['audit_nonce'])!=64 or any(c not in '0123456789abcdef' for c in value['audit_nonce'])):raise ValueError()
+    login=['/runtime/codex','-c','forced_login_method=\"chatgpt\"','-c','cli_auth_credentials_store=\"file\"','login','--device-auth']
+    if value['argv']!=login:
+        if value['argv'][:2]!=['/runtime/codex','exec'] or value['argv'][-1]!='-': raise ValueError()
+        for flag in ('--strict-config', '--ignore-user-config', '--ignore-rules', '--ephemeral', '--json'):
+            if flag not in value['argv']: raise ValueError()
     return value
 
 
@@ -91,12 +95,14 @@ def forward(client, destination, deadline, stop):
 
 
 def main():
-    listener = process = None
+    listener = process = audit_listener = None
+    audit_result=[False];audit_thread=None
     stop, connections, threads = threading.Event(), set(), []
     lock = threading.Lock()
     try:
         require_container()  # before policy, socket, process or authentication
         with open('/policy/client.json', 'rb') as source: spec = decode(source.read(32769))
+        if 'audit_nonce' not in spec: raise ValueError()
         remaining = spec['deadline'] - time.time()
         if not 0 < remaining <= 3600: raise ValueError()
         started_boot = time.clock_gettime(time.CLOCK_BOOTTIME); started_wall = time.time()
@@ -115,11 +121,40 @@ def main():
                 client.close()
                 if upstream is not None: upstream.close()
                 with lock: connections.discard(client)
+        # Private local control socket; it carries one boolean completion
+        # witness, never source/output/auth. Tool namespaces deny /out.
+        audit_listener=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+        audit_listener.bind('/out/code-mode.audit');os.chmod('/out/code-mode.audit',0o600)
+        audit_listener.listen(4);audit_listener.settimeout(.1)
+        def audit_server():
+            while not stop.is_set():
+                try: peer,_=audit_listener.accept()
+                except socket.timeout: continue
+                except OSError:return
+                try:
+                    peer.settimeout(.5)
+                    _,uid,_=struct.unpack('3i',peer.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,struct.calcsize('3i')))
+                    if uid!=os.getuid():continue
+                    def read(size):
+                        raw=bytearray();until=time.monotonic()+.5
+                        while len(raw)<size:
+                            if time.monotonic()>=until:raise ValueError()
+                            data=peer.recv(size-len(raw))
+                            if not data:raise ValueError()
+                            raw.extend(data)
+                        return bytes(raw)
+                    size=struct.unpack('!I',read(4))[0]
+                    if not 1<=size<=1024:continue
+                    value=json.loads(read(size),object_pairs_hook=_unique)
+                    if value=={'schema':'loopn.code-mode-witness.v1','nonce':spec['audit_nonce'],'completed':True}:audit_result[0]=True
+                except (OSError,ValueError,TypeError):pass
+                finally:peer.close()
+        audit_thread=threading.Thread(target=audit_server,daemon=True);audit_thread.start()
         env = dict(spec['env'])
         for key in ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy'):
             env[key] = 'http://127.0.0.1:3128'
         env.update(NO_PROXY='', no_proxy='')
-        process = subprocess.Popen(spec['argv'], stdin=0, stdout=1, stderr=subprocess.DEVNULL,
+        process = subprocess.Popen(spec['argv'], stdin=0, stdout=1, stderr=1 if spec['argv'][-1]=='--device-auth' else subprocess.DEVNULL,
             cwd='/workspace', env=env, close_fds=True, start_new_session=True)
         while process.poll() is None:
             elapsed = time.clock_gettime(time.CLOCK_BOOTTIME) - started_boot
@@ -131,11 +166,17 @@ def main():
             if len(threads) >= 4: client.close(); continue
             with lock: connections.add(client)
             thread = threading.Thread(target=bridge, args=(client,), daemon=True); threads.append(thread); thread.start()
-        return process.returncode if 0 <= process.returncode <= 255 else 125
+        code=process.returncode if 0 <= process.returncode <= 255 else 125
+        stop.set();audit_listener.close();audit_thread.join(timeout=1)
+        if spec['argv'][-1]!='--device-auth':
+            print(json.dumps({'type':'loopn.control','nonce':spec['audit_nonce'],'code_mode_completed':audit_result[0]},separators=(',',':')),flush=True)
+        return code
     except (OSError, ValueError, KeyError, TypeError, RecursionError): return 125
     finally:
         stop.set()
         if listener is not None: listener.close()
+        if audit_listener is not None:audit_listener.close()
+        if audit_thread is not None:audit_thread.join(timeout=1)
         with lock:
             for client in connections:
                 try: client.shutdown(socket.SHUT_RDWR)

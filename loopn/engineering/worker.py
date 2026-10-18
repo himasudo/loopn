@@ -275,6 +275,8 @@ class WorkerService:
             raise BoundaryError("worker plan differs from enrolled policy")
         profile.task_paths(plan.envelope.allowed_paths)
         operation = request["operation"]
+        if not self.simulated and operation in ('HANDOFF','CREATE','START'):
+            require_native_execution('job_launch',plan=plan)
         if request["container_id"] is not None: container_id(request["container_id"])
         if operation in ("HANDOFF", "SOURCE", "CREATE") and request["container_id"] is not None:
             raise BoundaryError("unexpected container identity")

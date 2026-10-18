@@ -175,7 +175,7 @@ class KernelCgroups:
             os.close(root)
 
     def create(self, ident, plan):
-        require_native_execution()
+        require_native_execution('job_launch',plan=plan)
         root = _directory(self.policy.root, private=True)
         try:
             _cgfs(root)
@@ -317,7 +317,7 @@ class CgroupRegistry:
         return row, strict_json(row['pin'])
 
     def reserve(self, ident, plan):
-        if not self.simulated: require_native_execution()
+        if not self.simulated: require_native_execution('job_launch',plan=plan)
         db = self.ledger.db
         prior = db.execute('SELECT * FROM worker_scopes WHERE job_id=?', (ident,)).fetchone()
         if prior is not None:

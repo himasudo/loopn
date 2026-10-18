@@ -1,0 +1,37 @@
+name: Loopn verification
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+jobs:
+  verify:
+    name: tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout exact head
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          repository: ${{ github.repository }}
+          persist-credentials: false
+          fetch-depth: 1
+          submodules: false
+          lfs: false
+      - name: Bind exact source
+        shell: bash --noprofile --norc -e -o pipefail {0}
+        env:
+          LOOPN_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test "$(/usr/bin/git rev-parse HEAD)" = "$LOOPN_HEAD"
+          test -z "$(/usr/bin/git status --porcelain --untracked-files=all)"
+      - name: Prepare pinned image
+        shell: bash --noprofile --norc -e -o pipefail {0}
+        run: |
+          /usr/bin/docker pull docker.io/library/python@sha256:3d361d7fea344d55ac7a0f51ed7faa99213808ccc96fc9b9170adb95b6570b96
+          test "$(/usr/bin/docker image inspect --format '{{.Id}}' docker.io/library/python@sha256:3d361d7fea344d55ac7a0f51ed7faa99213808ccc96fc9b9170adb95b6570b96)" = sha256:720762d97dcd513c0e9e578cbc6cd97bb633f8f9e268ef75b73fd4f4621ea200
+      - name: Verify command 1
+        shell: bash --noprofile --norc -e -o pipefail {0}
+        run: |
+          /usr/bin/docker run --rm --pull=never --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges --user=65532:65532 --memory=536870912 --memory-swap=536870912 --pids-limit=128 --cpus=1 --workdir=/work --env=HOME=/work --env=PATH=/usr/bin:/bin --env=TMPDIR=/tmp --env=LANG=C.UTF-8 --tmpfs=/work:rw,exec,nosuid,nodev,size=268435456,uid=65532,gid=65532,mode=700 --tmpfs=/tmp:rw,noexec,nosuid,nodev,size=16777216,uid=65532,gid=65532,mode=700 --entrypoint=/usr/bin/python3 --mount "type=bind,src=$GITHUB_WORKSPACE,dst=/source,readonly" sha256:720762d97dcd513c0e9e578cbc6cd97bb633f8f9e268ef75b73fd4f4621ea200 -I -S -c 'import os,shutil,sys,unittest;shutil.copytree('"'"'/source'"'"','"'"'/work/src'"'"',ignore=shutil.ignore_patterns('"'"'.git'"'"'));os.chdir('"'"'/work/src'"'"');sys.path.insert(0,os.getcwd());unittest.main(module=None,argv=['"'"'unittest'"'"','"'"'discover'"'"','"'"'-s'"'"','"'"'tests'"'"','"'"'-q'"'"'])'

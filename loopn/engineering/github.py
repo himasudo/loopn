@@ -148,6 +148,11 @@ class GitHubHTTP:
     def request(self, method, path, body=None):
         if method != "GET":
             require_native_execution()  # before token supplier, serialization or I/O
+            # The only native writer is the supervised controller, for one
+            # exact declared publication envelope. The supplier separately
+            # checks approved credential access before any read.
+            from .supervision import require_publication
+            require_publication(self.profile,method=method,path=path,body=body)
         request = self.prepare(method, path, body)
         try:
             token = self.token_provider()

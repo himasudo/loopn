@@ -88,13 +88,16 @@ NATIVE_GATES = (
 )
 
 
-def require_native_execution():
+def require_native_execution(effect='control', *, plan=None, envelope=None):
     # No JSON report, constructor flag, agent message or M1 principal string is
-    # an enrollment authority. Keep this unavailable until the laptop trials
-    # and a separately reviewed native backend establish the actual boundary.
-    raise BoundaryError("native execution unavailable: laptop containment and enrollment gates remain open")
+    # an enrollment authority. Only an installed, live root/TTY acceptance
+    # session can admit finite scenarios; the production adapter stays shut.
+    from .supervision import require_current
+    require_current(effect,plan=plan,envelope=envelope)
 
 
 class NativeCodexAdapter:
     def execute(self, *args, **kwargs):
-        require_native_execution()
+        # The finite acceptance harness has its own enrolled worker path.
+        # No supervised capability grants this production/scheduler adapter.
+        raise BoundaryError('unattended native execution remains unavailable')

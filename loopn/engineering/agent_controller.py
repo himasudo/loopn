@@ -18,14 +18,15 @@ from .workspace import Candidate, gate_change
 
 
 class AgentCoordinator:
-    def __init__(self, journal, profile, boundary, backend, source, pipeline):
+    def __init__(self, journal, profile, boundary, backend, source, pipeline, *, candidate_guard=None):
         if (type(backend) is not AgentBackend or type(source) is not GitHubSourceReader
                 or not isinstance(pipeline, EngineeringPipeline) or pipeline.publisher.journal is not journal
                 or pipeline.publisher.profile != profile or source.client is not pipeline.publisher.client
                 or backend.binding != boundary.binding or backend.simulated != pipeline.publisher.client.simulated):
             raise BoundaryError('one approved source/agent/verifier/publisher composition required')
         self.journal, self.profile, self.boundary, self.backend = journal, profile, boundary, backend
-        self.source, self.pipeline = source, pipeline
+        if candidate_guard is not None and not callable(candidate_guard): raise BoundaryError('trusted candidate guard must be callable')
+        self.source, self.pipeline,self.candidate_guard = source, pipeline,candidate_guard
 
     def _row(self, envelope):
         with self.journal.controller.tx() as cursor:
@@ -97,7 +98,7 @@ class AgentCoordinator:
         if not self.backend.simulated: require_native_execution()
         row, plan = self._row(envelope)
         if row['state'] == 'READY':
-            return self.pipeline.advance(self.candidate(envelope), jobs_policy, public_summary=public_summary)
+            return self._advance_candidate(envelope,jobs_policy,public_summary)
         try: self.journal.require_authority(envelope, self.profile); authorized = True
         except BoundaryError: authorized = False
         if not authorized:
@@ -136,9 +137,16 @@ class AgentCoordinator:
             if state != 'READY':
                 self.journal.block(envelope)
                 return EngineeringProgress('AWAITING_DECISION' if state == 'DECISION_REQUIRED' else 'FAILED')
-            return self.pipeline.advance(self.candidate(envelope), jobs_policy, public_summary=public_summary)
         except BaseException:
             # Source/result validation failure does not turn into launch or
             # publication authority. Keep the slot for explicit resolution.
             self.journal.block(envelope)
             raise
+        # Publication/CI own their unknown and waiting transitions. A validated
+        # source return must not reclassify their failures as source failures.
+        return self._advance_candidate(envelope,jobs_policy,public_summary)
+
+    def _advance_candidate(self,envelope,jobs_policy,public_summary):
+        candidate=self.candidate(envelope)
+        if self.candidate_guard is not None: self.candidate_guard(candidate)
+        return self.pipeline.advance(candidate,jobs_policy,public_summary=public_summary)
