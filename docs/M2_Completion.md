@@ -22,6 +22,14 @@ inventory command is requested. Work has not copied or run these laptop binaries
 
 ## Three remaining implementation blocks
 
+Progress in the first block: [OwnedJobs](M2_Owned_Jobs.md) now implements
+durable container operation records, single-dispatch create/start, exact-ID
+ownership checks, slot retention and conservative recovery. The offline Podman
+recipe and policy binding are implemented and exercised with a recorded backend.
+This does not complete the native worker: its separate identity/IPC transport,
+source materialization, authenticated client boundary and real cgroup proof
+are still to be connected. No new laptop command is requested.
+
 | Block | Implement in Work first | Completion evidence requiring the final environment |
 | --- | --- | --- |
 | Native worker and recovery | Connect runtime staging and detached source to the approved separate job identity/mounts, controlled CLI configuration, distinct model/command network boundaries and owned container/cgroup lifecycle. Bind create/start/stop/reconcile to the existing frozen envelope and journal. Handle interruption and unknown outcomes before any retry. | A controlled trial against that exact implementation establishes controller/credential denial, actual job identity, model versus command access and descendant cleanup/recovery. Prior helper/profile passes stay credited within their scopes. Sleep/reboot remain deliberate owner actions. |

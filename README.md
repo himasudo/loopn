@@ -13,11 +13,11 @@ pinned Codex JSONL/report ingestion. Subsequent increments add exact-revision CI
 policy and a durable publication/reconciliation protocol with fixture transports.
 The read-only CI collector, advisory history importer and separately reviewed
 opt-in laptop feasibility tool bring the complete offline Work batch to
-**338 tests**, including all 40 unchanged
+**383 tests**, including all 40 unchanged
 M1 regressions. Native agent execution, verification and publication remain
 unavailable; recorded results cannot establish laptop security or authorize live
 publication. See [M2 scope and gates](docs/M2.md) and the
-[current Work verification record](docs/M2_Runtime_Verification.json).
+[current Work verification record](docs/M2_Owned_Job_Verification.json).
 
 The main adapter parser rejects typed CLI diagnostic/error items even when the
 process exits zero and the turn completes. Missing, malformed or unreviewed
@@ -75,6 +75,15 @@ unsupported content; it opens no files and grants no execution authority.
 Private paths are not guessed or stored in the pins. See the
 [remaining M2 implementation blocks](docs/M2_Completion.md). Older execution
 commands and completed inventory modes must not be repeated.
+
+The [owned-job lifecycle](docs/M2_Owned_Jobs.md) now journals container
+create/start/stop/remove operations, checks full ownership identities and
+reconciles crashes/unknown outcomes without relaunching a job. Unresolved jobs
+hold the global slot and block cancellation settlement. An offline Podman plan
+binds the frozen tree, reviewed command/image, resources and fixed recipe to
+the admitted policy. These are implemented controller/protocol components with
+recorded backend tests; the real worker transport and native cgroup-stop proof
+remain disabled. No new laptop command is requested.
 
 Run the complete offline batch from the repository root on Python 3.11+:
 

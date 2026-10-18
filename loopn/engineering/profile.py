@@ -56,6 +56,7 @@ class RepositoryProfile:
     ci: CIPolicy
     author: CommitAuthor | None = None
     runtime_bundle_digest: str | None = None
+    job_policy_digest: str | None = None
 
     def __post_init__(self):
         if (type(self.repository_id) is not int or self.repository_id <= 0
@@ -69,6 +70,8 @@ class RepositoryProfile:
         ref_name(self.base_ref)
         if self.runtime_bundle_digest is not None:
             digest(self.runtime_bundle_digest)
+        if self.job_policy_digest is not None:
+            digest(self.job_policy_digest)
 
     @property
     def document(self):
@@ -82,6 +85,8 @@ class RepositoryProfile:
         # or changing a reviewed runtime invalidates the prior phase grant.
         if self.runtime_bundle_digest is not None:
             document["runtime_bundle_digest"] = self.runtime_bundle_digest
+        if self.job_policy_digest is not None:
+            document["job_policy_digest"] = self.job_policy_digest
         return document
 
     @property

@@ -33,6 +33,16 @@ CREATE TABLE IF NOT EXISTS m2_plans(
  parent_sha TEXT NOT NULL, public_summary TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS m2_ci_receipts(
  attempt_id TEXT PRIMARY KEY REFERENCES attempts(id), document TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS m2_jobs(
+ id TEXT PRIMARY KEY, attempt_id TEXT NOT NULL REFERENCES attempts(id),
+ ordinal INTEGER NOT NULL, plan_hash TEXT NOT NULL, document TEXT NOT NULL,
+ state TEXT NOT NULL, container_id TEXT, exit_code INTEGER,
+ created REAL NOT NULL, deadline REAL NOT NULL,
+ UNIQUE(attempt_id,ordinal));
+CREATE UNIQUE INDEX IF NOT EXISTS m2_one_owned_job ON m2_jobs((1)) WHERE state!='CLOSED';
+CREATE TABLE IF NOT EXISTS m2_job_operations(
+ id TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES m2_jobs(id),
+ kind TEXT NOT NULL, state TEXT NOT NULL, generation INTEGER NOT NULL);
 """
 KINDS = {"CREATE_COMMIT", "CREATE_REF", "UPDATE_REF", "CREATE_PR"}
 
@@ -63,6 +73,9 @@ class EngineeringJournal:
             cursor.execute("""UPDATE outbox SET state='HELD' WHERE operation_id IN
                 (SELECT operation_id FROM m2_requests WHERE operation_id IN
                  (SELECT id FROM operations WHERE state='UNKNOWN'))""")
+            cursor.execute("UPDATE m2_job_operations SET state='UNKNOWN' WHERE state='DISPATCHING' AND generation!=?", (controller.generation,))
+            cursor.execute("""UPDATE m2_jobs SET state='RECONCILING' WHERE state!='CLOSED'
+                AND attempt_id IN (SELECT id FROM attempts WHERE generation!=?)""", (controller.generation,))
 
     def _authorized(self, cursor, attempt_id, *, allow_observation=False):
         c = self.controller
@@ -115,6 +128,7 @@ class EngineeringJournal:
                     or task["repository_id"] != profile.repository_id):
                 raise BoundaryError("task/profile is unapproved, stale or not executable")
             if cursor.execute("SELECT 1 FROM m2_slot").fetchone() or cursor.execute(
+                    "SELECT 1 FROM m2_jobs WHERE state!='CLOSED'").fetchone() or cursor.execute(
                     "SELECT 1 FROM tasks WHERE state IN ('ACTIVE','STOPPING','AWAITING_MERGE','AWAITING_DECISION')").fetchone():
                 raise BusyController("one admitted task globally, including review and decision waits")
             for predecessor in json.loads(task["dependencies"]):
@@ -321,6 +335,8 @@ class EngineeringJournal:
                 raise BoundaryError("matching simulated cancellation required")
             if cursor.execute("SELECT 1 FROM operations WHERE attempt_id=? AND state NOT IN ('CONFIRMED','NOT_SENT')", (envelope.attempt_id,)).fetchone():
                 raise BoundaryError("cancellation still has an unknown remote outcome")
+            if cursor.execute("SELECT 1 FROM m2_jobs WHERE attempt_id=? AND state!='CLOSED'", (envelope.attempt_id,)).fetchone():
+                raise BoundaryError("owned jobs must be reconciled before cancellation releases the slot")
             cursor.execute("UPDATE tasks SET state='CANCELLED' WHERE id=?", (envelope.task_id,))
             cursor.execute("UPDATE attempts SET state='CANCELLED',ended=? WHERE id=?", (c.clock(), envelope.attempt_id))
             cursor.execute("UPDATE m2_runs SET stage='CANCELLED' WHERE attempt_id=?", (envelope.attempt_id,))
