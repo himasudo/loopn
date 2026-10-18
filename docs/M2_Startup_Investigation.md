@@ -1,9 +1,12 @@
 # Authenticated startup investigation
 
 This records the r9/r10 investigation. The subsequent
-[runtime-bundle increment](M2_Runtime_Bundle.md) adds checked binary custody and
-a read-only r11 inventory. The earlier recommendation against another
-authenticated trial remains in effect.
+[runtime-bundle increment](M2_Runtime_Bundle.md) adds checked binary custody.
+The owner completed the r11 inventory: the normal installed sibling host is
+present, while its lookup omitted the known parent-resource bwrap candidate.
+r12 corrects that defect and offers a helper-only metadata supplement without
+repeating CLI/host reads. The earlier recommendation against another
+authenticated trial remains in effect; r9's ENOENT cause is still unconfirmed.
 
 Updated 18 October 2026. This is an M2 compatibility investigation within the
 approved architecture, not a replacement architecture or native enrollment.

@@ -1,0 +1,116 @@
+{
+  "schema": "loopn.owner-runtime-evidence.v1",
+  "reported_date": "2026-10-18",
+  "environment": "Owner-reported Ubuntu laptop; not ChatGPT Work",
+  "provenance": "Owner-supplied r11 report.json and matching summary.txt; not signed binary provenance, execution approval or worker enrollment",
+  "artifact_sha256": {
+    "report.json": "9097a69f1ab6552c4ce9595d522c59fd3c734205497cf96bfa2e961f871828f3",
+    "summary.txt": "dbe6a3ebb55fc7333616625263bb489d31f9870c438cb9f39e3d3abadd08b59e"
+  },
+  "probe_revision": "m2-gap-r11",
+  "expected_reviewed_probe_sha256": "6d729b267182dee0ad683b0ea1f9e726abf959f55f89426344b71aee414b8850",
+  "probe_source_digest_scope": "Reviewed delivered file identity; uploaded report does not attest the bytes actually executed",
+  "result_counts": {
+    "MANUAL_REQUIRED": 2
+  },
+  "runtime_inventory_status": "MANUAL_REQUIRED",
+  "inventory": {
+    "schema": "loopn.runtime-inventory.v1",
+    "components": {
+      "codex": {
+        "native": {
+          "state": "OBSERVED",
+          "size_bytes": 296865480,
+          "sha256": "399ff69c431c066e40de318fba45c2b07f45a76b19939d247ee4828fc70c4215",
+          "elf_architecture": "x86_64",
+          "metadata": {
+            "regular_file": true,
+            "size_bytes": 296865480,
+            "copy_limit_bytes": 335544320,
+            "hardlink_count": 1,
+            "trusted_owner": true,
+            "group_or_world_writable": false,
+            "blocking_reasons": []
+          },
+          "privilege_bits_present": false
+        }
+      },
+      "bwrap": {
+        "resource": {
+          "state": "ABSENT"
+        },
+        "sibling": {
+          "state": "ABSENT"
+        }
+      },
+      "code_mode_host": {
+        "resource": {
+          "state": "ABSENT"
+        },
+        "sibling": {
+          "state": "OBSERVED",
+          "size_bytes": 74277776,
+          "sha256": "8724d73ec190536233ab4628d24a071bfbcf27e5124f08fe35129f26fe48b916",
+          "elf_architecture": "x86_64",
+          "metadata": {
+            "regular_file": true,
+            "size_bytes": 74277776,
+            "copy_limit_bytes": 335544320,
+            "hardlink_count": 1,
+            "trusted_owner": true,
+            "group_or_world_writable": false,
+            "blocking_reasons": []
+          },
+          "privilege_bits_present": false
+        }
+      }
+    },
+    "complete_supported_candidate_set": false,
+    "ambiguous_components": [],
+    "candidate_review_required": false,
+    "architecture_consistent": null,
+    "cli_version_verified_by_this_inventory": false,
+    "model_requested": false,
+    "authentication_attempted": false,
+    "subprocess_started": false,
+    "files_copied": false,
+    "scope": "Known binary metadata/hashes only; no signature, version pairing, ABI, tool dispatch, C04 or native enrollment verdict"
+  },
+  "cli_digest_matches_prior_owner_evidence": true,
+  "helper_reconciliation": {
+    "r11_scope": "Only CLI-directory resource and sibling helper candidates inspected; both reported ABSENT",
+    "validator_defect_confirmed": true,
+    "omitted_reviewed_candidate": "parent_resource",
+    "existing_successful_stager_included_candidate": true,
+    "current_parent_candidate_observed_by_r11": false,
+    "current_helper_absence_established": false,
+    "prior_helper_source": "docs/M2_Startup_Evidence.json",
+    "prior_helper_sha256": "77360cb751ccedc5971391444ac86a8a33c15b04d6b4a6fe45f5d25496e62c4c",
+    "prior_helper_passes_revoked": false,
+    "actual_current_location_confirmed": false,
+    "missing_host_hypothesis": "Host is present in the normal installed sibling layout; r9 probe omitted it when detaching the CLI. Whether that caused r9 ENOENT remains unconfirmed"
+  },
+  "existing_ubuntu_evidence": {
+    "P04": "PASS",
+    "F03": "PASS",
+    "C04": "PARTIAL"
+  },
+  "authenticated_request_status": "not_attempted",
+  "native_execution_enabled": false,
+  "completed_inventory_not_to_repeat": [
+    "CLI metadata/hash",
+    "Code Mode sibling-host metadata/hash"
+  ],
+  "new_laptop_request": {
+    "command": "python3 m2_laptop_gap_probe_r12.py --inspect-helper --output-dir loopn-m2-helper-inventory-r12",
+    "scope": "Read-only supplement for three fixed bwrap candidates; no CLI/host content read, copying, subprocess, auth or model turn",
+    "performed": false
+  },
+  "limitations": [
+    "R00 remains MANUAL_REQUIRED; no complete runtime acceptance is inferred from a partial inventory",
+    "Basic headers/hash observations do not establish release signing, matching binary versions, ABI closure or runtime containment",
+    "The omitted candidate is a confirmed tool defect; its actual current local presence requires observation, not an assumption",
+    "Earlier P04/F03 and scoped C04/r6/r8/r9 B00 passes remain credited; C04 overall remains PARTIAL",
+    "No new authentication/credential-denial, job identity, network, descendant cleanup, sleep/reboot, CI or supervised end-to-end result"
+  ]
+}

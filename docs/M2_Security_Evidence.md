@@ -20,6 +20,7 @@ executable enrollment grant. Native execution remains disabled.
 | r8 configured command environment | PASS within scope | The synthetic client-only marker was absent in the command. This is one controlled marker, not a complete real-secret inventory or authenticated-client bootstrap result. |
 | r8 configured command-network observations | PASS within scope | Private network namespace, IPv4/IPv6 absence of external routes and UDP route-selection denial passed through the named-profile path. No network payload was sent. Final client/controller/socket/LAN/tailnet isolation remains separate. |
 | r9 stdio execution-backend preflight (B00) | PASS within scope | The fixed Python command completed through the pinned native execution backend, acknowledged linuxSeccomp, exited/closed with code zero and passed all eleven synthetic controls. Empty temporary client homes, no model/authentication request and explicit raw permissions; this is separate from r8's managed-profile/compiler result. Host canaries were rechecked before the later authenticated stage. |
+| r11 runtime metadata inventory | MANUAL_REQUIRED overall; scoped observations retained | The CLI hash matches earlier runs. The trusted, single-link, nonprivileged x86_64 sibling Code Mode host was observed (74,277,776 bytes). Two helper candidates were absent; the inventory omitted the known parent-resource candidate. No complete helper-absence, runtime/C04 or execution verdict follows. |
 
 The r6 direct report has **11 PASS, 0 FAIL, 0 SKIP and 1 MANUAL_REQUIRED**. The
 remaining entry is NATIVE: actual rootless job identity, controller isolation,
@@ -63,6 +64,17 @@ Neither a model-backed command nor a post-authenticated-stage canary verdict
 is established by this report. B00's preflight result stays credited. NATIVE
 remains MANUAL_REQUIRED and native_execution_enabled is false. Do not rerun r9.
 
+The actual **r11 Ubuntu report** has **2 MANUAL_REQUIRED** and no execution.
+Its [runtime evidence record](M2_Runtime_Evidence.json) preserves both original
+artifact digests, the CLI/host observations, unknown complete-set architecture
+and the absence of CLI/auth/model/copy activity. The host exists in the normal
+installation; the detached r9 fixture omitted it, but no report proves that
+caused ENOENT. r11's helper lookup missed a third path already used by the
+successful stager. That confirmed validator defect does not revoke earlier
+helper passes, prove current helper absence or confirm its current location.
+Do not repeat CLI/host inventory. r12 shares the existing three helper paths
+and supplies a helper-only read mode; no existing execution boundary is relaxed.
+
 Provenance: owner-supplied r6, r7, r8 and r9 report.json and summary.txt, with each
 scope and reported revision retained separately. Their hashes and safe observations are
 recorded in M2_Gap_Probe_Verification.json and M2_Startup_Evidence.json. These are owner-reported runtime
@@ -77,7 +89,7 @@ identifiers, auth contents or raw command logs are needed in this ledger.
 | Gate | What remains |
 | --- | --- |
 | Authenticated high-level command profile | The raw-helper, standalone named profile and r9 model-free execution backend have scoped Ubuntu passes. The later r9 authenticated stage still observed no command, as in r6/r7. Resolve the selected tool runtime and trusted dependency packaging before proposing another authenticated trial. A B00 pass does not certify that higher-level path. |
-| Actual runtime dependency enrollment | The controller stager and hash/policy binding pass Work filesystem tests. Supply the real installed component metadata through the read-only r11 inventory, review the actual manifest and establish release/ABI/dispatch compatibility before native use. A custody receipt is not enrollment. |
+| Actual runtime dependency enrollment | The controller stager and hash/policy binding pass Work filesystem tests. r11 now supplies actual CLI/host metadata; its omitted helper path is corrected. Obtain only the missing helper metadata through r12, compare prior digests/architectures, review actual pins and establish release/ABI/dispatch compatibility before native use. A custody receipt is not enrollment. |
 | Complete credential boundary | Inventory the final client's bootstrap/config/auth surface and alternate access paths without reading real secrets. A synthetic environment-marker denial is not proof that every real credential is absent. The normal authenticated client can load bootstrap state and may refresh its login. |
 | Complete network boundary | The direct namespace/route observations passed. Still establish the final worker's host/controller/LAN/tailnet/socket isolation and reviewed model-client transport; a command permission profile does not itself constrain all client service traffic. |
 | Controller and identity separation | Establish the actual job identity, exposed mounts/environment/sockets and inability to access the controller journal/publisher credentials. Existing fixture isolation remains credited. |
@@ -97,10 +109,11 @@ test or the completed r8 named-profile test. The [probe guide](M2_Laptop_Gap_Pro
 now records the r8 command as historical evidence, not a new request. The
 [r9 startup guide](M2_Startup_Check.md) now records a completed trial, not a new
 command request. Its model-free backend pass need not be repeated. All older
-authenticated commands remain on hold. The only new local request is the
-[read-only r11 inventory](M2_Runtime_Bundle.md) of fixed runtime binaries.
-It starts no CLI, auth or model session, copies no binary and opens no auth or
-configuration contents. It does not repeat any passed execution test.
+authenticated commands remain on hold. r11 is also complete and must not be
+repeated. The only new local request is the
+[read-only r12 helper supplement](M2_Runtime_Bundle.md): three fixed bwrap
+candidates, with no CLI/host content reads, subprocess, auth/model session,
+binary copying or auth/config access. It does not repeat passed execution tests.
 The remaining diagnostic boundary is authenticated client bootstrap and the
 exec/unified-tool path. The standalone profile pass alone cannot identify or
 repair the earlier ENOENT cause; helper aliases, added runtime read roots,

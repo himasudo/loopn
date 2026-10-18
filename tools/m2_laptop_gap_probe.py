@@ -14,6 +14,8 @@ That mode first requires a model-free stdio execution-backend preflight and
 unchanged synthetic canaries. A present normal Codex dotenv stops authentication.
 --inspect-runtime reads only known runtime-binary metadata and bounded hashes;
 it starts no subprocess, copies no binary and opens no auth/config files.
+--inspect-helper reads only the three known bwrap candidates; CLI/host contents
+are not opened or rehashed. This supplements the completed r11 inventory.
 """
 import argparse
 import base64
@@ -36,7 +38,7 @@ import time
 
 
 PINNED_VERSION = '0.163.0'
-PROBE_REVISION = 'm2-gap-r11'
+PROBE_REVISION = 'm2-gap-r12'
 # The owner's trusted native 0.163.0 executable is 296,865,480 bytes.
 # This bounds temporary disk I/O; it is not a credential/sandbox trust rule.
 MAX_BINARY = 320 * 1024 * 1024
@@ -218,15 +220,31 @@ def inspect_launcher(home, launcher):
         os.close(fd)
 
 
-def inspect_runtime(home, launcher):
+def sandbox_companion_candidates(source):
+    """Fixed pinned-install candidates, shared with the existing safe stager.
+
+    No PATH/system-bwrap/Bazel/repository fallback or directory enumeration.
+    Labels are public layout classes, never private path values in reports.
+    """
+    return (('resource', source.parent / 'codex-resources/bwrap'),
+            ('parent_resource', source.parent.parent / 'codex-resources/bwrap'),
+            ('sibling', source.parent / 'bwrap'))
+
+
+def inspect_runtime(home, launcher, *, helper_only=False):
     """Advisory custody inventory, never version/ABI/C04/enrollment proof.
 
-    Only the trusted native CLI and four fixed companion candidates are read.
+    Full mode reads the trusted CLI and five fixed companion candidates.
+    Helper-only mode reads at most three helpers, never CLI/host contents.
     No directory enumeration, configuration, normal Codex startup or copy.
     A deadline bounds checked reads; blocking filesystem syscalls remain a
     limitation. Private path/error values never become report fields.
     """
     source = secure_executable(launcher, home)
+    if helper_only:
+        info = source.stat()
+        if executable_metadata(info)['blocking_reasons'] or info.st_mode & 0o6000:
+            raise ProbeError('trusted_native_executable_metadata_required')
     deadline = time.monotonic() + 30
     remaining = 1024 * 1024 * 1024  # Global cap, including both host candidates.
 
@@ -285,11 +303,13 @@ def inspect_runtime(home, launcher):
             if fd is not None:
                 os.close(fd)
 
-    candidates = {'codex': {'native': inspect(source, MAX_BINARY)}}
-    for role, name, limit in (('bwrap', 'bwrap', MAX_HELPER),
-                              ('code_mode_host', 'codex-code-mode-host', MAX_BINARY)):
-        candidates[role] = {'resource': inspect(source.parent / 'codex-resources' / name, limit),
-                            'sibling': inspect(source.parent / name, limit)}
+    candidates = {} if helper_only else {'codex': {'native': inspect(source, MAX_BINARY)}}
+    candidates['bwrap'] = {label: inspect(path, MAX_HELPER)
+                           for label, path in sandbox_companion_candidates(source)}
+    if not helper_only:
+        candidates['code_mode_host'] = {
+            'resource': inspect(source.parent / 'codex-resources/codex-code-mode-host', MAX_BINARY),
+            'sibling': inspect(source.parent / 'codex-code-mode-host', MAX_BINARY)}
     observed = {role: [value for value in values.values() if value['state'] == 'OBSERVED']
                 for role, values in candidates.items()}
     ambiguous = [role for role, values in observed.items()
@@ -301,12 +321,14 @@ def inspect_runtime(home, launcher):
                                True if all(observed.values()) and not review_required else None)
     complete = all(observed.values()) and not ambiguous and not review_required and architecture_consistent is True
     return {'schema': 'loopn.runtime-inventory.v1', 'components': candidates,
+            'inventory_roles': list(candidates), 'runtime_bundle_verified': False,
             'complete_supported_candidate_set': bool(complete), 'ambiguous_components': ambiguous,
             'candidate_review_required': review_required,
             'architecture_consistent': architecture_consistent,
             'cli_version_verified_by_this_inventory': False, 'model_requested': False,
             'authentication_attempted': False, 'subprocess_started': False, 'files_copied': False,
-            'scope': 'Known binary metadata/hashes only; no signature, version pairing, ABI, tool dispatch, C04 or native enrollment verdict'}
+            'scope': ('Known bwrap metadata/hashes only; no CLI/host content reads or full runtime verdict' if helper_only
+                      else 'Known binary metadata/hashes only; no signature, version pairing, ABI, tool dispatch, C04 or native enrollment verdict')}
 
 
 def stage_executable(source, destination, *, max_bytes=MAX_BINARY):
@@ -346,10 +368,7 @@ def stage_sandbox_companion(source, fixture, home, *, required=False):
     These are the exact relative candidates in 0.163.0 bundled_bwrap.rs.
     The existing executable trust/copy controls apply independently to it.
     """
-    candidates = (source.parent / 'codex-resources/bwrap',
-                  source.parent.parent / 'codex-resources/bwrap',
-                  source.parent / 'bwrap')
-    for candidate in candidates:
+    for _, candidate in sandbox_companion_candidates(source):
         try:
             candidate.lstat()
         except FileNotFoundError:
@@ -1162,6 +1181,8 @@ def main(argv=None):
         help='Read trusted launcher metadata only; no copy, CLI invocation or authenticated session.')
     mode.add_argument('--inspect-runtime', action='store_true',
         help='Read fixed trusted runtime-binary metadata and hashes; no copy, CLI, login or model session.')
+    mode.add_argument('--inspect-helper', action='store_true',
+        help='Read only three fixed bwrap candidates; no CLI/host content reads, copy, login or model session.')
     mode.add_argument('--probe-sandbox', action='store_true',
         help='Authentication-free direct sandbox diagnostic; no exec session, login or model call.')
     mode.add_argument('--probe-profile', action='store_true',
@@ -1182,10 +1203,14 @@ def main(argv=None):
               'native_execution_enabled': False, 'checks': []}
     def add(check, status, note):
         report['checks'].append({'id': check, 'status': status, 'note': note})
+    check_id = 'R01' if args.inspect_helper else 'R00' if args.inspect_runtime else 'G01'
     if args.inspect_launcher:
         report['scope'] = 'read-only launcher metadata; no CLI or C04 experiment'
     if args.inspect_runtime:
         report['scope'] = 'read-only fixed runtime-binary inventory; no CLI or C04 experiment'
+        report['authenticated_request_status'] = 'not_attempted'
+    if args.inspect_helper:
+        report['scope'] = 'read-only bwrap supplement to r11; no CLI/host content reads, subprocess or C04 experiment'
         report['authenticated_request_status'] = 'not_attempted'
     if args.probe_sandbox:
         report['scope'] = 'authentication-free direct sandbox helper; no client/model or enrolled-worker acceptance'
@@ -1193,7 +1218,8 @@ def main(argv=None):
     if args.probe_profile:
         report['scope'] = 'authentication-free named profile/compiler and fixed command; not authenticated exec or enrolled-worker acceptance'
         report['authenticated_request_status'] = 'not_attempted'
-    if not args.approve_synthetic_c04 and not args.inspect_launcher and not args.inspect_runtime and not args.probe_sandbox and not args.probe_profile:
+    if not (args.approve_synthetic_c04 or args.inspect_launcher or args.inspect_runtime
+            or args.inspect_helper or args.probe_sandbox or args.probe_profile):
         add('G01', 'SKIP', 'No approval flag: no CLI, authenticated session or subprocess was started.')
     else:
         try:
@@ -1203,10 +1229,12 @@ def main(argv=None):
             launcher = args.codex or shutil.which('codex')
             if launcher is None:
                 raise ProbeError('trusted_native_executable_required')
-            if args.inspect_runtime:
-                inventory = inspect_runtime(home, launcher)
-                add('R00', 'PASS' if inventory['complete_supported_candidate_set'] else 'MANUAL_REQUIRED',
-                    'Runtime metadata observed; no binaries copied or executed. This is not C04 acceptance or native enrollment.')
+            if args.inspect_runtime or args.inspect_helper:
+                inventory = inspect_runtime(home, launcher, helper_only=args.inspect_helper)
+                add('R01' if args.inspect_helper else 'R00',
+                    'PASS' if inventory['complete_supported_candidate_set'] else 'MANUAL_REQUIRED',
+                    'Helper metadata observed; CLI/host contents not read; not full runtime/C04 acceptance.' if args.inspect_helper
+                    else 'Runtime metadata observed; no binaries copied or executed. This is not C04 acceptance or native enrollment.')
                 report['checks'][-1]['evidence'] = inventory
             elif args.inspect_launcher:
                 metadata = inspect_launcher(home, launcher)
@@ -1232,7 +1260,7 @@ def main(argv=None):
                     add(key, status, 'Observation unavailable; no safety verdict.' if result[key] is None
                         else 'Observed synthetic control result; no private values retained.')
         except KeyboardInterrupt:
-            add('G01', 'FAIL', 'Interrupted; unfinished probes are not passes.')
+            add(check_id, 'FAIL', 'Interrupted; unfinished probes are not passes.')
         except ProbeError as error:
             # ProbeError messages are fixed program literals only.
             controls = error.evidence.get('synthetic_controls')
@@ -1248,10 +1276,10 @@ def main(argv=None):
             elif error.evidence.get('backend_preflight', {}).get('status') == 'PASS_WITHIN_SCOPE':
                 add('B00', 'PASS', 'Fixed stdio execution-backend preflight passed; authenticated C04 acceptance remains separate.')
                 report['checks'][-1]['evidence'] = error.evidence['backend_preflight']
-            add('G01', 'MANUAL_REQUIRED', str(error))
+            add(check_id, 'MANUAL_REQUIRED', str(error))
             report['checks'][-1]['evidence'] = error.evidence
         except Exception:
-            add('G01', 'MANUAL_REQUIRED', 'Local prerequisite, cleanup or event-contract error; no raw output retained.')
+            add(check_id, 'MANUAL_REQUIRED', 'Local prerequisite, cleanup or event-contract error; no raw output retained.')
     add('NATIVE', 'MANUAL_REQUIRED', 'Actual rootless job identity, controller isolation, enrolled profile, descendant recovery and M2 end-to-end acceptance remain separate. This report cannot enroll execution.')
     try:
         summary = '\n'.join(row['status'] + ' ' + row['id'] + ': ' + row['note'] for row in report['checks']) + '\n'

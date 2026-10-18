@@ -13,11 +13,11 @@ pinned Codex JSONL/report ingestion. Subsequent increments add exact-revision CI
 policy and a durable publication/reconciliation protocol with fixture transports.
 The read-only CI collector, advisory history importer and separately reviewed
 opt-in laptop feasibility tool bring the complete offline Work batch to
-**320 tests**, including all 40 unchanged
+**329 tests**, including all 40 unchanged
 M1 regressions. Native agent execution, verification and publication remain
 unavailable; recorded results cannot establish laptop security or authorize live
 publication. See [M2 scope and gates](docs/M2.md) and the
-[current Work verification record](docs/M2_Runtime_Verification.json).
+[current Work verification record](docs/M2_Helper_Verification.json).
 
 The main adapter parser rejects typed CLI diagnostic/error items even when the
 process exits zero and the turn completes. Missing, malformed or unreviewed
@@ -59,10 +59,17 @@ without retaining private messages or changing execution/security policy.
 The [runtime-bundle increment](docs/M2_Runtime_Bundle.md) now stages exactly
 three reviewed binaries, including the host, and binds their hashes/layout to
 the repository policy and frozen attempt. It is a custody prerequisite with no
-execution or enrollment authority. The only new local request is r11's
-read-only --inspect-runtime mode to obtain the installed component metadata
-and digests. It copies and executes no binary, opens no auth/config contents,
-and consumes no model session. Older authenticated commands remain on hold.
+execution or enrollment authority. The completed owner r11 inventory observes
+the existing CLI hash and a trusted sibling Code Mode host. R00 remains
+MANUAL_REQUIRED because the inventory omitted a known parent-resource bwrap
+candidate already used by the earlier successful stager. This validator bug
+does not establish that the installed helper is missing or revoke earlier
+passes. The [owner runtime evidence](docs/M2_Runtime_Evidence.json) preserves
+the exact observations. r12 shares the existing three helper candidates and
+adds --inspect-helper: the sole new local request reads only helper metadata
+and hashes, without rehashing CLI/host contents, copying binaries, opening
+auth/config contents or starting a subprocess/model session. Older execution
+commands and the completed r11 inventory must not be repeated.
 
 Run the complete offline batch from the repository root on Python 3.11+:
 

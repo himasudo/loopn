@@ -38,6 +38,143 @@ class RuntimeInventoryTests(unittest.TestCase):
     def inventory(self):
         return probe.inspect_runtime(self.home, self.binary)
 
+    def packaged_layout(self):
+        package = self.home / '.codex/packages/standalone/0.163.0/vendor/x86_64-unknown-linux-musl'
+        binary = package / 'codex/codex'
+        binary.parent.mkdir(mode=0o700, parents=True)
+        host = binary.parent / 'codex-code-mode-host'
+        helper = package / 'codex-resources/bwrap'
+        helper.parent.mkdir(mode=0o700)
+        self.paths['codex'].rename(binary)
+        self.paths['code_mode_host'].rename(host)
+        self.paths['bwrap'].rename(helper)
+        self.binary = binary
+        self.paths = {'codex': binary, 'code_mode_host': host, 'bwrap': helper}
+        self.resource = binary.parent / 'codex-resources'
+
+    def test_parent_resource_helper_layout_is_seen_by_inventory_and_existing_stager(self):
+        self.packaged_layout()
+        self.resource.mkdir(mode=0o700)
+        with mock.patch.object(probe.subprocess, 'Popen') as process:
+            result = self.inventory()
+            fixture = self.home / 'staging'; fixture.mkdir(mode=0o700)
+            staged = probe.stage_sandbox_companion(self.binary, fixture, self.home, required=True)
+        process.assert_not_called()
+        helper = result['components']['bwrap'].get('parent_resource', {})
+        self.assertEqual(helper.get('state'), 'OBSERVED')
+        self.assertTrue(result['complete_supported_candidate_set'])
+        self.assertEqual(helper['sha256'], staged['bundled_helper_sha256'])
+
+    def test_helper_candidate_order_matches_the_reviewed_three_paths(self):
+        self.packaged_layout()
+        self.assertEqual(probe.sandbox_companion_candidates(self.binary), (
+            ('resource', self.binary.parent / 'codex-resources/bwrap'),
+            ('parent_resource', self.binary.parent.parent / 'codex-resources/bwrap'),
+            ('sibling', self.binary.parent / 'bwrap')))
+
+    def test_parent_resource_conflict_cannot_be_silently_selected(self):
+        self.packaged_layout()
+        self.write(self.binary.parent / 'bwrap', elf('different-helper'))
+        result = self.inventory()
+        self.assertFalse(result['complete_supported_candidate_set'])
+        self.assertEqual(result['ambiguous_components'], ['bwrap'])
+
+    def test_untrusted_parent_resource_is_not_hidden_by_trusted_sibling(self):
+        self.packaged_layout()
+        helper = self.paths['bwrap']; helper.unlink()
+        outside = self.home / 'outside-helper'; self.write(outside, elf('untrusted'))
+        helper.symlink_to(outside)
+        self.write(self.binary.parent / 'bwrap', elf('bwrap'))
+        result = self.inventory()
+        self.assertEqual(result['components']['bwrap'].get('parent_resource', {}).get('state'),
+                         'TRUST_NOT_ESTABLISHED')
+        self.assertTrue(result['candidate_review_required'])
+        self.assertFalse(result['complete_supported_candidate_set'])
+
+    def test_helper_only_does_not_read_cli_host_or_auth_and_keeps_scope_explicit(self):
+        self.packaged_layout()
+        original = probe.os.open
+        opened = []
+        def open_file(path, *args, **kwargs):
+            opened.append(Path(path))
+            self.assertEqual(Path(path).name, 'bwrap')
+            return original(path, *args, **kwargs)
+        with mock.patch.object(probe.os, 'open', side_effect=open_file), \
+                mock.patch.object(probe.os, 'listdir', side_effect=AssertionError('no enumeration')), \
+                mock.patch.object(probe.subprocess, 'Popen') as process, \
+                mock.patch.object(probe, 'stage_executable') as copy:
+            result = probe.inspect_runtime(self.home, self.binary, helper_only=True)
+        process.assert_not_called(); copy.assert_not_called()
+        self.assertEqual(opened, [self.paths['bwrap']])
+        self.assertEqual(result['inventory_roles'], ['bwrap'])
+        self.assertEqual(set(result['components']), {'bwrap'})
+        self.assertTrue(result['complete_supported_candidate_set'])
+        self.assertFalse(result['runtime_bundle_verified'])
+        self.assertFalse(result['authentication_attempted'])
+        self.assertNotIn(str(self.home), json.dumps(result))
+
+    def test_helper_only_missing_does_not_borrow_old_passes_or_hash_other_binaries(self):
+        self.paths['bwrap'].unlink()
+        with mock.patch.object(probe.os, 'open', side_effect=AssertionError('no other binary reads')):
+            result = probe.inspect_runtime(self.home, self.binary, helper_only=True)
+        self.assertFalse(result['complete_supported_candidate_set'])
+        self.assertIsNone(result['architecture_consistent'])
+        self.assertFalse(result['runtime_bundle_verified'])
+
+    def test_helper_only_pipeline_reports_r01_and_never_enters_an_execution_path(self):
+        self.packaged_layout()
+        target = self.home / 'helper-report'
+        original = probe.os.open
+        opened, output = [], io.StringIO()
+        def open_file(path, *args, **kwargs):
+            opened.append(Path(path).name)
+            return original(path, *args, **kwargs)
+        with mock.patch.object(probe.Path, 'home', return_value=self.home), \
+                mock.patch.object(probe.os, 'getuid', return_value=1000), \
+                mock.patch.object(probe.os, 'open', side_effect=open_file), \
+                mock.patch.object(probe, 'supervised_experiment') as experiment, \
+                mock.patch.object(probe.subprocess, 'Popen') as child, contextlib.redirect_stdout(output):
+            self.assertEqual(probe.main(['--inspect-helper', '--codex', str(self.binary),
+                                         '--output-dir', str(target)]), 0)
+        experiment.assert_not_called(); child.assert_not_called()
+        report = json.loads((target / 'report.json').read_text())
+        self.assertEqual([(item['id'], item['status']) for item in report['checks']],
+                         [('R01', 'PASS'), ('NATIVE', 'MANUAL_REQUIRED')])
+        self.assertEqual(set(opened), {'bwrap', 'report.json', 'summary.txt'})
+        self.assertEqual(report['authenticated_request_status'], 'not_attempted')
+        self.assertFalse(report['native_execution_enabled'])
+        self.assertEqual(report['checks'][0]['evidence']['inventory_roles'], ['bwrap'])
+        self.assertFalse(report['checks'][0]['evidence']['runtime_bundle_verified'])
+        self.assertNotIn(str(self.home), output.getvalue() + json.dumps(report))
+        self.assertEqual((target / 'report.json').stat().st_mode & 0o777, 0o600)
+
+    def test_helper_mode_cannot_be_combined_with_any_other_mode(self):
+        for other in ('--inspect-runtime', '--inspect-launcher', '--probe-profile',
+                      '--probe-sandbox', '--approve-synthetic-c04'):
+            with self.subTest(other=other), contextlib.redirect_stdout(io.StringIO()), \
+                    mock.patch.object(probe.subprocess, 'Popen') as child:
+                with self.assertRaises(SystemExit) as refused:
+                    probe.main(['--inspect-helper', other])
+                self.assertEqual(refused.exception.code, 2)
+                child.assert_not_called()
+
+    def test_helper_launcher_metadata_error_is_r01_manual_without_a_machine_safety_claim(self):
+        self.binary.chmod(0o600)
+        target = self.home / 'blocked-helper-report'
+        with mock.patch.object(probe.Path, 'home', return_value=self.home), \
+                mock.patch.object(probe.os, 'getuid', return_value=1000), \
+                mock.patch.object(probe.subprocess, 'Popen') as child, \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(probe.main(['--inspect-helper', '--codex', str(self.binary),
+                                         '--output-dir', str(target)]), 0)
+        child.assert_not_called()
+        report = json.loads((target / 'report.json').read_text())
+        self.assertEqual(report['checks'][0]['id'], 'R01')
+        self.assertEqual(report['checks'][0]['status'], 'MANUAL_REQUIRED')
+        self.assertEqual(report['checks'][0]['note'], 'trusted_native_executable_metadata_required')
+        self.assertFalse(report['native_execution_enabled'])
+        self.assertNotIn(str(self.home), json.dumps(report))
+
     def test_all_components_have_exact_hashes_without_a_subprocess_or_copy(self):
         with mock.patch.object(subprocess, 'Popen') as process, \
                 mock.patch.object(probe, 'stage_executable') as copy, \

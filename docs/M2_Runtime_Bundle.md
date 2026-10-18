@@ -52,51 +52,72 @@ attestation about later file state. A future image must establish its own job
 identity, file access/modes, dependency closure and digest. Staging does not
 defend a compromised controller or same-UID host.
 
-## Why a local inventory is needed
+## Completed r11 inventory and lookup correction
 
-Work has the actual r9 B00 pass and earlier checks, but has no access to the
-installed Code Mode host's bytes, size, location class or digest. Those cannot
-be inferred from the successful direct Python preflight or copied CLI hash.
-The inventory obtains just those prerequisite observations without another
-CLI, login, model turn, sandbox test or paid service.
+The owner supplied the actual r11 report and summary. Both entries are
+MANUAL_REQUIRED: R00 and NATIVE. Within that partial inventory, the CLI hash
+matches earlier runs and the sibling Code Mode host was observed as a trusted,
+single-link, nonprivileged x86_64 ELF file of 74,277,776 bytes, SHA-256
+8724d73ec190536233ab4628d24a071bfbcf27e5124f08fe35129f26fe48b916.
+These are owner-reported metadata/hash observations, not new execution passes.
+The [evidence record](M2_Runtime_Evidence.json) includes both artifact hashes.
 
-The inspected paths are only the trusted native CLI and the resource/sibling
-candidates for bwrap and codex-code-mode-host. No directory is enumerated and
-no arbitrary package manifest, dotenv, auth file, config or environment
-inventory is opened. Up to five admitted binaries are hashed, with fixed
-per-component caps, a 1 GiB aggregate read cap and a checked 30-second deadline.
-The same blocking-filesystem limitation applies. Nothing is copied or run.
+r11 inspected two bwrap candidates and reported both absent. It mistakenly
+omitted the parent-resource candidate already present in the successful
+stage_sandbox_companion function and pinned 0.163.0 bundled_bwrap.rs. This is
+a confirmed validator coverage defect; actual current helper presence at that
+third path is not yet observed. Earlier staged-helper hashes and passes remain
+credited. The report does not establish system-wide helper absence or the cause
+of r9's authenticated ENOENT. Do not repeat the r11 command or its CLI/host reads.
+
+r12 shares sandbox_companion_candidates between the existing stager and the
+inventory. It preserves the original three-path order: resource beside the
+CLI, resource beside its parent directory, then sibling bwrap. The same trust
+roots and file/owner/mode/link guards apply. No PATH/system-bwrap, arbitrary
+repository, Bazel, environment-derived or broad-search fallback is added.
+Full inventory mode now knows six candidate binaries, but no full rerun is
+requested. The helper-only supplement inspects only those three bwrap paths;
+CLI metadata is checked to resolve the trusted installation, but CLI/host
+contents are not opened or hashed. Each helper remains capped at 16 MiB;
+the shared 30-second checked deadline and 1 GiB aggregate ceiling remain.
+Kernel/filesystem hangs are not interruptible by that userspace deadline.
 
 Reports contain fixed role/layout labels, public binary digests, byte sizes,
 ELF architecture and safe metadata flags. They contain no private paths,
 owner/device/account IDs, IPs, hostnames, credentials, raw errors or binary
 content. A reported candidate is not a signed release/version-pairing verdict.
 
-## One command after independent review
+## One helper-only supplement after independent review
 
-Save the supplied standalone file as m2_laptop_gap_probe_r11.py, then run:
+Save the supplied standalone file as m2_laptop_gap_probe_r12.py, then run:
 
 ```bash
-python3 m2_laptop_gap_probe_r11.py --inspect-runtime --output-dir loopn-m2-runtime-inventory-r11
+python3 m2_laptop_gap_probe_r12.py --inspect-helper --output-dir loopn-m2-helper-inventory-r12
 ```
 
 No merged PR, package installation, sudo, service, new login or second script
 is required. Use a new output directory; existing results are refused. This
-mode is mutually exclusive with every execution mode. Use only this inventory
-command; earlier authenticated commands remain on hold.
+mode is mutually exclusive with every other mode. Use only this helper command;
+earlier authenticated commands remain on hold. The read is needed because r11
+does not record the omitted candidate, and prior reports do not include the
+helper's byte size required by the manifest. Work cannot obtain those installed
+bytes remotely. The owner is not asked to repair paths or create a manifest.
 
 Share only:
 
-- loopn-m2-runtime-inventory-r11/report.json
-- loopn-m2-runtime-inventory-r11/summary.txt
+- loopn-m2-helper-inventory-r12/report.json
+- loopn-m2-helper-inventory-r12/summary.txt
 
-R00 PASS means a complete supported candidate set was observed with one
-architecture and no differing candidate hashes. Missing, unreadable, changed,
-unadmitted, expired or ambiguous candidates remain MANUAL_REQUIRED. Unknown
-architecture consistency is null rather than a false unsafe-machine claim.
-The script does not select a candidate for execution. Unsupported layouts
-remain unknown; no broad search, fallback, install or host security change is
-attempted. CLI version is not rechecked by executing it.
+R01 PASS means the requested helper-only candidate set yielded an admitted
+ELF observation with no different candidate hash or unknown present alternative.
+inventory_roles is explicitly [bwrap] and runtime_bundle_verified is false.
+This is not full R00/runtime acceptance. Missing, unreadable, changed,
+unadmitted, expired or ambiguous observations remain MANUAL_REQUIRED; unknown
+architecture consistency stays null. Launcher/detection errors retain the
+requested R01 identifier and remain MANUAL_REQUIRED. No candidate is selected
+for execution. CLI version and host bytes are not rechecked. Work must compare
+the new helper digest/architecture with the separately retained r9/r11 evidence
+before preparing pins; drift must not be silently admitted.
 
 This leaves P04/F03, prior C04 subchecks, r6/r8 and r9 B00 credited. It cannot
 complete C04, establish selected model/tool dispatch, enroll a worker or prove
@@ -115,11 +136,16 @@ process group and scrubs only defined environment keys, so owned CLI-group
 cleanup cannot certify all native descendants. Review the final container/
 cgroup, credentials, network, IPC and tool-dispatch boundaries before launch.
 
-The full offline Work batch passes 320 tests: all 275 prior cases, including
-all 40 unchanged M1 cases, and 45 new file-custody/inventory cases. Synthetic ELF fixtures
+The full offline Work batch passes 329 tests: all 320 prior cases, including
+all 40 unchanged M1 cases, and nine new lookup/supplement regressions. Three
+new fixtures reproduce missing parent detection, hidden candidate ambiguity
+and hidden untrusted alternatives against r11. Synthetic ELF fixtures
 are never executed. Codex, model/auth requests, container isolation and the
 actual Ubuntu inventory are not exercised by Work. Source hashes and pinned
-upstream identities are in M2_Runtime_Verification.json.
+upstream identities are in M2_Helper_Verification.json; the earlier 320-test
+record remains historical in M2_Runtime_Verification.json. The stager now calls
+the shared candidate function with exactly its existing paths/order; executable
+experiment arguments, authentication, payloads and acceptance are unchanged.
 
 Primary source files, all at rust-v0.163.0 in openai/codex:
 
@@ -128,3 +154,4 @@ Primary source files, all at rust-v0.163.0 in openai/codex:
 - [Static/dynamic module import rejection](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/code-mode-runtime/src/runtime/module_loader.rs)
 - [Host transport and telemetry options](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/code-mode-host/src/main.rs)
 - [Client-side host launch](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/code-mode/src/remote_session/connection.rs)
+- [Three non-Bazel helper candidates](https://github.com/openai/codex/blob/rust-v0.163.0/codex-rs/linux-sandbox/src/bundled_bwrap.rs)

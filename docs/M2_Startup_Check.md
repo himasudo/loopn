@@ -6,10 +6,12 @@ authenticated stage emitted no command and a CLI diagnostic. Its cause remains
 unconfirmed. See [the evidence record](M2_Startup_Evidence.json) and
 [current investigation](M2_Startup_Investigation.md). **Do not rerun this
 command.** The command and method below are historical documentation. The
-canonical tool's r10 revision changed diagnostics only. The subsequent r11
-[runtime inventory](M2_Runtime_Bundle.md) reads known binary metadata/hashes
-without a CLI or authenticated session. Neither revision claims a startup
-repair; this r9 command remains historical and must not be repeated.
+canonical tool's r10 revision changed diagnostics only. The owner completed
+the subsequent r11 inventory; its host observation and omitted-helper-path
+defect are recorded in the [runtime guide](M2_Runtime_Bundle.md). The r12
+helper-only supplement reads no CLI/host contents and starts no session.
+None of these revisions claims a startup repair; r9 and r11 remain historical
+and must not be repeated.
 
 Prepared 18 October 2026. Independent review is required before the owner elects
 to run the opt-in experiment. Work has not run real Codex or authenticated

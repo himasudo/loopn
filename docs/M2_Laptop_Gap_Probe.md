@@ -7,9 +7,13 @@ on hold. The owner has also completed the distinct
 [r9 startup trial](M2_Startup_Check.md): B00 PASS, G01/NATIVE MANUAL_REQUIRED.
 All eleven model-free backend controls passed; the later authenticated stage
 observed no command. Do not repeat r8 or r9. See the
-[current investigation](M2_Startup_Investigation.md). The sole new local request
-is r11's [read-only runtime inventory](M2_Runtime_Bundle.md), which executes no
-binary and does not repeat these passed tests or request authentication.
+[current investigation](M2_Startup_Investigation.md). The owner also completed
+r11: CLI and sibling-host metadata observed, R00/NATIVE MANUAL_REQUIRED. Its
+helper inventory omitted the parent-resource path already used by the earlier
+successful stager. The [runtime guide](M2_Runtime_Bundle.md) records that bug and
+the sole new local request: r12 --inspect-helper. It reads only the three fixed
+helper candidates, without rehashing CLI/host contents, copying or execution.
+Do not repeat r11, any passed execution check or an authenticated command.
 
 ## Accepted evidence
 
