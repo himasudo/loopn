@@ -184,12 +184,15 @@ class GitHubCICollector:
                 jobs.append(Job(job["id"], rid, attempt, name, check_id, job.get("status"), job.get("conclusion")))
                 checks.append(Check(check_id, positive(check["check_suite"].get("id")), positive(check["app"].get("id")),
                                     object_id(check.get("head_sha")), check.get("status"), check.get("conclusion")))
+            if self.checkout_observer is not None and not self.client.simulated:
+                require_native_execution()  # before invoking a native checkout authority
             evidence = self.checkout_observer(revision, raw, workflow, tuple(raw_jobs)) if self.checkout_observer else None
             attested, tested_sha, parents = False, revision.head_sha, ()
             if evidence is not None:
                 if not self.client.simulated:
                     require_native_execution()
-                if (not isinstance(evidence, CheckoutEvidence) or evidence.simulated is not True
+                if (not isinstance(evidence, CheckoutEvidence) or type(evidence.simulated) is not bool
+                        or evidence.simulated != self.client.simulated
                         or (evidence.policy_digest, evidence.run_id, evidence.attempt, evidence.workflow_blob_sha)
                         != (profile.identity, rid, attempt, rule.workflow_blob_sha)):
                     raise CINotReady("checkout observation is not bound to this reviewed attempt")

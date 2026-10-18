@@ -13,6 +13,7 @@ import socket
 import struct
 import tempfile
 import threading
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -26,6 +27,7 @@ from loopn.engineering.podman import BackendError, JobPlan, OfflineJobPolicy, Po
 from loopn.engineering.verification import VerificationProfile
 from loopn.engineering.worker import (FramedChannel, UnixWorkerTransport, WorkerBackend, WorkerBinding,
                                       WorkerLedger, WorkerService, WIRE_SCHEMA, peer_uid)
+from loopn.engineering.worker import _socket_parent
 from loopn.engineering.workspace import FrozenTree, SourceFile, freeze_candidate
 from test_jobs import RecordedPodman
 from test_publication import profile
@@ -355,6 +357,19 @@ class WorkerDispatchTests(WorkerFixture):
 
 
 class WorkerChannelTests(unittest.TestCase):
+    def test_socket_ancestry_accepts_the_worker_owner_and_rejects_other_or_writable_owners(self):
+        # Metadata predicates are simulated, no ownership/ACL is changed.
+        binding = WorkerBinding('/run/worker.sock', 1101, 1102)
+        real_stat = os.fstat
+        def metadata(fd, *, uid, extra_mode=0):
+            info = real_stat(fd)
+            return SimpleNamespace(st_uid=uid, st_mode=info.st_mode | extra_mode)
+        with mock.patch('os.fstat', side_effect=lambda fd: metadata(fd, uid=1102)):
+            fd = _socket_parent(binding); os.close(fd)
+        for uid, extra in ((1103, 0), (1102, 0o020), (1102, 0o002)):
+            with mock.patch('os.fstat', side_effect=lambda fd: metadata(fd, uid=uid, extra_mode=extra)):
+                with self.assertRaises(BoundaryError): _socket_parent(binding)
+
     def test_real_peer_credentials_and_framed_exchange(self):
         left, right = socket.socketpair()
         with left, right:

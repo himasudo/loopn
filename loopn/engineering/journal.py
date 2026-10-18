@@ -43,6 +43,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS m2_one_owned_job ON m2_jobs((1)) WHERE state!=
 CREATE TABLE IF NOT EXISTS m2_job_operations(
  id TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES m2_jobs(id),
  kind TEXT NOT NULL, state TEXT NOT NULL, generation INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS m2_verifier_sources(
+ job_id TEXT PRIMARY KEY REFERENCES m2_jobs(id), document TEXT NOT NULL, receipt_hash TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS m2_verifications(
+ attempt_id TEXT PRIMARY KEY REFERENCES attempts(id), candidate_hash TEXT NOT NULL,
+ profile_hash TEXT NOT NULL, document TEXT NOT NULL, receipt_hash TEXT NOT NULL);
 """
 KINDS = {"CREATE_COMMIT", "CREATE_REF", "UPDATE_REF", "CREATE_PR"}
 
@@ -277,11 +282,15 @@ class EngineeringJournal:
 
     def review_ready(self, envelope, profile, snapshot):
         from .ci import PRRevision, evaluate_ci
+        from .contracts import require_native_execution
+        if snapshot.simulated is not True:
+            require_native_execution()
         c = self.controller
         with c.tx() as cursor:
             self._bound(cursor, envelope, profile, allow_observation=True)
             publication = cursor.execute("SELECT * FROM m2_publications WHERE task_id=?", (envelope.task_id,)).fetchone()
-            if (publication is None or snapshot.simulated is not True
+            run = cursor.execute('SELECT simulated FROM m2_runs WHERE attempt_id=?', (envelope.attempt_id,)).fetchone()
+            if (publication is None or type(snapshot.simulated) is not bool or snapshot.simulated != bool(run[0])
                     or cursor.execute("SELECT 1 FROM operations WHERE attempt_id=? AND state!='CONFIRMED'", (envelope.attempt_id,)).fetchone()):
                 raise BoundaryError("publication or exact-revision CI is not ready")
             revision = PRRevision(envelope.repository_id, publication["pr_number"], publication["head_sha"], envelope.base_sha)
@@ -290,7 +299,8 @@ class EngineeringJournal:
             cursor.execute("UPDATE m2_runs SET stage='REVIEW_READY' WHERE attempt_id=?", (envelope.attempt_id,))
             cursor.execute("UPDATE attempts SET state='REVIEW_READY',ended=? WHERE id=?", (c.clock(), envelope.attempt_id))
             cursor.execute("UPDATE tasks SET state='AWAITING_MERGE' WHERE id=?", (envelope.task_id,))
-            c.event(cursor, "attempt", envelope.attempt_id, "m2_simulated_review_ready", {"ci_receipt": receipt.identity})
+            c.event(cursor, "attempt", envelope.attempt_id,
+                    "m2_simulated_review_ready" if snapshot.simulated else "m2_native_review_ready", {"ci_receipt": receipt.identity})
             # m2_slot is deliberately retained throughout the human merge wait.
         return receipt
 

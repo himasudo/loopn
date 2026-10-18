@@ -63,6 +63,29 @@ def peer_uid(connection):
     return uid
 
 
+def _socket_parent(binding):
+    """Pin socket ancestry including the separately owned worker directory.
+
+    Unlike worker source custody, this channel is intentionally traversed by
+    two identities. A reviewed group/ACL may grant traversal/connect, never
+    directory write. SO_PEERCRED still authenticates the eventual connection.
+    """
+    fd = os.open('/', os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        for part in Path(binding.socket_path).parent.parts:
+            if part != '/':
+                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+                os.close(fd); fd = child
+            info = os.fstat(fd)
+            if (not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, binding.controller_uid, binding.worker_uid)
+                    or info.st_mode & 0o022):
+                raise BoundaryError("worker socket directory custody mismatch")
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 class FramedChannel:
     """One bounded JSON frame each way; one total deadline, not per-byte renewal."""
     def __init__(self, connection, expected_uid, *, seconds=RPC_SECONDS, clock=time.monotonic):
@@ -127,7 +150,7 @@ class UnixWorkerTransport:
         # Socket parent ACL/group setup is separately reviewed during enrollment.
         # Pin the endpoint owner/type, then authenticate the connected peer too.
         path = Path(self.binding.socket_path)
-        parent = _directory(path.parent)
+        parent = _socket_parent(self.binding)
         try:
             info = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
             if (not stat.S_ISSOCK(info.st_mode) or info.st_uid != self.binding.worker_uid
@@ -202,6 +225,12 @@ class WorkerService:
         if (not isinstance(binding, WorkerBinding) or any(not isinstance(p, RepositoryProfile)
                 or p.job_policy_digest != policy.identity or p.worker_binding_digest != binding.identity for p in profiles)):
             raise BoundaryError("worker repository policy enrollment mismatch")
+        if not backend.simulated:
+            from .worker_process import WorkerPodmanTransport
+            process = backend.transport
+            if (not isinstance(process, WorkerPodmanTransport) or process.policy.binding != binding
+                    or any(p.worker_process_digest != process.policy.identity for p in profiles)):
+                raise BoundaryError("native worker process policy differs from the enrolled profiles")
         self.ledger, self.policy, self.backend, self.clock = ledger, policy, backend, clock
         self.binding = binding
         self.profiles = {p.identity: p for p in profiles}

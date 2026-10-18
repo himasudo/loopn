@@ -1,4 +1,4 @@
-"""Repository-scoped GitHub reader and fixture publishing transport.
+"""Repository-scoped GitHub reader and gated publishing transport.
 
 Native writes are disabled pending trusted enrollment. The connected tools used
 to develop Loopn are separate from this product runtime adapter.
@@ -14,6 +14,8 @@ import urllib.request
 from .codex import strict_json
 from .contracts import BoundaryError, object_id, require_native_execution
 from .profile import ref_name
+from .workspace import MAX_FILES, MAX_FILE_BYTES, safe_path
+from loopn.store import encode
 
 
 @dataclass(frozen=True)
@@ -34,7 +36,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class GitHubHTTP:
-    """No ambient credentials/proxies, redirects, retries or native writes.
+    """No ambient credentials/proxies, redirects, retries or enrolled writes.
 
     token_provider must be a trusted local supplier; it is not called during
     construction and no token is stored in this object or an environment.
@@ -43,35 +45,116 @@ class GitHubHTTP:
     simulated = False
 
     def __init__(self, profile, token_provider):
+        self.profile = profile
         self.prefix = "/repos/" + profile.full_name
         self.token_provider = token_provider
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
 
-    def request(self, method, path, body=None):
-        if method != "GET":
-            require_native_execution()
+    def prepare(self, method, path, body=None):
+        """Pure validation/serialization; never reads a credential or sends I/O.
+
+        The writer is implemented for the future enrolled publisher. Calling
+        prepare, or constructing a request, cannot authorize its dispatch.
+        """
         if not isinstance(path, str) or len(path) > 4096 or any(ord(ch) < 33 or ord(ch) == 127 for ch in path):
             raise BoundaryError("invalid scoped GitHub request path")
         parsed = urllib.parse.urlsplit(path)
         if (parsed.scheme or parsed.netloc or parsed.fragment
                 or not (parsed.path == self.prefix or parsed.path.startswith(self.prefix + "/"))
-                or "\\" in parsed.path or ".." in urllib.parse.unquote(parsed.path).split("/")):
+                or "\\" in parsed.path or "%" in parsed.path or "//" in parsed.path
+                or ".." in urllib.parse.unquote(parsed.path).split("/")):
             raise BoundaryError("GitHub request escaped the enrolled repository")
         suffix = parsed.path[len(self.prefix):]
         allowed = (r"", r"/git/ref/heads/[A-Za-z0-9._/-]+", r"/git/commits/[0-9a-f]{40}",
                    r"/pulls(?:/[1-9][0-9]*)?", r"/actions/runs(?:/[1-9][0-9]*(?:/attempts/[1-9][0-9]*/jobs)?)?",
                    r"/check-runs/[1-9][0-9]*", r"/contents/\.github/workflows/[A-Za-z0-9._/-]+")
-        if not any(re.fullmatch(pattern, suffix) for pattern in allowed):
-            raise BoundaryError("unsupported GitHub endpoint; merge/admin/workflow writes are absent")
+        if method == "GET":
+            if body is not None or not any(re.fullmatch(pattern, suffix) for pattern in allowed):
+                raise BoundaryError("unsupported repository read")
+            data = None
+        else:
+            if parsed.query or not isinstance(body, dict):
+                raise BoundaryError("typed scoped publishing request required")
+            self._write_body(method, suffix, body)
+            data = encode(body).encode()
+            if len(data) > 2 * 1024 * 1024:
+                raise BoundaryError("publishing request exceeds bounds")
+        return urllib.request.Request("https://api.github.com" + path, data=data, method=method,
+            headers={"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2026-03-10",
+                     "User-Agent": "Loopn", **({"Content-Type": "application/json"} if data is not None else {})})
+
+    @staticmethod
+    def _task_branch(branch):
+        if not isinstance(branch, str) or not re.fullmatch(r"loopn/task-[0-9a-f]{32}", branch):
+            raise BoundaryError("publisher may only write a task branch")
+
+    def _write_body(self, method, suffix, body):
+        def fields(*names):
+            if set(body) != set(names):
+                raise BoundaryError("publishing request fields differ from the supported protocol")
+        if method == "POST" and suffix == "/git/blobs":
+            fields("content", "encoding")
+            if (body["encoding"] != "base64" or not isinstance(body["content"], str)
+                    or len(body["content"]) > (MAX_FILE_BYTES + 2) // 3 * 4):
+                raise BoundaryError("bounded source blob required")
+            try:
+                raw = base64.b64decode(body["content"], validate=True)
+                if len(raw) > MAX_FILE_BYTES: raise ValueError()
+            except (ValueError, UnicodeError):
+                raise BoundaryError("invalid source blob encoding") from None
+        elif method == "POST" and suffix == "/git/trees":
+            fields("tree")
+            rows = body["tree"]
+            if not isinstance(rows, list) or len(rows) > MAX_FILES:
+                raise BoundaryError("bounded complete source tree required")
+            names = set()
+            for row in rows:
+                if (not isinstance(row, dict) or set(row) != {"path", "mode", "type", "sha"}
+                        or row["type"] != "blob" or row["mode"] not in ("100644", "100755")):
+                    raise BoundaryError("source-only tree entry required")
+                safe_path(row["path"]); object_id(row["sha"])
+                if row["path"].casefold() in names:
+                    raise BoundaryError("duplicate source tree path")
+                names.add(row["path"].casefold())
+        elif method == "POST" and suffix == "/git/commits":
+            fields("tree", "parents", "message", "author")
+            object_id(body["tree"])
+            if (not isinstance(body["parents"], list) or len(body["parents"]) != 1
+                    or self.profile.author is None or body["author"] != self.profile.author.__dict__
+                    or not isinstance(body["message"], str) or not 1 <= len(body["message"]) <= 2000):
+                raise BoundaryError("exact parent and reviewed commit author required")
+            object_id(body["parents"][0])
+        elif method == "POST" and suffix == "/git/refs":
+            fields("ref", "sha")
+            if not isinstance(body["ref"], str) or not body["ref"].startswith("refs/heads/"):
+                raise BoundaryError("task branch reference required")
+            self._task_branch(body["ref"][len("refs/heads/"):]); object_id(body["sha"])
+        elif method == "PATCH" and suffix.startswith("/git/refs/heads/"):
+            fields("sha", "force")
+            self._task_branch(suffix[len("/git/refs/heads/"):]); object_id(body["sha"])
+            if body["force"] is not False:
+                raise BoundaryError("force push is forbidden")
+        elif method == "POST" and suffix == "/pulls":
+            fields("head", "base", "title", "body", "draft")
+            self._task_branch(body["head"])
+            if (body["base"] != self.profile.base_ref or body["draft"] is not False
+                    or not isinstance(body["title"], str) or not 1 <= len(body["title"]) <= 200
+                    or not isinstance(body["body"], str) or not 1 <= len(body["body"]) <= 6000):
+                raise BoundaryError("bounded task PR for the enrolled base required")
+        else:
+            raise BoundaryError("unsupported publishing endpoint; no merge/admin/workflow write capability")
+
+    def request(self, method, path, body=None):
+        if method != "GET":
+            require_native_execution()  # before token supplier, serialization or I/O
+        request = self.prepare(method, path, body)
         try:
             token = self.token_provider()
         except Exception:
             raise BoundaryError("trusted authentication is unavailable") from None
         if not isinstance(token, str) or not token or len(token) > 10000 or any(not 33 <= ord(ch) <= 126 for ch in token):
             raise BoundaryError("trusted authentication is unavailable")
-        request = urllib.request.Request("https://api.github.com" + path, method="GET",
-            headers={"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json",
-                     "X-GitHub-Api-Version": "2026-03-10", "User-Agent": "Loopn"})
+        request.add_header("Authorization", "Bearer " + token)
         deadline = time.monotonic() + 10
         try:
             with self.opener.open(request, timeout=10) as response:

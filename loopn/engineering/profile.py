@@ -58,6 +58,7 @@ class RepositoryProfile:
     runtime_bundle_digest: str | None = None
     job_policy_digest: str | None = None
     worker_binding_digest: str | None = None
+    worker_process_digest: str | None = None
 
     def __post_init__(self):
         if (type(self.repository_id) is not int or self.repository_id <= 0
@@ -75,6 +76,8 @@ class RepositoryProfile:
             digest(self.job_policy_digest)
         if self.worker_binding_digest is not None:
             digest(self.worker_binding_digest)
+        if self.worker_process_digest is not None:
+            digest(self.worker_process_digest)
 
     @property
     def document(self):
@@ -92,6 +95,8 @@ class RepositoryProfile:
             document["job_policy_digest"] = self.job_policy_digest
         if self.worker_binding_digest is not None:
             document["worker_binding_digest"] = self.worker_binding_digest
+        if self.worker_process_digest is not None:
+            document["worker_process_digest"] = self.worker_process_digest
         return document
 
     @property

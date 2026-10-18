@@ -26,15 +26,28 @@ Progress in the first block: [OwnedJobs](M2_Owned_Jobs.md) now implements
 durable container operation records, single-dispatch create/start, exact-ID
 ownership checks, slot retention and conservative recovery. The offline Podman
 recipe and policy binding are implemented and exercised with a recorded backend.
-This does not complete the native worker: its separate identity/IPC transport,
-source materialization, authenticated client boundary and real cgroup proof
-are still to be connected. No new laptop command is requested.
+The [worker transport/source handoff](M2_Worker_Transport.md) now supplies typed
+IPC, peer-UID checks, worker-side durable deduplication and exact source custody.
+The [verifier/publisher integration](M2_Verifier_Publisher.md) connects serial
+independent jobs, durable source/result receipts, PR publication and exact CI
+through the human merge wait. The separate worker's bounded native Podman IO
+and native GitHub write serialization are implemented behind closed gates.
+These are implemented connections, not laptop enrollment or native exit
+acceptance. No new laptop command is requested.
 
 | Block | Implement in Work first | Completion evidence requiring the final environment |
 | --- | --- | --- |
 | Native worker and recovery | Connect runtime staging and detached source to the approved separate job identity/mounts, controlled CLI configuration, distinct model/command network boundaries and owned container/cgroup lifecycle. Bind create/start/stop/reconcile to the existing frozen envelope and journal. Handle interruption and unknown outcomes before any retry. | A controlled trial against that exact implementation establishes controller/credential denial, actual job identity, model versus command access and descendant cleanup/recovery. Prior helper/profile passes stay credited within their scopes. Sleep/reboot remain deliberate owner actions. |
 | Independent verification and native publication | Export the exact stopped/frozen tree into the reviewed offline verifier; connect its observed receipt to the repository-scoped publisher, durable intents/reconciliation and trusted exact-revision checkout/CI collection. Keep credentials in the trusted broker and enforce current phase/policy authority. | Final verifier isolation, repository-limited credential enrollment and actual revision/workflow/check identities. Work fixtures cannot enroll these components. No paid API or infrastructure fallback. |
 | Supervised M2 exit task | Prepare one bounded task and its reviewed execution/verification profile. Use the integrated path rather than another standalone diagnostic fixture. | One supervised task yields a reviewable PR whose published tree is the independently verified tree, with complete exact-revision CI and no credential exposure or merge. This is the approved M2 exit criterion. |
+
+Remaining work within those blocks is the native launcher/identity enrollment,
+real cgroup-stop authority, authenticated model-client/command boundary and
+trusted native checkout observer. The controller pipeline and worker source/IO
+connections no longer need to be replaced by more standalone feasibility
+probes. Native cleanup still cannot issue a stop receipt from absence or CLI
+exit. The integrated Work fixture is explicitly simulated; it does not close
+any of these remaining target-environment gates.
 
 These are implementation blocks, not three more inventory scripts or a promise
 that all laptop acceptance can be established without a real trial. Keep work
