@@ -8,7 +8,7 @@ absence alone grants no native descendant-stop or execution authority.
 import secrets
 
 from loopn import BusyController
-from loopn.store import encode
+from loopn.store import encode, fingerprint
 from .contracts import BoundaryError, StopObservation, opaque_id, require_native_execution
 from .podman import BackendError, JobPlan, OfflineJobPolicy, OwnershipError, PodmanBackend, decode_plan
 from .profile import RepositoryProfile
@@ -62,6 +62,8 @@ class OwnedJobs:
             raise BoundaryError("matching admitted offline job policy and candidate required")
         if hasattr(self.backend, "binding") and profile.worker_binding_digest != self.backend.binding.identity:
             raise BoundaryError("worker identity/channel differs from the approved repository policy")
+        if profile.cgroup_policy_digest is not None and not hasattr(self.backend, 'drain'):
+            raise BoundaryError('the approved job requires a worker cgroup cleanup authority')
         if candidate.changed_paths != gate_change(candidate.baseline, candidate.frozen, candidate.policy):
             raise BoundaryError("candidate change identity differs from the frozen source")
         plan = JobPlan(candidate.envelope, profile.identity, policy, ordinal, candidate.frozen.tree_sha,
@@ -92,12 +94,17 @@ class OwnedJobs:
                 raise BoundaryError("earlier verification commands have not completed successfully")
             attempt = cursor.execute("SELECT started FROM attempts WHERE id=?", (plan.envelope.attempt_id,)).fetchone()
             now = c.clock()
-            deadline = min(attempt["started"] + plan.envelope.runtime_seconds, now + profile.verification.runtime_seconds)
+            grant = cursor.execute('SELECT p.authorized_until FROM tasks t JOIN phases p ON p.id=t.phase_id WHERE t.id=?',
+                                   (plan.envelope.task_id,)).fetchone()
+            deadline = min(attempt["started"] + plan.envelope.runtime_seconds, now + profile.verification.runtime_seconds,
+                           grant['authorized_until'])
             if now < attempt["started"] or now >= deadline:
                 raise BoundaryError("job clock/budget requires reconciliation")
             ident = secrets.token_hex(16)
             cursor.execute("INSERT INTO m2_jobs VALUES(?,?,?,?,?,'PLANNED',NULL,NULL,?,?)",
                            (ident, plan.envelope.attempt_id, ordinal, plan.identity, encode(plan.document), now, deadline))
+            if profile.cgroup_policy_digest is not None:
+                cursor.execute('INSERT INTO m2_cgroup_jobs VALUES(?,?)', (ident, profile.cgroup_policy_digest))
             c.event(cursor, "job", ident, "m2_job_prepared", {"plan": plan.identity, "simulated": plan.simulated})
             return ident
 
@@ -237,6 +244,34 @@ class OwnedJobs:
                     raise
                 self._operation_result(ident, operation, known=True)
                 self.reconcile(ident)
+        with self.controller.tx() as cursor:
+            row, plan = self._job(cursor, ident)
+            group = cursor.execute('SELECT policy_hash FROM m2_cgroup_jobs WHERE job_id=?', (ident,)).fetchone()
+            previous = cursor.execute('SELECT * FROM m2_job_stops WHERE job_id=?', (ident,)).fetchone()
+            undispatched = not cursor.execute('SELECT 1 FROM m2_job_operations WHERE job_id=?', (ident,)).fetchone()
+        if row['state'] == 'CLOSED' and undispatched and previous is None:
+            return StopObservation(plan.envelope.attempt_id, plan.envelope.generation, True, plan.simulated)
+        if group is not None:
+            from .cgroups import CleanupReceipt
+            from .codex import strict_json
+            if previous is not None:
+                data = strict_json(previous['document'])
+                receipt = CleanupReceipt(**data)
+                receipt.require(ident, plan, group[0])
+                if fingerprint(data) != previous['receipt_hash'] or row['state'] != 'CLOSED':
+                    raise BoundaryError('stored owned-descendant receipt is inconsistent')
+            else:
+                if row['state'] != 'REMOVED': raise BoundaryError('container cleanup remains unresolved before kernel closure')
+                receipt = self.backend.drain(ident, plan, row['container_id'], deadline=row['deadline'])
+                receipt.require(ident, plan, group[0])
+                with self.controller.tx() as cursor:
+                    current, _ = self._job(cursor, ident)
+                    if current['state'] != 'REMOVED': raise BoundaryError('job changed before cgroup closure')
+                    cursor.execute('INSERT INTO m2_job_stops VALUES(?,?,?)', (ident, encode(receipt.__dict__), fingerprint(receipt.__dict__)))
+                    cursor.execute("UPDATE m2_jobs SET state='CLOSED' WHERE id=?", (ident,))
+                    self.controller.event(cursor, 'job', ident, 'm2_owned_cgroup_cleanup_confirmed',
+                                          {'receipt': fingerprint(receipt.__dict__), 'simulated': receipt.simulated})
+            return StopObservation(plan.envelope.attempt_id, plan.envelope.generation, True, receipt.simulated)
         with self.controller.tx() as cursor:
             row, plan = self._job(cursor, ident)
             if plan.simulated is not True or self.backend.simulated is not True:

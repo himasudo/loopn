@@ -66,6 +66,7 @@ class GitHubHTTP:
             raise BoundaryError("GitHub request escaped the enrolled repository")
         suffix = parsed.path[len(self.prefix):]
         allowed = (r"", r"/git/ref/heads/[A-Za-z0-9._/-]+", r"/git/commits/[0-9a-f]{40}",
+                   r"/git/trees/[0-9a-f]{40}", r"/git/blobs/[0-9a-f]{40}",
                    r"/pulls(?:/[1-9][0-9]*)?", r"/actions/runs(?:/[1-9][0-9]*(?:/attempts/[1-9][0-9]*/jobs)?)?",
                    r"/check-runs/[1-9][0-9]*", r"/contents/\.github/workflows/[A-Za-z0-9._/-]+")
         if method == "GET":

@@ -48,6 +48,10 @@ CREATE TABLE IF NOT EXISTS m2_verifier_sources(
 CREATE TABLE IF NOT EXISTS m2_verifications(
  attempt_id TEXT PRIMARY KEY REFERENCES attempts(id), candidate_hash TEXT NOT NULL,
  profile_hash TEXT NOT NULL, document TEXT NOT NULL, receipt_hash TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS m2_cgroup_jobs(
+ job_id TEXT PRIMARY KEY REFERENCES m2_jobs(id), policy_hash TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS m2_job_stops(
+ job_id TEXT PRIMARY KEY REFERENCES m2_jobs(id), document TEXT NOT NULL, receipt_hash TEXT NOT NULL);
 """
 KINDS = {"CREATE_COMMIT", "CREATE_REF", "UPDATE_REF", "CREATE_PR"}
 

@@ -196,11 +196,14 @@ class PodmanBackend:
             raise BoundaryError("explicit backend provenance required")
         self.simulated = self.transport.simulated
 
-    def _call(self, arguments):
+    def _call(self, arguments, *, ident=None, plan=None):
         if self.simulated is not True:
             require_native_execution()
         try:
-            reply = self.transport.request(tuple(arguments))
+            if hasattr(self.transport, 'request_for_job'):
+                reply = self.transport.request_for_job(ident, plan, tuple(arguments))
+            else:
+                reply = self.transport.request(tuple(arguments))
         except Exception:
             raise BackendError("worker operation outcome unavailable") from None
         if (not isinstance(reply, Reply) or type(reply.code) is not int
@@ -209,7 +212,7 @@ class PodmanBackend:
         return reply
 
     def create(self, ident, plan, *, operation=None, deadline=None):
-        reply = self._call(plan.create_arguments(ident))
+        reply = self._call(plan.create_arguments(ident), ident=ident, plan=plan)
         if reply.code != 0:
             raise BackendError("container creation outcome unavailable")
         try:
@@ -219,12 +222,12 @@ class PodmanBackend:
 
     def inspect(self, ident, plan, known_id=None, *, deadline=None):
         target = container_id(known_id) if known_id is not None else job_name(ident)
-        exists = self._call(("container", "exists", target))
+        exists = self._call(("container", "exists", target), ident=ident, plan=plan)
         if exists.code == 1:
             return None
         if exists.code != 0:
             raise BackendError("container existence is unknown")
-        result = self._call(("container", "inspect", target))
+        result = self._call(("container", "inspect", target), ident=ident, plan=plan)
         if result.code != 0:
             raise BackendError("container inspection is unknown")
         try:
@@ -253,14 +256,14 @@ class PodmanBackend:
             raise BackendError("container inspection contract unavailable") from None
 
     def start(self, cid, **context):
-        if self._call(("container", "start", container_id(cid))).code != 0:
+        if self._call(("container", "start", container_id(cid)), ident=context.get('ident'), plan=context.get('plan')).code != 0:
             raise BackendError("container start outcome unavailable")
 
     def stop(self, cid, **context):
-        if self._call(("container", "kill", "--signal=KILL", container_id(cid))).code != 0:
+        if self._call(("container", "kill", "--signal=KILL", container_id(cid)), ident=context.get('ident'), plan=context.get('plan')).code != 0:
             raise BackendError("container stop outcome unavailable")
 
     def remove(self, cid, **context):
         # No force/prune/all/name fallback; caller first observes this full ID.
-        if self._call(("container", "rm", container_id(cid))).code != 0:
+        if self._call(("container", "rm", container_id(cid)), ident=context.get('ident'), plan=context.get('plan')).code != 0:
             raise BackendError("container removal outcome unavailable")

@@ -26,8 +26,8 @@ from .runtime import _directory
 
 
 WIRE_SCHEMA = "loopn.worker.v1"
-OPERATIONS = {"HANDOFF", "SOURCE", "CREATE", "INSPECT", "START", "STOP", "REMOVE"}
-MUTATIONS = {"HANDOFF", "CREATE", "START", "STOP", "REMOVE"}
+OPERATIONS = {"HANDOFF", "SOURCE", "CREATE", "INSPECT", "START", "STOP", "REMOVE", "DRAIN"}
+MUTATIONS = {"HANDOFF", "CREATE", "START", "STOP", "REMOVE", "DRAIN"}
 RPC_SECONDS = 30
 
 
@@ -217,7 +217,7 @@ class WorkerLedger:
 
 
 class WorkerService:
-    def __init__(self, ledger, profiles, policy, backend, *, binding, generation, clock=time.time):
+    def __init__(self, ledger, profiles, policy, backend, *, binding, generation, clock=time.time, scopes=None):
         if (not isinstance(ledger, WorkerLedger) or not isinstance(backend, PodmanBackend)
                 or not isinstance(profiles, tuple) or not profiles):
             raise BoundaryError("trusted worker journal, profiles and backend required")
@@ -231,8 +231,17 @@ class WorkerService:
             if (not isinstance(process, WorkerPodmanTransport) or process.policy.binding != binding
                     or any(p.worker_process_digest != process.policy.identity for p in profiles)):
                 raise BoundaryError("native worker process policy differs from the enrolled profiles")
+            if getattr(process, 'scopes', None) is not scopes:
+                raise BoundaryError('native process and cleanup cgroup custody must be identical')
+        if scopes is not None:
+            from .cgroups import CgroupRegistry
+            if (not isinstance(scopes, CgroupRegistry) or scopes.ledger is not ledger or scopes.simulated != backend.simulated
+                    or scopes.policy.worker_binding != binding.identity
+                    or any(p.cgroup_policy_digest != scopes.policy.identity for p in profiles)):
+                raise BoundaryError('worker cgroup policy differs from the approved profiles')
         self.ledger, self.policy, self.backend, self.clock = ledger, policy, backend, clock
         self.binding = binding
+        self.scopes = scopes
         self.profiles = {p.identity: p for p in profiles}
         self.generation, self.simulated, self.sources = generation, backend.simulated, SourceStore(policy)
         ledger.fence(generation)
@@ -241,7 +250,7 @@ class WorkerService:
         # No listener/service is started here. A future reviewed launcher must
         # establish socket custody and separate identities, then pass one FD.
         require_native_execution()
-        if (self.simulated or not isinstance(binding, WorkerBinding)
+        if (self.simulated or not isinstance(binding, WorkerBinding) or binding != self.binding
                 or os.geteuid() != binding.worker_uid):
             raise BoundaryError("worker process identity mismatch")
         channel = FramedChannel(connection, binding.controller_uid)
@@ -325,6 +334,7 @@ class WorkerService:
             raise BoundaryError("worker launch was already dispatched")
         if kind in ("CREATE", "START"):
             self.sources.observe(plan)  # launch rereads source; cleanup remains possible after tamper
+            if kind == 'START' and self.scopes is not None: self.scopes.launchable(ident, plan)
         if kind == "CREATE":
             if self.backend.inspect(ident, plan, known) is not None:
                 raise OwnershipError("worker refuses untracked container adoption")
@@ -336,15 +346,26 @@ class WorkerService:
                        "REMOVE": {"created", "configured", "exited", "stopped", "dead"}}[kind]
             if observed is None or observed.state not in allowed:
                 raise BoundaryError("worker mutation requires fresh owned state")
+        elif kind == 'DRAIN':
+            if self.scopes is None or known is None or request['container_id'] != known:
+                raise BoundaryError('owned kernel scope and recorded container required for drain')
+            if self.backend.inspect(ident, plan, known) is not None:
+                raise BoundaryError('container removal must be observed before cgroup closure')
         db.execute("INSERT INTO worker_operations VALUES(?,?,?,?,'DISPATCHING',NULL)", (operation, ident, kind, hashed))
         try:
             if kind == "HANDOFF":
                 result = self.sources.stage(plan, decode_source(request["source"])).document
             elif kind == "CREATE":
+                if self.scopes is not None: self.scopes.reserve(ident, plan)
                 result = self.backend.create(ident, plan)
                 db.execute("UPDATE worker_jobs SET container_id=? WHERE id=?", (result, ident))
+            elif kind == 'DRAIN':
+                result = self.scopes.drain(ident, plan).__dict__
+                transport = getattr(self.backend, 'transport', None)
+                if hasattr(transport, 'finish_guard'): transport.finish_guard(ident)
             else:
-                {"START": self.backend.start, "STOP": self.backend.stop, "REMOVE": self.backend.remove}[kind](known)
+                {"START": self.backend.start, "STOP": self.backend.stop, "REMOVE": self.backend.remove}[kind](
+                    known, ident=ident, plan=plan, operation=operation, deadline=request['deadline'])
                 result = None
             db.execute("UPDATE worker_operations SET state='DONE',response=? WHERE id=?", (encode(result), operation))
             return result
@@ -412,3 +433,12 @@ class WorkerBackend(PodmanBackend):
     def start(self, cid, **context): self._mutation(cid, "START", **context)
     def stop(self, cid, **context): self._mutation(cid, "STOP", **context)
     def remove(self, cid, **context): self._mutation(cid, "REMOVE", **context)
+
+    def drain(self, ident, plan, known_id, *, deadline):
+        from .cgroups import CleanupReceipt
+        result = self._rpc(ident, plan, 'DRAIN', known=known_id, deadline=deadline)
+        if not isinstance(result, dict) or set(result) != {'job_id', 'plan_digest', 'scope_digest', 'policy_digest', 'empty', 'simulated'}:
+            raise BackendError('worker cgroup receipt unavailable')
+        receipt = CleanupReceipt(**result)
+        receipt.require(ident, plan)
+        return receipt

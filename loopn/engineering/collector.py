@@ -186,6 +186,10 @@ class GitHubCICollector:
                                     object_id(check.get("head_sha")), check.get("status"), check.get("conclusion")))
             if self.checkout_observer is not None and not self.client.simulated:
                 require_native_execution()  # before invoking a native checkout authority
+                from .checkout import ReviewedCheckoutObserver
+                if (not isinstance(self.checkout_observer, ReviewedCheckoutObserver)
+                        or self.checkout_observer.client is not self.client):
+                    raise CINotReady('native checkout needs the reviewed workflow observer')
             evidence = self.checkout_observer(revision, raw, workflow, tuple(raw_jobs)) if self.checkout_observer else None
             attested, tested_sha, parents = False, revision.head_sha, ()
             if evidence is not None:
@@ -201,7 +205,10 @@ class GitHubCICollector:
                 workflow_id, rule.workflow_path, rule.workflow_blob_sha, event, revision.head_sha, revision.base_sha,
                 tested_sha, parents, raw["check_suite_id"], raw.get("status"), raw.get("conclusion"), attested))
             reread = read("/actions/runs/" + str(rid))
-            if not isinstance(reread, dict) or run_key(reread) != run_key(raw):
+            if (not isinstance(reread, dict) or run_key(reread) != run_key(raw)
+                    or reread.get('pull_requests') != raw.get('pull_requests')
+                    or reread.get('repository') != raw.get('repository')
+                    or reread.get('head_repository') != raw.get('head_repository')):
                 raise CINotReady("workflow run changed while collecting its jobs")
         for event in events:
             if sorted(map(run_key, runs_for(event))) != sorted(map(run_key, observed[event])):

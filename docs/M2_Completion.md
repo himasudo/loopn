@@ -4,6 +4,24 @@ Baseline remains approved architecture v0.2, sections 8–11 and milestone M2.
 This is a progress and completion boundary, not a new architecture or permission
 to start M3/M4, merge changes or execute unattended agents.
 
+## Combined stack review and native containment increment
+
+The [PR #2–#13 architectural/security review](M2_Stack_Security_Review.md)
+records cross-component invariants, corrected counterexamples and remaining
+blockers. Native cgroup custody, fencing, aggregate empty receipts, a blocked
+child launcher/watchdog, private pinned Podman/helper configuration, separate
+worker daemon composition, strict client configuration and an exact-head
+checkout observer are now implemented behind the closed gate. Actual identity,
+kernel/runtime compatibility and authentication are not enrolled. The existing
+453-test baseline is unchanged; the current offline batch has 481 passing tests.
+
+The [single Ubuntu acceptance procedure](M2_Ubuntu_Acceptance.md) is prepared
+for review, with explicit readiness prerequisites. It is not a request to run
+another probe. In particular the authenticated outer client/network execution
+and source-return path still need integration before a runnable consolidated
+trial can be supplied. No constructor, report or unit template enables native
+execution. Existing P04/F03 and scoped C04/runtime evidence remain unchanged.
+
 ## Inventory is complete
 
 The owner r11/r12 reports account for the installed CLI, Code Mode host and
@@ -41,12 +59,12 @@ acceptance. No new laptop command is requested.
 | Independent verification and native publication | Export the exact stopped/frozen tree into the reviewed offline verifier; connect its observed receipt to the repository-scoped publisher, durable intents/reconciliation and trusted exact-revision checkout/CI collection. Keep credentials in the trusted broker and enforce current phase/policy authority. | Final verifier isolation, repository-limited credential enrollment and actual revision/workflow/check identities. Work fixtures cannot enroll these components. No paid API or infrastructure fallback. |
 | Supervised M2 exit task | Prepare one bounded task and its reviewed execution/verification profile. Use the integrated path rather than another standalone diagnostic fixture. | One supervised task yields a reviewable PR whose published tree is the independently verified tree, with complete exact-revision CI and no credential exposure or merge. This is the approved M2 exit criterion. |
 
-Remaining work within those blocks is the native launcher/identity enrollment,
-real cgroup-stop authority, authenticated model-client/command boundary and
-trusted native checkout observer. The controller pipeline and worker source/IO
+Remaining work within those blocks is native identity/runtime enrollment,
+actual cgroup/kernel acceptance, authenticated model-client/command execution
+and source return, and production checkout/publisher enrollment. The controller pipeline and worker source/IO
 connections no longer need to be replaced by more standalone feasibility
 probes. Native cleanup still cannot issue a stop receipt from absence or CLI
-exit. The integrated Work fixture is explicitly simulated; it does not close
+exit; a cgroup-bound profile requires its owned kernel-scope receipt. The integrated Work fixture is explicitly simulated; it does not close
 any of these remaining target-environment gates.
 
 These are implementation blocks, not three more inventory scripts or a promise

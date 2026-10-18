@@ -1,0 +1,13 @@
+# Review template only. Root-owned traversable directory; the socket mode
+# restricts connections and SO_PEERCRED authenticates each caller.
+# DirectoryMode does not inherit SocketGroup; 0750 would block the controller.
+# loopn-control includes the enrolled controller owner, not the worker account.
+[Socket]
+ListenStream=/run/loopn-worker/worker.sock
+SocketUser=loopn-worker
+SocketGroup=loopn-control
+SocketMode=0660
+DirectoryMode=0755
+RemoveOnStop=yes
+Service=loopn-worker.service
+# Intentionally no [Install] target. No public/private IP port is bound.

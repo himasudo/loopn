@@ -37,10 +37,26 @@ class EngineeringPipeline:
         journal, profile = self.publisher.journal, self.publisher.profile
         envelope = candidate.envelope
         with journal.controller.tx() as cursor:
-            journal._bound(cursor, envelope, profile, allow_observation=True)
+            journal._bound(cursor, envelope, profile, require_authority=False)
             run = cursor.execute('SELECT stage FROM m2_runs WHERE attempt_id=?', (envelope.attempt_id,)).fetchone()
             publication = cursor.execute('SELECT * FROM m2_publications WHERE task_id=?', (envelope.task_id,)).fetchone()
-        if run['stage'] in ('BLOCKED', 'OUTCOME_UNKNOWN', 'RECONCILING', 'CANCELLED'):
+            try:
+                journal._bound(cursor, envelope, profile, allow_observation=True)
+                authorized = True
+            except BoundaryError:
+                authorized = False
+            jobs = cursor.execute("SELECT id FROM m2_jobs WHERE attempt_id=? AND state!='CLOSED'",
+                                  (envelope.attempt_id,)).fetchall()
+        if not authorized or run['stage'] in ('BLOCKED', 'OUTCOME_UNKNOWN', 'RECONCILING', 'CANCELLED'):
+            # Revocation removes launch/publication authority, not the duty to
+            # stop recorded owned descendants. Never release an unknown slot.
+            for job in jobs:
+                self.verifier.jobs.cleanup(job['id'])
+            if envelope.generation == journal.controller.generation:
+                task = journal.controller.db.execute('SELECT state FROM tasks WHERE id=?', (envelope.task_id,)).fetchone()
+                if task['state'] in ('STOPPING', 'CANCELLED') and candidate.simulated:
+                    journal.settle_simulated_cancel(envelope)
+                    return EngineeringProgress('CANCELLED')
             return EngineeringProgress('RECONCILIATION_REQUIRED')
         if run['stage'] not in ('WAITING_CI', 'REVIEW_READY'):
             progress = self.verifier.advance(candidate, profile, policy)
@@ -62,4 +78,9 @@ class EngineeringPipeline:
         except (CINotReady, RemoteError):
             journal.wait_ci(envelope)
             return EngineeringProgress('WAITING_CI', pr_number=number, head_sha=head)
+        except BaseException:
+            # Malformed API data or an interrupted collector cannot leave a
+            # previously fresh READY receipt authoritative.
+            journal.wait_ci(envelope)
+            raise
         return EngineeringProgress('AWAITING_MERGE', pr_number=number, head_sha=head)

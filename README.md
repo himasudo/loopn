@@ -13,11 +13,11 @@ pinned Codex JSONL/report ingestion. Subsequent increments add exact-revision CI
 policy and a durable publication/reconciliation protocol with fixture transports.
 The read-only CI collector, advisory history importer and separately reviewed
 opt-in laptop feasibility tool bring the complete offline Work batch to
-**453 tests**, including all 40 unchanged
+**481 tests**, including all 40 unchanged
 M1 regressions. Native agent execution, verification and publication remain
 unavailable; recorded results cannot establish laptop security or authorize live
 publication. See [M2 scope and gates](docs/M2.md) and the
-[current Work verification record](docs/M2_Pipeline_Verification.json).
+[current Work verification record](docs/M2_Native_Boundary_Verification.json).
 
 The main adapter parser rejects typed CLI diagnostic/error items even when the
 process exits zero and the turn completes. Missing, malformed or unreviewed
@@ -91,6 +91,18 @@ CI and the human merge wait. Bounded native worker IO and GitHub request
 serialization are implemented behind the still-closed execution/enrollment
 gate. Actual separate-identity/credential/network/cgroup and native checkout
 acceptance remain outstanding. No new laptop command is requested.
+
+The [PR #2–#13 stack review](docs/M2_Stack_Security_Review.md) now checks the
+whole authority/source/job/verification/publication/CI chain. The next increment
+adds the dormant separate worker daemon, private pinned runtime configuration,
+owned cgroup fencing/cleanup/watchdog, a strict client-policy compiler, exact
+GitHub source intake and a narrow trusted checkout contract. It also fixes
+revocation-before-cleanup and stale readiness after unexpected CI failure.
+All 453 baseline tests remain unchanged. Kernel and external effects in the new
+Work tests are recorded; no laptop security gate is promoted by those results.
+The [consolidated Ubuntu acceptance procedure](docs/M2_Ubuntu_Acceptance.md) is
+prepared for review and explicitly **not ready to run**. Authenticated native
+client execution and enrollment remain open; no new diagnostic run is requested.
 
 Run the complete offline batch from the repository root on Python 3.11+:
 

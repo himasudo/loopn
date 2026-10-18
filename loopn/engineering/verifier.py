@@ -62,6 +62,16 @@ def _evidence(cursor, journal, candidate, profile):
         observed.require(plan, candidate.frozen)
         if observed.identity != source['receipt_hash']:
             raise BoundaryError("source handoff observation digest mismatch")
+        if profile.cgroup_policy_digest is not None:
+            from .cgroups import CleanupReceipt
+            stop = cursor.execute('SELECT * FROM m2_job_stops WHERE job_id=?', (row['id'],)).fetchone()
+            if stop is None: raise BoundaryError('independent job lacks its kernel-scope stop receipt')
+            value = strict_json(stop['document'])
+            cleanup = CleanupReceipt(**value)
+            cleanup.require(row['id'], plan, profile.cgroup_policy_digest)
+            from loopn.store import fingerprint
+            if fingerprint(value) != stop['receipt_hash']:
+                raise BoundaryError('independent stop observation digest mismatch')
     return VerificationReceipt(candidate.identity, candidate.frozen.tree_sha, profile.verification.identity,
                                tuple(row['exit_code'] for row in rows), candidate.simulated)
 

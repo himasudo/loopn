@@ -1,0 +1,26 @@
+# Review template only. Not installed/enabled by Loopn or Work.
+# Native gate remains closed. This template does not authorize activation.
+[Unit]
+Description=Loopn separate worker
+Requires=loopn-worker.socket
+After=loopn-worker.socket
+
+[Service]
+Type=simple
+User=loopn-worker
+Group=loopn-worker
+UMask=0077
+WorkingDirectory=/var/lib/loopn-worker
+ExecStart=/usr/bin/python3 -I -S /opt/loopn/bin/loopn-worker --config /var/lib/loopn-worker/policy/worker.json
+Delegate=cpu memory pids
+DelegateSubgroup=broker
+KillMode=control-group
+TimeoutStopSec=5
+SendSIGKILL=yes
+Restart=no
+# Do not set NoNewPrivileges/empty CapabilityBoundingSet on this broker:
+# the rootless uidmap helpers need their normal, reviewed package behavior.
+# Containers and Codex commands enforce their own no-new-privileges/cap drops.
+# No TCP listener, owner HOME mount, publishing credential or autologin.
+
+# Intentionally no [Install] target or automatic startup configuration.
