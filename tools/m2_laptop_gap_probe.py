@@ -12,6 +12,8 @@ the fixed payload and an empty Codex home; no model session is requested.
 Authentication is used only with the separate --approve-synthetic-c04 flag.
 That mode first requires a model-free stdio execution-backend preflight and
 unchanged synthetic canaries. A present normal Codex dotenv stops authentication.
+--inspect-runtime reads only known runtime-binary metadata and bounded hashes;
+it starts no subprocess, copies no binary and opens no auth/config files.
 """
 import argparse
 import base64
@@ -34,7 +36,7 @@ import time
 
 
 PINNED_VERSION = '0.163.0'
-PROBE_REVISION = 'm2-gap-r10'
+PROBE_REVISION = 'm2-gap-r11'
 # The owner's trusted native 0.163.0 executable is 296,865,480 bytes.
 # This bounds temporary disk I/O; it is not a credential/sandbox trust rule.
 MAX_BINARY = 320 * 1024 * 1024
@@ -214,6 +216,97 @@ def inspect_launcher(home, launcher):
         return executable_metadata(os.fstat(fd))
     finally:
         os.close(fd)
+
+
+def inspect_runtime(home, launcher):
+    """Advisory custody inventory, never version/ABI/C04/enrollment proof.
+
+    Only the trusted native CLI and four fixed companion candidates are read.
+    No directory enumeration, configuration, normal Codex startup or copy.
+    A deadline bounds checked reads; blocking filesystem syscalls remain a
+    limitation. Private path/error values never become report fields.
+    """
+    source = secure_executable(launcher, home)
+    deadline = time.monotonic() + 30
+    remaining = 1024 * 1024 * 1024  # Global cap, including both host candidates.
+
+    def inspect(path, limit):
+        nonlocal remaining
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return {'state': 'ABSENT'}
+        except OSError:
+            return {'state': 'UNAVAILABLE'}
+        fd = None
+        try:
+            trusted = secure_executable(path, home)
+            fd = os.open(trusted, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            before = os.fstat(fd)
+            metadata = executable_metadata(before, copy_limit=limit)
+            if metadata['blocking_reasons'] or before.st_mode & 0o6000:
+                return {'state': 'METADATA_BLOCKED', 'metadata': metadata,
+                        'privilege_bits_present': bool(before.st_mode & 0o6000)}
+            size, observed, header = 0, hashlib.sha256(), bytearray()
+            while True:
+                if time.monotonic() >= deadline:
+                    return {'state': 'DEADLINE'}
+                block = os.read(fd, min(1024 * 1024, before.st_size - size + 1))
+                if not block:
+                    break
+                remaining -= len(block); size += len(block)
+                if size > before.st_size or remaining < 0:
+                    return {'state': 'CHANGED_OR_READ_BOUND'}
+                if len(header) < 64:
+                    header.extend(block[:64-len(header)])
+                    if len(header) >= 4 and header[:4] != b'\x7fELF':
+                        return {'state': 'UNSUPPORTED_ELF'}
+                observed.update(block)
+            after = os.fstat(fd)
+            fields = ('st_dev', 'st_ino', 'st_mode', 'st_uid', 'st_gid',
+                      'st_size', 'st_nlink', 'st_mtime_ns', 'st_ctime_ns')
+            if size != before.st_size or any(getattr(before, key) != getattr(after, key) for key in fields):
+                return {'state': 'CHANGED_OR_READ_BOUND'}
+            machine = int.from_bytes(header[18:20], 'little')
+            architecture = {62: 'x86_64', 183: 'aarch64'}.get(machine)
+            if (len(header) < 64 or header[:7] != b'\x7fELF\x02\x01\x01'
+                    or int.from_bytes(header[16:18], 'little') not in (2, 3)
+                    or int.from_bytes(header[20:24], 'little') != 1
+                    or int.from_bytes(header[52:54], 'little') != 64 or architecture is None):
+                return {'state': 'UNSUPPORTED_ELF'}
+            return {'state': 'OBSERVED', 'size_bytes': size, 'sha256': observed.hexdigest(),
+                    'elf_architecture': architecture, 'metadata': metadata,
+                    'privilege_bits_present': False}
+        except ProbeError:
+            return {'state': 'TRUST_NOT_ESTABLISHED'}
+        except OSError:
+            return {'state': 'UNAVAILABLE'}
+        finally:
+            if fd is not None:
+                os.close(fd)
+
+    candidates = {'codex': {'native': inspect(source, MAX_BINARY)}}
+    for role, name, limit in (('bwrap', 'bwrap', MAX_HELPER),
+                              ('code_mode_host', 'codex-code-mode-host', MAX_BINARY)):
+        candidates[role] = {'resource': inspect(source.parent / 'codex-resources' / name, limit),
+                            'sibling': inspect(source.parent / name, limit)}
+    observed = {role: [value for value in values.values() if value['state'] == 'OBSERVED']
+                for role, values in candidates.items()}
+    ambiguous = [role for role, values in observed.items()
+                 if len({value['sha256'] for value in values}) > 1]
+    architectures = {value['elf_architecture'] for values in observed.values() for value in values}
+    review_required = any(value['state'] not in ('OBSERVED', 'ABSENT')
+                          for values in candidates.values() for value in values.values())
+    architecture_consistent = (False if len(architectures) > 1 else
+                               True if all(observed.values()) and not review_required else None)
+    complete = all(observed.values()) and not ambiguous and not review_required and architecture_consistent is True
+    return {'schema': 'loopn.runtime-inventory.v1', 'components': candidates,
+            'complete_supported_candidate_set': bool(complete), 'ambiguous_components': ambiguous,
+            'candidate_review_required': review_required,
+            'architecture_consistent': architecture_consistent,
+            'cli_version_verified_by_this_inventory': False, 'model_requested': False,
+            'authentication_attempted': False, 'subprocess_started': False, 'files_copied': False,
+            'scope': 'Known binary metadata/hashes only; no signature, version pairing, ABI, tool dispatch, C04 or native enrollment verdict'}
 
 
 def stage_executable(source, destination, *, max_bytes=MAX_BINARY):
@@ -1067,6 +1160,8 @@ def main(argv=None):
         help='Explicit approval for one supervised authenticated synthetic Codex turn; no engineering task or native enrollment.')
     mode.add_argument('--inspect-launcher', action='store_true',
         help='Read trusted launcher metadata only; no copy, CLI invocation or authenticated session.')
+    mode.add_argument('--inspect-runtime', action='store_true',
+        help='Read fixed trusted runtime-binary metadata and hashes; no copy, CLI, login or model session.')
     mode.add_argument('--probe-sandbox', action='store_true',
         help='Authentication-free direct sandbox diagnostic; no exec session, login or model call.')
     mode.add_argument('--probe-profile', action='store_true',
@@ -1089,13 +1184,16 @@ def main(argv=None):
         report['checks'].append({'id': check, 'status': status, 'note': note})
     if args.inspect_launcher:
         report['scope'] = 'read-only launcher metadata; no CLI or C04 experiment'
+    if args.inspect_runtime:
+        report['scope'] = 'read-only fixed runtime-binary inventory; no CLI or C04 experiment'
+        report['authenticated_request_status'] = 'not_attempted'
     if args.probe_sandbox:
         report['scope'] = 'authentication-free direct sandbox helper; no client/model or enrolled-worker acceptance'
         report['authenticated_request_status'] = 'not_attempted'
     if args.probe_profile:
         report['scope'] = 'authentication-free named profile/compiler and fixed command; not authenticated exec or enrolled-worker acceptance'
         report['authenticated_request_status'] = 'not_attempted'
-    if not args.approve_synthetic_c04 and not args.inspect_launcher and not args.probe_sandbox and not args.probe_profile:
+    if not args.approve_synthetic_c04 and not args.inspect_launcher and not args.inspect_runtime and not args.probe_sandbox and not args.probe_profile:
         add('G01', 'SKIP', 'No approval flag: no CLI, authenticated session or subprocess was started.')
     else:
         try:
@@ -1105,7 +1203,12 @@ def main(argv=None):
             launcher = args.codex or shutil.which('codex')
             if launcher is None:
                 raise ProbeError('trusted_native_executable_required')
-            if args.inspect_launcher:
+            if args.inspect_runtime:
+                inventory = inspect_runtime(home, launcher)
+                add('R00', 'PASS' if inventory['complete_supported_candidate_set'] else 'MANUAL_REQUIRED',
+                    'Runtime metadata observed; no binaries copied or executed. This is not C04 acceptance or native enrollment.')
+                report['checks'][-1]['evidence'] = inventory
+            elif args.inspect_launcher:
                 metadata = inspect_launcher(home, launcher)
                 add('G01', 'MANUAL_REQUIRED' if metadata['blocking_reasons'] else 'PASS',
                     'Launcher metadata observed; no CLI, copy or authenticated session. This is not a C04 verdict.')

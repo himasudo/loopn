@@ -7,7 +7,9 @@ on hold. The owner has also completed the distinct
 [r9 startup trial](M2_Startup_Check.md): B00 PASS, G01/NATIVE MANUAL_REQUIRED.
 All eleven model-free backend controls passed; the later authenticated stage
 observed no command. Do not repeat r8 or r9. See the
-[current investigation](M2_Startup_Investigation.md); no new laptop run is requested.
+[current investigation](M2_Startup_Investigation.md). The sole new local request
+is r11's [read-only runtime inventory](M2_Runtime_Bundle.md), which executes no
+binary and does not repeat these passed tests or request authentication.
 
 ## Accepted evidence
 
@@ -131,9 +133,11 @@ The older --approve-synthetic-c04 mode remains separately opt-in for a later
 reviewed trial and is never selected by this mode; its presence is not a
 recommendation to run an older version now. The historical reviewed r9 flag added a
 mandatory backend preflight and dotenv metadata guard before a synthetic turn;
-see its separate guide for the completed trial. The r10 revision changes only
-diagnostic provenance and is not a repaired authenticated invocation or a new
-experiment request. Default execution starts no subprocess;
+see its separate guide for the completed trial. The r10 revision changed only
+diagnostic provenance. r11 adds --inspect-runtime to read known binary metadata
+and hashes with no binary copy or process start; its guide is the only new
+local command request. It does not repair or authorize an authenticated turn.
+Default execution starts no subprocess;
 --inspect-launcher is metadata
 only; --probe-sandbox is the already-passed raw helper path. All mode flags
 are mutually exclusive.

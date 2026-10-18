@@ -4,7 +4,7 @@ import re
 
 from loopn.store import fingerprint
 from .ci import CIPolicy
-from .contracts import BoundaryError, opaque_id
+from .contracts import BoundaryError, digest, opaque_id
 from .verification import VerificationProfile
 from .workspace import PathPolicy
 
@@ -55,6 +55,7 @@ class RepositoryProfile:
     verification: VerificationProfile
     ci: CIPolicy
     author: CommitAuthor | None = None
+    runtime_bundle_digest: str | None = None
 
     def __post_init__(self):
         if (type(self.repository_id) is not int or self.repository_id <= 0
@@ -66,15 +67,22 @@ class RepositoryProfile:
                 or (self.author is not None and not isinstance(self.author, CommitAuthor))):
             raise BoundaryError("invalid trusted repository profile")
         ref_name(self.base_ref)
+        if self.runtime_bundle_digest is not None:
+            digest(self.runtime_bundle_digest)
 
     @property
     def document(self):
-        return {"schema": "loopn.repository-policy.v1", "repository_id": self.repository_id,
+        document = {"schema": "loopn.repository-policy.v1", "repository_id": self.repository_id,
                 "full_name": self.full_name, "base_ref": self.base_ref,
                 "paths": self.paths.__dict__, "verification": self.verification.__dict__,
                 "ci": {"required": [x.__dict__ for x in self.ci.required], "max_age_seconds": self.ci.max_age_seconds},
                 "additional_spend": 0, "agent_network": "isolated", "verification_network": "none",
                 "automatic_merge": False, "commit_author": self.author.__dict__ if isinstance(self.author, CommitAuthor) else None}
+        # Existing fake/unenrolled policy identities remain unchanged. Adding
+        # or changing a reviewed runtime invalidates the prior phase grant.
+        if self.runtime_bundle_digest is not None:
+            document["runtime_bundle_digest"] = self.runtime_bundle_digest
+        return document
 
     @property
     def identity(self):

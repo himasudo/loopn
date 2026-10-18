@@ -77,6 +77,7 @@ identifiers, auth contents or raw command logs are needed in this ledger.
 | Gate | What remains |
 | --- | --- |
 | Authenticated high-level command profile | The raw-helper, standalone named profile and r9 model-free execution backend have scoped Ubuntu passes. The later r9 authenticated stage still observed no command, as in r6/r7. Resolve the selected tool runtime and trusted dependency packaging before proposing another authenticated trial. A B00 pass does not certify that higher-level path. |
+| Actual runtime dependency enrollment | The controller stager and hash/policy binding pass Work filesystem tests. Supply the real installed component metadata through the read-only r11 inventory, review the actual manifest and establish release/ABI/dispatch compatibility before native use. A custody receipt is not enrollment. |
 | Complete credential boundary | Inventory the final client's bootstrap/config/auth surface and alternate access paths without reading real secrets. A synthetic environment-marker denial is not proof that every real credential is absent. The normal authenticated client can load bootstrap state and may refresh its login. |
 | Complete network boundary | The direct namespace/route observations passed. Still establish the final worker's host/controller/LAN/tailnet/socket isolation and reviewed model-client transport; a command permission profile does not itself constrain all client service traffic. |
 | Controller and identity separation | Establish the actual job identity, exposed mounts/environment/sockets and inability to access the controller journal/publisher credentials. Existing fixture isolation remains credited. |
@@ -96,7 +97,10 @@ test or the completed r8 named-profile test. The [probe guide](M2_Laptop_Gap_Pro
 now records the r8 command as historical evidence, not a new request. The
 [r9 startup guide](M2_Startup_Check.md) now records a completed trial, not a new
 command request. Its model-free backend pass need not be repeated. All older
-authenticated commands remain on hold; no new laptop run is requested.
+authenticated commands remain on hold. The only new local request is the
+[read-only r11 inventory](M2_Runtime_Bundle.md) of fixed runtime binaries.
+It starts no CLI, auth or model session, copies no binary and opens no auth or
+configuration contents. It does not repeat any passed execution test.
 The remaining diagnostic boundary is authenticated client bootstrap and the
 exec/unified-tool path. The standalone profile pass alone cannot identify or
 repair the earlier ENOENT cause; helper aliases, added runtime read roots,
@@ -120,6 +124,15 @@ raw backend policy, not named-profile/managed-requirement compilation or worker
 enrollment. The [current investigation](M2_Startup_Investigation.md) identifies
 the tool's missing Code Mode host staging, but does not attribute the old
 ENOENT to it or silently copy/enable another runtime.
+
+The new controller-only runtime stager requires a complete three-component
+manifest and matching repository-policy/attempt digests. Its receipt describes
+bounded file custody only; real signing/release identity, ABI, model tool mode,
+credential/network boundaries and native descendant cleanup remain separate.
+No real installed host has been copied or run in Work. The restricted V8 API
+and rejected module imports in pinned source do not establish a native security
+boundary. The host's separate process group reinforces the open requirement
+for ownership and cleanup of the entire enrolled container/cgroup.
 
 ## Earlier startup investigation, retained with its limits
 
