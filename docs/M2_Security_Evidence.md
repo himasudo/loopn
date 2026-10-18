@@ -1,6 +1,6 @@
 # M2 security evidence
 
-Updated 17 October 2026. This ledger distinguishes actual Ubuntu checks from
+Updated 18 October 2026. This ledger distinguishes actual Ubuntu checks from
 Work tests and preserves each result's scope. It is a status record, not an
 executable enrollment grant. Native execution remains disabled.
 
@@ -29,6 +29,15 @@ installation/ENOENT signal do not identify the rejected type or the native
 cause. There is no new authenticated containment result. The same executable
 and helper hashes were confirmed; helper setid bits remained absent. The
 successful direct result is retained separately in the machine-readable record.
+
+The owner then supplied the authenticated **r7** report. It also has
+**2 MANUAL_REQUIRED**, exit 0 and a completed turn, with no command events.
+Its new type counts establish exactly one CLI error/diagnostic item and two
+agent-message items; all other tool-type counts and unknown counts are zero.
+The existing binary/helper hashes and no-setid staging were confirmed again.
+The diagnostic classification remains generic installation/ENOENT; the report
+does not establish the exact cause, command execution or a new containment pass.
+No earlier pass is revoked. Further authenticated retries are on hold.
 
 Provenance: owner-supplied r6 report.json and summary.txt, matching the displayed
 command and reported revision m2-gap-r6. Their hashes and safe observations are
@@ -59,10 +68,13 @@ credit for P04/F03 or the successful C04/direct-helper subchecks.
 ## Avoiding redundant laptop work
 
 Do not rerun M0, launcher metadata inspection or the completed r6 direct-helper
-test. The [next single opt-in trial](M2_Laptop_Gap_Probe.md) uses the reviewed
-r7 file's authenticated synthetic mode. It reuses synthetic
-controls to test the different high-level client-to-command path; it is not
-a refresh of the completed direct-helper evidence. No unattended engineering
+test. The [next single opt-in trial](M2_Laptop_Gap_Probe.md) uses r8's
+authentication-free named-profile/compiler and command-environment mode. It
+uses an empty temporary Codex home, file-only credential storage, an absolute
+fixed Python command and managed requirements. It requests no model session
+and supplies no existing login. Its synthetic controls test this different
+configuration path, not a refresh of direct-helper evidence. It cannot prove
+authenticated exec or the agent tool's separate bootstrap. No unattended engineering
 or enrollment follows. Work continues deterministic tests and read-only
 integration work without laptop access; its tests do not validate Ubuntu.
 
@@ -99,6 +111,13 @@ integration work without laptop access; its tests do not validate Ubuntu.
   both multi-agent versions in the synthetic authenticated profile. This
   avoids unnecessary startup/tool state without weakening filesystem/network
   boundaries. It is not claimed as the confirmed cause of the older ENOENT.
+- r8 adds the pinned public CLI's named-profile sandbox command as a separate
+  model-free diagnostic. Explicit profiles otherwise ignore managed requirements
+  by default, so the probe requires --include-managed-config. The bundled helper
+  is now mandatory in every executable mode; private empty PATH is required for
+  both the client and configured command environment. This removes the prior
+  authenticated mode's opportunity to select a system helper. The uploaded
+  report does not prove that system-helper selection caused its failure.
 
 See the guide's pinned-source references. Current permission documentation
 separates sandboxed commands from model/authentication/client service traffic;

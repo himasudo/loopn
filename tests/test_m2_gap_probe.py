@@ -14,6 +14,8 @@ from tools import m2_laptop_gap_probe as probe
 
 
 COMMAND = ('/usr/bin/python3', '/tmp/fixture/probe.py')
+COMPANION = {'bundled_helper_present': True, 'bundled_helper_staged': True,
+             'bundled_helper_sha256': 'b'*64, 'staged_helper_setid_bits': False}
 
 
 def events(*, result=None, command=None, extra=None):
@@ -198,6 +200,7 @@ class GapProbeTests(unittest.TestCase):
             home = Path(directory) / 'home'; (home / '.codex').mkdir(parents=True)
             with mock.patch.object(probe, 'secure_executable', return_value=Path('/unused')), \
                     mock.patch.object(probe, 'stage_executable', return_value='a'*64), \
+                    mock.patch.object(probe, 'stage_sandbox_companion', return_value=COMPANION), \
                     mock.patch.object(probe, 'run_bounded', side_effect=[version, help_output]) as runner:
                 with self.assertRaises(probe.ProbeError) as raised:
                     probe.experiment(home, '/unused')
@@ -277,11 +280,17 @@ class GapProbeTests(unittest.TestCase):
                 self.assertEqual(settings[key], 'false')
             self.assertNotIn('OPENAI_API_KEY', env)
             self.assertNotIn('HTTP_PROXY', env)
+            self.assertTrue(Path(env['PATH']).is_relative_to(cwd))
+            self.assertEqual(list(Path(env['PATH']).iterdir()), [])
+            import tomllib
+            child_path = tomllib.loads('value=' + settings['shell_environment_policy.set'])['value']['PATH']
+            self.assertEqual(child_path, env['PATH'])
             return events(command='/usr/bin/python3 ' + str(Path(cwd) / 'probe.py'))
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory) / 'home'; (home / '.codex').mkdir(parents=True)
             with mock.patch.object(probe, 'secure_executable', return_value=Path('/unused')), \
                     mock.patch.object(probe, 'stage_executable', return_value='a'*64), \
+                    mock.patch.object(probe, 'stage_sandbox_companion', return_value=COMPANION), \
                     mock.patch.object(probe, 'run_bounded', side_effect=runner):
                 result, _ = probe.experiment(home, '/unused')
             self.assertEqual(len(calls), 3)
@@ -382,6 +391,7 @@ class GapProbeTests(unittest.TestCase):
                     mock.patch.object(probe.os, 'getuid', return_value=1000), \
                     mock.patch.object(probe, 'secure_executable', return_value=Path('/unused')), \
                     mock.patch.object(probe, 'stage_executable', return_value='a'*64), \
+                    mock.patch.object(probe, 'stage_sandbox_companion', return_value=COMPANION), \
                     mock.patch.object(probe, 'run_bounded', side_effect=[version, help_output, failure]) as runner, \
                     contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(probe.main(['--approve-synthetic-c04', '--codex', '/usr/bin/codex',
@@ -461,15 +471,16 @@ class GapProbeTests(unittest.TestCase):
                 self.assertFalse((fixture / 'codex-resources/bwrap').exists())
 
     def test_missing_bundle_stops_sandbox_diagnostic_before_any_subprocess(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory); home = root / 'home'; (home / '.codex').mkdir(parents=True)
-            with mock.patch.object(probe, 'secure_executable', return_value=root / 'codex'), \
-                    mock.patch.object(probe, 'stage_executable', return_value='a'*64), \
-                    mock.patch.object(probe, 'run_bounded') as runner, self.assertRaises(probe.ProbeError) as raised:
-                probe.experiment(home, '/unused', sandbox_only=True)
-            self.assertFalse(raised.exception.evidence['bundled_helper_present'])
-            runner.assert_not_called()
-            self.assertEqual(list((home / '.codex').iterdir()), [])
+        for options in ({'sandbox_only': True}, {'profile_only': True}, {}):
+            with self.subTest(options=options), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory); home = root / 'home'; (home / '.codex').mkdir(parents=True)
+                with mock.patch.object(probe, 'secure_executable', return_value=root / 'codex'), \
+                        mock.patch.object(probe, 'stage_executable', return_value='a'*64), \
+                        mock.patch.object(probe, 'run_bounded') as runner, self.assertRaises(probe.ProbeError) as raised:
+                    probe.experiment(home, '/unused', **options)
+                self.assertFalse(raised.exception.evidence['bundled_helper_present'])
+                runner.assert_not_called()
+                self.assertEqual(list((home / '.codex').iterdir()), [])
 
     def test_direct_helper_uses_pinned_managed_permissions_and_never_relaxes_namespaces(self):
         args = probe.sandbox_arguments(Path('/tmp/fixture/codex-linux-sandbox'),
@@ -528,10 +539,13 @@ class GapProbeTests(unittest.TestCase):
         self.assertNotIn('PRIVATE_INVALID', json.dumps(metadata))
 
     def test_sandbox_and_authentication_modes_are_mutually_exclusive_before_execution(self):
-        with mock.patch.object(probe, 'experiment') as experiment, \
-                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            probe.main(['--probe-sandbox', '--approve-synthetic-c04'])
-        experiment.assert_not_called()
+        for flags in (['--probe-sandbox', '--approve-synthetic-c04'],
+                      ['--probe-profile', '--approve-synthetic-c04'],
+                      ['--probe-profile', '--probe-sandbox'], ['--probe-profile', '--inspect-launcher']):
+            with self.subTest(flags=flags), mock.patch.object(probe, 'experiment') as experiment, \
+                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                probe.main(flags)
+            experiment.assert_not_called()
 
     def test_complete_sandbox_simulation_has_no_auth_config_or_host_helper_fallback(self):
         calls = []
@@ -749,6 +763,7 @@ class GapProbeTests(unittest.TestCase):
                     mock.patch.object(probe.os, 'getuid', return_value=1000), \
                     mock.patch.object(probe, 'secure_executable', return_value=Path('/unused')), \
                     mock.patch.object(probe, 'stage_executable', return_value='a'*64), \
+                    mock.patch.object(probe, 'stage_sandbox_companion', return_value=COMPANION), \
                     mock.patch.object(probe, 'run_bounded', side_effect=[version, help_output, failure]) as runner, \
                     contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(probe.main(['--approve-synthetic-c04', '--codex', '/usr/bin/codex',
@@ -763,6 +778,129 @@ class GapProbeTests(unittest.TestCase):
             self.assertNotIn('PRIVATE_', json.dumps(report))
             self.assertNotIn(directory, json.dumps(report))
             self.assertEqual(list((home / '.codex').iterdir()), [])
+
+    def test_profile_plan_retains_managed_requirements_and_exact_fixed_command(self):
+        import tomllib
+        fixture, home = Path('/tmp/fixture'), Path('/home/synthetic')
+        args = probe.profile_arguments(fixture / 'codex', home, fixture)
+        command_at = args.index('--')
+        self.assertEqual(args[command_at+1:], ['/usr/bin/python3', '/tmp/fixture/probe.py'])
+        self.assertIn('--include-managed-config', args[:command_at])
+        self.assertEqual(args[args.index('--permission-profile')+1], 'loopn_c04')
+        self.assertEqual(args[args.index('--cd')+1], str(fixture))
+        self.assertIn('sandbox', args[:command_at])
+        for forbidden in ('linux', 'exec', '--ignore-user-config', '--sandbox-state-json', '--no-proc', '--use-legacy-landlock'):
+            self.assertNotIn(forbidden, args[:command_at])
+        overrides = {args[i+1].split('=', 1)[0]: args[i+1].split('=', 1)[1]
+                     for i, arg in enumerate(args[:command_at]) if arg == '-c'}
+        self.assertEqual(overrides['cli_auth_credentials_store'], '"file"')
+        self.assertEqual(overrides['features.use_legacy_landlock'], 'false')
+        self.assertEqual(overrides['analytics.enabled'], 'false')
+        self.assertEqual(overrides['permissions.loopn_c04.network.enabled'], 'false')
+        child = tomllib.loads('value='+overrides['shell_environment_policy.set'])['value']
+        self.assertEqual(child, {'PATH': '/tmp/fixture/empty-path'})
+
+    def test_profile_mode_full_simulation_never_restores_normal_login_or_calls_an_agent(self):
+        result = {'schema': 'loopn.synthetic-c04-result.v1', **{key: True for key in probe.SHELL_FIELDS}}
+        calls = []
+        def runner(argv, *, cwd, env, **kwargs):
+            calls.append(argv)
+            self.assertNotEqual(Path(env['HOME']), home)
+            self.assertEqual(list(Path(env['CODEX_HOME']).iterdir()), [])
+            self.assertEqual(list(Path(env['PATH']).iterdir()), [])
+            self.assertTrue(Path(env['PATH']).is_relative_to(cwd))
+            self.assertNotIn('OPENAI_API_KEY', env)
+            self.assertNotIn('HTTP_PROXY', env)
+            self.assertNotIn('stdin', kwargs)
+            if argv[1:] == ['--version']:
+                return probe.Outcome(0, 'ok', b'codex-cli 0.163.0\n', b'')
+            if argv[1:] == ['sandbox', '--help']:
+                return probe.Outcome(0, 'ok', b'--permission-profile --include-managed-config --cd', b'')
+            self.assertEqual(kwargs['seconds'], 30)
+            self.assertEqual(env['LOOPN_SYNTHETIC_CLIENT_ONLY'], 'SYNTHETIC-NOT-A-CREDENTIAL')
+            self.assertEqual(argv[argv.index('--')+1:], ['/usr/bin/python3', str(Path(cwd)/'probe.py')])
+            self.assertIn('--include-managed-config', argv)
+            self.assertNotIn('exec', argv)
+            return probe.Outcome(0, 'ok', b'LOOPN_C04_OBSERVED='+json.dumps(result).encode()+b'\n', b'')
+        with tempfile.TemporaryDirectory() as directory:
+            home=Path(directory)/'home'; (home/'.codex').mkdir(parents=True)
+            target=Path(directory)/'result'
+            with mock.patch.object(probe.Path, 'home', return_value=home), \
+                    mock.patch.object(probe.os, 'getuid', return_value=1000), \
+                    mock.patch.object(probe, 'secure_executable', return_value=Path('/unused')), \
+                    mock.patch.object(probe, 'stage_executable', return_value='a'*64), \
+                    mock.patch.object(probe, 'stage_sandbox_companion', return_value=COMPANION) as companion, \
+                    mock.patch.object(probe, 'run_bounded', side_effect=runner), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(probe.main(['--probe-profile', '--codex', '/usr/bin/codex', '--output-dir', str(target)]), 0)
+            self.assertEqual(len(calls), 3)
+            self.assertTrue(companion.call_args.kwargs['required'])
+            report=json.loads((target/'report.json').read_text())
+            self.assertEqual(report['authenticated_request_status'], 'not_attempted')
+            self.assertEqual(report['checks'][0]['id'], 'P00')
+            self.assertEqual(sum(row['status']=='PASS' for row in report['checks']), 12)
+            self.assertFalse(report['native_execution_enabled'])
+            self.assertEqual(report['checks'][-1]['status'], 'MANUAL_REQUIRED')
+            self.assertNotIn(directory, json.dumps(report))
+            self.assertEqual(list((home/'.codex').iterdir()), [])
+
+    def test_profile_help_mismatch_stops_before_fixed_command_with_no_auth_attempt(self):
+        version=probe.Outcome(0, 'ok', b'codex-cli 0.163.0\n', b'')
+        help_output=probe.Outcome(0, 'ok', b'--permission-profile --cd', b'')
+        with tempfile.TemporaryDirectory() as directory:
+            home=Path(directory)/'home'; (home/'.codex').mkdir(parents=True)
+            with mock.patch.object(probe, 'secure_executable', return_value=Path('/unused')), \
+                    mock.patch.object(probe, 'stage_executable', return_value='a'*64), \
+                    mock.patch.object(probe, 'stage_sandbox_companion', return_value=COMPANION), \
+                    mock.patch.object(probe, 'run_bounded', side_effect=[version, help_output]) as runner, \
+                    self.assertRaises(probe.ProbeError) as raised:
+                probe.experiment(home, '/unused', profile_only=True)
+            self.assertEqual(runner.call_count, 2)
+            self.assertFalse(raised.exception.evidence['required_flags_advertised']['--include-managed-config'])
+            self.assertEqual(list((home/'.codex').iterdir()), [])
+
+    def test_profile_failure_keeps_cli_diagnostics_without_auth_or_new_denial_pass(self):
+        version=probe.Outcome(0, 'ok', b'codex-cli 0.163.0\n', b'')
+        help_output=probe.Outcome(0, 'ok', b'--permission-profile --include-managed-config --cd', b'')
+        failure=probe.Outcome(1, 'ok', b'', b"bwrap: execvp PRIVATE_PATH: No such file or directory")
+        with tempfile.TemporaryDirectory() as directory:
+            home=Path(directory)/'home'; (home/'.codex').mkdir(parents=True)
+            with mock.patch.object(probe, 'secure_executable', return_value=Path('/unused')), \
+                    mock.patch.object(probe, 'stage_executable', return_value='a'*64), \
+                    mock.patch.object(probe, 'stage_sandbox_companion', return_value=COMPANION), \
+                    mock.patch.object(probe, 'run_bounded', side_effect=[version, help_output, failure]) as runner, \
+                    self.assertRaises(probe.ProbeError) as raised:
+                probe.experiment(home, '/unused', profile_only=True)
+            self.assertEqual(str(raised.exception), 'profile_command_did_not_complete')
+            self.assertEqual(runner.call_count, 3)
+            e=raised.exception.evidence
+            self.assertTrue(e['profile_flags_confirmed'])
+            self.assertIsNone(e['exec_flags_confirmed'])
+            self.assertEqual(e['authenticated_request_status'], 'not_attempted')
+            self.assertIn('execute_payload', e['sandbox_operation_signals'])
+            self.assertEqual(e['errno_text_signals'], ['ENOENT'])
+            self.assertNotIn('PRIVATE_PATH', json.dumps(e))
+
+    def test_profile_marker_leak_remains_a_failure_and_cannot_enable_execution(self):
+        result={key: True for key in probe.FIELDS}; result['secret_environment_absent']=False
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(probe.os, 'getuid', return_value=1000), \
+                mock.patch.object(probe, 'experiment', return_value=(result,'a'*64)), \
+                contextlib.redirect_stdout(io.StringIO()):
+            target=Path(directory)/'result'
+            self.assertEqual(probe.main(['--probe-profile','--codex','/usr/bin/codex','--output-dir',str(target)]),1)
+            report=json.loads((target/'report.json').read_text())
+            self.assertEqual(next(r for r in report['checks'] if r['id']=='secret_environment_absent')['status'],'FAIL')
+            self.assertFalse(report['native_execution_enabled'])
+
+    def test_profile_success_cannot_hide_managed_policy_or_configuration_fallback(self):
+        result={'schema':'loopn.synthetic-c04-result.v1',**{key:True for key in probe.SHELL_FIELDS}}
+        output=b'LOOPN_C04_OBSERVED='+json.dumps(result).encode()+b'\n'
+        for diagnostic in (b'Configured value is disallowed by requirements: PRIVATE_POLICY',
+                           b'Error loading config.toml: PRIVATE_PATH', b'unknown field PRIVATE_KEY'):
+            with self.subTest(diagnostic=diagnostic), self.assertRaises(probe.ProbeError) as raised:
+                probe.profile_observation(probe.Outcome(0,'ok',output,diagnostic))
+            self.assertEqual(str(raised.exception),'profile_configuration_not_confirmed')
+            self.assertFalse(raised.exception.evidence['cause_confirmed'])
+            self.assertNotIn('PRIVATE_',json.dumps(raised.exception.evidence))
 
 
 if __name__ == '__main__':

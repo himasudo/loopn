@@ -1,12 +1,12 @@
 {
   "schema": "loopn.work-verification.v1",
-  "recorded_at_utc": "2026-10-17T17:46:00.428539+00:00",
+  "recorded_at_utc": "2026-10-18T05:00:27.294756+00:00",
   "environment": "ChatGPT Work; clean staged-tree export; not owner Ubuntu",
   "command": "python3 -m unittest discover -s tests -v",
   "result": "PASS",
-  "total_tests": 235,
+  "total_tests": 241,
   "unchanged_m1_tests": 40,
-  "m2_tests": 195,
+  "m2_tests": 201,
   "source_sha256": {
     "loopn/__init__.py": "a3ddcfa61d6785823e60fad3858204d6c58adb801b3ba798553a7c452bd608ef",
     "loopn/engineering/__init__.py": "388259fcc7b4bbaa52f8c099efd0b16b3610ad458153f4cbdc55ccf7d9e4894d",
@@ -27,11 +27,11 @@
     "tests/test_collector.py": "8e3932c56123abe6b13fd1037cbca6b4731e115bcb9da28606e6a9d667a3ec53",
     "tests/test_engineering.py": "03f8572b28f4af7896aae6607a3e922804e206fd8e708239ef63c2ec10ec142c",
     "tests/test_history.py": "a435a31d011e635a69fd62404e41d65d463d68c8434b2b952888436563887acb",
-    "tests/test_m2_gap_probe.py": "01214d9f7fb594d62d2f1bc17db69707fb4a3135190290d2d0cf00640fdaec6f",
+    "tests/test_m2_gap_probe.py": "7e53e18b766046998a59cebd25077f2e4c349853305a1ce4010fbf54ab073ff5",
     "tests/test_publication.py": "78f2df57d45708c71ebaeee7d9599c629a7b70e314b97522183244d3ed348773",
     "tests/test_store.py": "e0f09b698ecdad20b20638e3754974ecaf1719fc6d33f8cd94782af22f9eadf1",
     "tools/__init__.py": "d9517012f522d308d606c796ee510a8d40c0dd3779e2caede0dbdaaaf781b79c",
-    "tools/m2_laptop_gap_probe.py": "2f0c89bda81eee85c5fb824d23575b8cb54b725bad0b7fe98bf4aa2d6dd9b219"
+    "tools/m2_laptop_gap_probe.py": "71ade96e02e515902ff917bb8fdce4c3c9d0a924a4a078e12dddb23d5538d8b9"
   },
   "unchanged_m1_git_blob_ids": {
     "loopn/store.py": "2616691717ff5af914d053a5a3614c38b2c71a1c",
@@ -65,15 +65,15 @@
   "paid_services_started": false,
   "latest_owner_gap_result": {
     "status": "MANUAL_REQUIRED",
-    "probe_revision": "m2-gap-r6",
-    "scope": "Owner Ubuntu explicitly approved authenticated synthetic turn; no observed command execution",
+    "probe_revision": "m2-gap-r7",
+    "scope": "Owner Ubuntu explicitly approved authenticated synthetic turn; CLI diagnostic confirmed, no command observed",
     "counts": {
       "PASS": 0,
       "FAIL": 0,
       "SKIP": 0,
       "MANUAL_REQUIRED": 2
     },
-    "note": "unexpected_tool_or_event_in_synthetic_turn",
+    "note": "cli_diagnostic_item_in_synthetic_turn",
     "exit_code": 0,
     "bounded_outcome": "ok",
     "diagnostic_signals": [
@@ -92,8 +92,36 @@
       "turn_failed": false,
       "error_event": false
     },
-    "stdout_bytes": 852,
-    "stderr_bytes": 183,
+    "event_type_counts": {
+      "thread.started": 1,
+      "turn.started": 1,
+      "turn.completed": 1,
+      "turn.failed": 0,
+      "error": 0,
+      "item.started": 0,
+      "item.updated": 0,
+      "item.completed": 3,
+      "unknown": 0
+    },
+    "item_type_counts": {
+      "agent_message": 2,
+      "reasoning": 0,
+      "command_execution": 0,
+      "file_change": 0,
+      "mcp_tool_call": 0,
+      "collab_tool_call": 0,
+      "web_search": 0,
+      "todo_list": 0,
+      "error": 1,
+      "unknown": 0
+    },
+    "diagnostic_channels": {
+      "stderr_present": true,
+      "error_events": 0,
+      "error_items": 1
+    },
+    "stdout_bytes": 874,
+    "stderr_bytes": 659,
     "pinned_version_confirmed": true,
     "exec_flags_confirmed": true,
     "staged_executable_sha256": "399ff69c431c066e40de318fba45c2b07f45a76b19939d247ee4828fc70c4215",
@@ -101,21 +129,16 @@
     "staged_helper_setid_bits": false,
     "authenticated_request_status": "not_established",
     "cause_confirmed": false,
-    "rejected_item_type": "not_retained_in_r6_report",
-    "raw_message_available": false,
+    "cli_diagnostic_item_confirmed": true,
+    "unexpected_tool_type_observed": false,
     "overall_c04": "PARTIAL",
     "direct_sandbox_pass_revoked": false,
     "native_execution_enabled": false,
-    "identified_reporting_defects": [
-      "Typed CLI warning/error-item messages omitted from fixed diagnostic classification",
-      "Rejected item type/event counts omitted, preventing distinction from unexpected tools"
-    ],
-    "r7_correction": "Retain fixed event/item histograms and error-item diagnostic categories; continue rejecting them. Explicit non-login/no-snapshot/app/plugin/multi-agent restrictions narrow authenticated startup/tool scope without relaxing filesystem/network policy.",
     "raw_evidence_sha256": {
-      "report.json": "244ed441f3874e336b13f426d9e90ce882909bc43837fa097e8b09a9d36d3160",
-      "summary.txt": "d268c63aeade326c3821cd7eb30a286d67457b324062f5fda0f0a297bf578a67"
+      "report.json": "3dbbbec4c19d64e870668f91309560ae7e22bacf3fbcdee10ca8e6c5ea4bc955",
+      "summary.txt": "e630dbb02fdbd2710fc6e0c68ddde17eade1508d7714a3a4e2be814528fd18d1"
     },
-    "next_local_action": "One separately approved r7 authenticated synthetic trial after review, with a new results directory. Do not repeat M0, launcher inspection or the passed direct-helper test.",
+    "next_local_action": "After review, one r8 --probe-profile trial with empty temporary HOME/CODEX_HOME and no model session; authenticated retries on hold. No M0 or direct-helper rerun.",
     "new_owner_trial_performed_in_work": false
   },
   "pinned_cli_source_review": {
@@ -135,7 +158,11 @@
       "Pinned exec JSONL serializes CLI warnings/deprecations/non-fatal diagnostics as item.type=error",
       "Error items remain disqualifying; their messages are diagnostic-only and never retained",
       "allow_login_shell defaults true; explicit false rejects login requests and selects non-login default",
-      "Shell snapshot, app/plugin and multi-agent feature defaults require explicit exclusion in this synthetic profile"
+      "Shell snapshot, app/plugin and multi-agent feature defaults require explicit exclusion in this synthetic profile",
+      "Pinned codex sandbox is host-specific and has no linux subcommand; --permission-profile selects the local named profile",
+      "Explicit sandbox profile selection ignores managed requirements by default unless --include-managed-config is supplied; the probe requires it",
+      "Sandbox CLI builds the profile through configuration and constructs the child environment before the fixed command, without an agent turn",
+      "Native launcher can prefer a system bubblewrap discovered on PATH; an empty private client/command PATH and mandatory staged bundle remove that selection opportunity"
     ]
   },
   "prior_owner_launcher_result": {
@@ -229,12 +256,12 @@
     "new_owner_trial_performed_in_work": false,
     "next_local_action_scope": "Historical request, completed by the subsequent r6 run; do not repeat"
   },
-  "evidence_updated_at_utc": "2026-10-17T17:47:01.882958+00:00",
+  "evidence_updated_at_utc": "2026-10-18T05:00:48.959560+00:00",
   "prior_work_batch": {
     "result": "PASS",
-    "total_tests": 228,
-    "recorded_at_utc": "2026-10-17T17:14:49.537460+00:00",
-    "repository_commit": "6e2d6b978ae37c9998d65bccfe02985d303fa5f3",
+    "total_tests": 235,
+    "recorded_at_utc": "2026-10-17T17:46:00.428539+00:00",
+    "repository_commit": "43d9d6448e20de46ba0ee69cb983f157447d99a8",
     "manifest_path": "docs/M2_Gap_Probe_Verification.json"
   },
   "owner_direct_sandbox_result": {
@@ -284,17 +311,73 @@
     "next_local_action": "After review, use the same r6 script with --approve-synthetic-c04 and a new loopn-m2-auth-results-r6 directory; no M0, launcher or direct-helper rerun",
     "new_owner_trial_performed_in_work": false
   },
-  "tested_source_tree_sha": "d4b4358ff0c0e723d1bb5d53dc6f0d96b5a18b02",
-  "tested_source_tree_scope": "Clean git-archive export before evidence JSON refresh; source/test hashes bind the final published code",
+  "tested_source_tree_sha": "81142408c118a60a7b56c8095ccc16425dd58356",
+  "tested_source_tree_scope": "Clean staged-tree export before evidence JSON refresh; source/test hashes bind final code",
   "new_regressions": [
-    "CLI diagnostic item before turn remains a rejection with safe classification",
-    "Diagnostic items still block an otherwise successful command",
-    "Unknown event/item names reduced to finite histogram keys",
-    "Model prose never classified as typed CLI error content",
-    "Stderr, fatal error events and diagnostic items tracked separately",
-    "Completed turn without command cannot establish containment",
-    "Full simulated authenticated pipeline retains diagnostics, cleans up and never retries"
+    "Pinned sandbox CLI syntax, exact fixed command, file-only credentials and managed requirements retained",
+    "Complete simulated profile pipeline uses only empty temporary HOME/CODEX_HOME/PATH and no prompt or agent session",
+    "Missing profile flags stop before payload without fallback",
+    "Profile command failure retains safe diagnostics and makes no authentication/containment claim",
+    "Synthetic environment marker leak remains FAIL and never enables execution",
+    "Known managed-policy/configuration fallback blocks profile acceptance despite a successful payload"
   ],
-  "strengthened_existing_assertions": "Login-shell wrappers rejected; non-login/no-snapshot and app/plugin/multi-agent exclusions required in authenticated invocation contracts",
-  "direct_policy_payload_trust_and_cleanup_unchanged": true
+  "strengthened_existing_assertions": "Bundled helper mandatory before every executable mode, private PATH for client and command, mutual exclusion covers profile mode; existing auth simulations explicitly supply the mandatory trusted-helper fixture",
+  "direct_policy_payload_trust_and_cleanup_unchanged": true,
+  "prior_owner_authenticated_r6_result": {
+    "status": "MANUAL_REQUIRED",
+    "probe_revision": "m2-gap-r6",
+    "scope": "Owner Ubuntu explicitly approved authenticated synthetic turn; no observed command execution",
+    "counts": {
+      "PASS": 0,
+      "FAIL": 0,
+      "SKIP": 0,
+      "MANUAL_REQUIRED": 2
+    },
+    "note": "unexpected_tool_or_event_in_synthetic_turn",
+    "exit_code": 0,
+    "bounded_outcome": "ok",
+    "diagnostic_signals": [
+      "runtime_helper_or_installation_error"
+    ],
+    "errno_text_signals": [
+      "ENOENT"
+    ],
+    "event_observations": {
+      "thread_started": true,
+      "turn_started": true,
+      "command_started": false,
+      "command_completed": false,
+      "command_failed": false,
+      "turn_completed": true,
+      "turn_failed": false,
+      "error_event": false
+    },
+    "stdout_bytes": 852,
+    "stderr_bytes": 183,
+    "pinned_version_confirmed": true,
+    "exec_flags_confirmed": true,
+    "staged_executable_sha256": "399ff69c431c066e40de318fba45c2b07f45a76b19939d247ee4828fc70c4215",
+    "bundled_helper_sha256": "77360cb751ccedc5971391444ac86a8a33c15b04d6b4a6fe45f5d25496e62c4c",
+    "staged_helper_setid_bits": false,
+    "authenticated_request_status": "not_established",
+    "cause_confirmed": false,
+    "rejected_item_type": "not_retained_in_r6_report",
+    "raw_message_available": false,
+    "overall_c04": "PARTIAL",
+    "direct_sandbox_pass_revoked": false,
+    "native_execution_enabled": false,
+    "identified_reporting_defects": [
+      "Typed CLI warning/error-item messages omitted from fixed diagnostic classification",
+      "Rejected item type/event counts omitted, preventing distinction from unexpected tools"
+    ],
+    "r7_correction": "Retain fixed event/item histograms and error-item diagnostic categories; continue rejecting them. Explicit non-login/no-snapshot/app/plugin/multi-agent restrictions narrow authenticated startup/tool scope without relaxing filesystem/network policy.",
+    "raw_evidence_sha256": {
+      "report.json": "244ed441f3874e336b13f426d9e90ce882909bc43837fa097e8b09a9d36d3160",
+      "summary.txt": "d268c63aeade326c3821cd7eb30a286d67457b324062f5fda0f0a297bf578a67"
+    },
+    "next_local_action": "One separately approved r7 authenticated synthetic trial after review, with a new results directory. Do not repeat M0, launcher inspection or the passed direct-helper test.",
+    "new_owner_trial_performed_in_work": false
+  },
+  "authenticated_probe_instructions_on_hold": true,
+  "new_profile_probe_performed_on_owner_laptop": false
 }

@@ -13,7 +13,7 @@ pinned Codex JSONL/report ingestion. Subsequent increments add exact-revision CI
 policy and a durable publication/reconciliation protocol with fixture transports.
 The read-only CI collector, advisory history importer and separately reviewed
 opt-in laptop feasibility tool bring the complete offline Work batch to
-**235 tests**, including all 40 unchanged
+**241 tests**, including all 40 unchanged
 M1 regressions. Native agent execution, verification and publication remain
 unavailable; recorded results cannot establish laptop security or authorize live
 publication. See [M2 scope and gates](docs/M2.md) and the
@@ -32,6 +32,14 @@ shells, snapshots and unnecessary app/plugin/multi-agent surfaces. See the
 [single opt-in trial](docs/M2_Laptop_Gap_Probe.md), after review. Do not repeat
 M0, launcher inspection or the successful direct sandbox run. Neither the
 report nor a synthetic trial enables the native worker.
+
+The latest Ubuntu r7 result confirms a CLI diagnostic item, two agent messages
+and no command execution. Its ENOENT cause remains unresolved. Further
+authenticated retries are on hold. The r8 tool adds an authentication-free
+named-profile/compiler and environment check using a fixed command, empty
+temporary HOME/CODEX_HOME, file-only credential storage and managed requirements.
+It exercises a layer the successful raw-helper check bypassed. No model session
+is requested, and its outcome cannot establish authenticated exec acceptance.
 
 Run the complete offline batch from the repository root on Python 3.11+:
 

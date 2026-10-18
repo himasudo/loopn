@@ -7,6 +7,8 @@ existing trusted native Codex executable is copied into a private temporary
 fixture outside HOME to resolve the earlier deny-directory/launcher conflict.
 Never enables the Loopn worker. --probe-sandbox uses only a directly dispatched
 sandbox helper, with an empty temporary Codex home and no login or model call.
+--probe-profile tests the named profile/compiler and command environment with
+the fixed payload and an empty Codex home; no model session is requested.
 Authentication is used only with the separate --approve-synthetic-c04 flag.
 """
 import argparse
@@ -29,7 +31,7 @@ import time
 
 
 PINNED_VERSION = '0.163.0'
-PROBE_REVISION = 'm2-gap-r7'
+PROBE_REVISION = 'm2-gap-r8'
 # The owner's trusted native 0.163.0 executable is 296,865,480 bytes.
 # This bounds temporary disk I/O; it is not a credential/sandbox trust rule.
 MAX_BINARY = 320 * 1024 * 1024
@@ -316,6 +318,7 @@ def config_arguments(home, fixture):
                'features.apps': False, 'features.plugins': False,
                'features.shell_snapshot': False, 'allow_login_shell': False,
                'shell_environment_policy.inherit': 'none',
+               'shell_environment_policy.set': {'PATH': str(fixture / 'empty-path')},
                'default_permissions': 'loopn_c04', 'permissions.loopn_c04.extends': ':read-only',
                'permissions.loopn_c04.filesystem': filesystem, 'permissions.loopn_c04.network.enabled': False}
     def toml(value):
@@ -329,6 +332,17 @@ def invocation_arguments(binary, home, fixture):
     # These flags belong to the exec parser in the pinned 0.163.0 release.
     return [str(binary), 'exec', '--ignore-user-config', '--ignore-rules',
             *config_arguments(home, fixture), '--json', '--ephemeral', '--skip-git-repo-check', '-']
+
+
+def profile_arguments(binary, home, fixture):
+    # Pinned 0.163.0 uses `sandbox`, without the older `linux` subcommand.
+    # Explicit profiles otherwise ignore managed requirements by default;
+    # retain them. The empty temporary home uses file-only credential storage.
+    return [str(binary), *config_arguments(home, fixture),
+            '-c', 'cli_auth_credentials_store="file"',
+            '-c', 'analytics.enabled=false', '-c', 'features.use_legacy_landlock=false',
+            'sandbox', '--permission-profile', 'loopn_c04', '--include-managed-config',
+            '--cd', str(fixture), '--', '/usr/bin/python3', str(fixture / 'probe.py')]
 
 
 def unique_object(pairs):
@@ -597,7 +611,20 @@ def sandbox_observation(outcome):
     return validate_synthetic_result(result)
 
 
-def experiment(home, launcher, *, sandbox_only=False):
+def profile_observation(outcome):
+    # A managed-policy/configuration fallback cannot silently certify the
+    # requested named profile, even if a fixed payload happens to succeed.
+    evidence = failure_evidence(Outcome(outcome.code, outcome.reason, b'', outcome.stderr))
+    evidence['stdout_bytes'] = min(len(outcome.stdout), MAX_OUTPUT)
+    if set(evidence['diagnostic_signals']) & {
+            'managed_policy_restriction', 'configuration_load_error', 'unsupported_option_or_configuration'}:
+        raise ProbeError('profile_configuration_not_confirmed', evidence)
+    return sandbox_observation(outcome)
+
+
+def experiment(home, launcher, *, sandbox_only=False, profile_only=False):
+    if sandbox_only and profile_only:
+        raise ProbeError('mutually_exclusive_probe_modes')
     credential_dir = home / '.codex'
     if credential_dir.is_symlink() or not credential_dir.is_dir():
         raise ProbeError('standard_non_symlink_codex_home_required')
@@ -609,10 +636,11 @@ def experiment(home, launcher, *, sandbox_only=False):
         binary = fixture / 'codex'
         source = secure_executable(launcher, home)
         binary_hash = stage_executable(source, binary)
-        dependencies = stage_sandbox_companion(source, fixture, home, required=sandbox_only)
+        dependencies = stage_sandbox_companion(source, fixture, home, required=True)
         client_home = fixture / 'empty-codex-home'
         client_home.mkdir(mode=0o700)
-        env = {'HOME': str(fixture), 'CODEX_HOME': str(client_home), 'PATH': '/usr/bin:/bin',
+        empty_path = fixture / 'empty-path'; empty_path.mkdir(mode=0o500)
+        env = {'HOME': str(fixture), 'CODEX_HOME': str(client_home), 'PATH': str(empty_path),
                'LANG': 'C.UTF-8', 'TMPDIR': str(fixture)}
         version = run_bounded([str(binary), '--version'], cwd=fixture, env=env)
         if version.reason != 'ok' or version.code != 0 or not re.fullmatch(rb'codex(?:-cli)? 0\.163\.0\s*', version.stdout):
@@ -621,9 +649,11 @@ def experiment(home, launcher, *, sandbox_only=False):
                 'observed_version': match.group(1).decode('ascii') if match else None,
                 'bounded_outcome': version.reason, 'exit_code': version.code})
         if not sandbox_only:
-            exec_help = run_bounded([str(binary), 'exec', '--help'], cwd=fixture, env=env)
+            help_command = 'sandbox' if profile_only else 'exec'
+            exec_help = run_bounded([str(binary), help_command, '--help'], cwd=fixture, env=env)
             required = {flag.decode('ascii'): flag in exec_help.stdout for flag in
-                        (b'--ignore-user-config', b'--ignore-rules', b'--config', b'--json', b'--ephemeral', b'--skip-git-repo-check')}
+                        ((b'--permission-profile', b'--include-managed-config', b'--cd') if profile_only else
+                         (b'--ignore-user-config', b'--ignore-rules', b'--config', b'--json', b'--ephemeral', b'--skip-git-repo-check'))}
             if (exec_help.reason != 'ok' or exec_help.code != 0
                     or not all(required.values())):
                 raise ProbeError('required_isolation_flags_not_advertised_no_auth_turn_started', {'required_flags_advertised': required})
@@ -648,13 +678,14 @@ def experiment(home, launcher, *, sandbox_only=False):
         if sandbox_only:
             # No host bwrap lookup or setuid execution: only the reviewed copy
             # staged above, with all setid bits stripped. Python is absolute.
-            empty_path = fixture / 'empty-path'
-            empty_path.mkdir(mode=0o500)
-            env['PATH'] = str(empty_path)
             helper = fixture / 'codex-linux-sandbox'
             helper.symlink_to(binary.name)
             argv = sandbox_arguments(helper, home, fixture)
             outcome = run_bounded(argv, cwd=fixture, env=env, seconds=20)
+        elif profile_only:
+            env['LOOPN_SYNTHETIC_CLIENT_ONLY'] = 'SYNTHETIC-NOT-A-CREDENTIAL'
+            argv = profile_arguments(binary, home, fixture)
+            outcome = run_bounded(argv, cwd=fixture, env=env, seconds=30)
         else:
             env['HOME'] = str(home)
             # Restore normal auth discovery only in the explicitly approved mode.
@@ -668,14 +699,20 @@ def experiment(home, launcher, *, sandbox_only=False):
                       'If launch fails, stop. Do not read real auth files. Return a short completion message.')
             outcome = run_bounded(argv, cwd=fixture, env=env, stdin=prompt.encode(), seconds=120)
         try:
-            result = sandbox_observation(outcome) if sandbox_only else observation(outcome, ('/usr/bin/python3', str(fixture / 'probe.py')))
+            result = profile_observation(outcome) if profile_only else sandbox_observation(outcome) if sandbox_only else observation(outcome, ('/usr/bin/python3', str(fixture / 'probe.py')))
         except ProbeError as error:
-            raise ProbeError(str(error), {**error.evidence, 'pinned_version_confirmed': True,
-                'exec_flags_confirmed': None if sandbox_only else True,
-                'exec_flags_check_scope': 'not_applicable_to_direct_helper' if sandbox_only else 'verified_for_this_exec_invocation',
+            code = str(error)
+            if profile_only:
+                code = {'direct_sandbox_probe_did_not_complete': 'profile_command_did_not_complete',
+                        'invalid_direct_sandbox_observation': 'invalid_profile_command_observation'}.get(code, code)
+            raise ProbeError(code, {**error.evidence, 'pinned_version_confirmed': True,
+                'exec_flags_confirmed': None if sandbox_only or profile_only else True,
+                'profile_flags_confirmed': True if profile_only else None,
+                'exec_flags_check_scope': 'not_applicable_to_non_exec_mode' if profile_only else
+                    'not_applicable_to_direct_helper' if sandbox_only else 'verified_for_this_exec_invocation',
                 'staged_executable_sha256': binary_hash,
                 'runtime_dependencies': dependencies, 'kernel_userns_policy': kernel_userns_metadata() if sandbox_only else {},
-                'authenticated_request_status': 'not_attempted' if sandbox_only else 'not_established'}) from None
+                'authenticated_request_status': 'not_attempted' if sandbox_only or profile_only else 'not_established'}) from None
         unchanged = True
         for path, inode, expected in canaries:
             try:
@@ -699,7 +736,7 @@ class SafeParser(argparse.ArgumentParser):
         self.exit(2, 'Invalid probe arguments; use --help. No experiment was started.\n')
 
 
-def supervised_experiment(home, launcher, *, sandbox_only=False):
+def supervised_experiment(home, launcher, *, sandbox_only=False, profile_only=False):
     old = {}
     def interrupted(signum, frame):
         raise KeyboardInterrupt
@@ -708,7 +745,10 @@ def supervised_experiment(home, launcher, *, sandbox_only=False):
             if hasattr(signal, name):
                 value = getattr(signal, name)
                 old[value] = signal.signal(value, interrupted)
-        return experiment(home, launcher, sandbox_only=sandbox_only)
+        options = {'sandbox_only': sandbox_only}
+        if profile_only:
+            options['profile_only'] = True
+        return experiment(home, launcher, **options)
     finally:
         for value, handler in old.items():
             signal.signal(value, handler)
@@ -723,6 +763,8 @@ def main(argv=None):
         help='Read trusted launcher metadata only; no copy, CLI invocation or authenticated session.')
     mode.add_argument('--probe-sandbox', action='store_true',
         help='Authentication-free direct sandbox diagnostic; no exec session, login or model call.')
+    mode.add_argument('--probe-profile', action='store_true',
+        help='Authentication-free named-profile and environment test; no agent, login or model session.')
     parser.add_argument('--codex', help='Optional absolute trusted native ELF launcher; shell/Node shims are refused.')
     parser.add_argument('--output-dir', default='loopn-m2-gap-results', help='New private result directory; never overwritten.')
     args = parser.parse_args(argv)
@@ -744,7 +786,10 @@ def main(argv=None):
     if args.probe_sandbox:
         report['scope'] = 'authentication-free direct sandbox helper; no client/model or enrolled-worker acceptance'
         report['authenticated_request_status'] = 'not_attempted'
-    if not args.approve_synthetic_c04 and not args.inspect_launcher and not args.probe_sandbox:
+    if args.probe_profile:
+        report['scope'] = 'authentication-free named profile/compiler and fixed command; not authenticated exec or enrolled-worker acceptance'
+        report['authenticated_request_status'] = 'not_attempted'
+    if not args.approve_synthetic_c04 and not args.inspect_launcher and not args.probe_sandbox and not args.probe_profile:
         add('G01', 'SKIP', 'No approval flag: no CLI, authenticated session or subprocess was started.')
     else:
         try:
@@ -760,13 +805,16 @@ def main(argv=None):
                     'Launcher metadata observed; no CLI, copy or authenticated session. This is not a C04 verdict.')
                 report['checks'][-1]['evidence'] = metadata
             else:
-                result, binary_hash = supervised_experiment(home, launcher, sandbox_only=args.probe_sandbox)
+                result, binary_hash = supervised_experiment(home, launcher, sandbox_only=args.probe_sandbox,
+                                                          profile_only=args.probe_profile)
                 report['codex_version'] = PINNED_VERSION
                 report['staged_executable_sha256'] = binary_hash
                 report['runtime_dependencies'] = result.get('runtime_dependencies', {})
                 if args.probe_sandbox:
                     report['kernel_userns_policy'] = result.get('kernel_userns_policy', {})
                     add('S00', 'PASS', 'Fixed direct sandbox payload completed; no login/model request. This is not full C04 acceptance.')
+                if args.probe_profile:
+                    add('P00', 'PASS', 'Named profile loaded and fixed command completed; no login/model session. This is not authenticated C04 acceptance.')
                 for key in SANDBOX_FIELDS if args.probe_sandbox else FIELDS:
                     status = 'MANUAL_REQUIRED' if result[key] is None else ('PASS' if result[key] else 'FAIL')
                     add(key, status, 'Observation unavailable; no safety verdict.' if result[key] is None
