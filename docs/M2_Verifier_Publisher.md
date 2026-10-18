@@ -1,5 +1,10 @@
 # M2 verifier, publisher and worker IO integration
 
+This records the PR #13 increment. The later
+[stack security review](M2_Stack_Security_Review.md) updates native cgroup,
+launcher/configuration and checkout implementation status and records the
+remaining authentication transport decision. Laptop acceptance is still open.
+
 This continues the transport/source increment and architecture v0.2. Native
 execution remains unconditionally unavailable. No constructor flag, JSON
 report, M1 principal string or fixture result can enable it.

@@ -169,6 +169,12 @@ blindly adding an active workflow to this PR. These remain blockers regardless
 of the number of passing offline tests. The consolidated acceptance procedure
 records readiness prerequisites; it is not advertised as a runnable test yet.
 
+The next material decision within L02 is [ADR 001](ADR_001_Model_Egress.md):
+approve a restricted per-attempt Unix-socket model relay, or explicitly accept
+direct rootless client egress and its greater reliance on inner sandboxing.
+The relay is recommended. A policy digest alone implements neither choice;
+the additional trusted routing component has not been silently introduced.
+
 ## Evidence reuse and limits
 
 P04 and F03 remain actual Ubuntu PASS. The r6 direct helper, r8 named profile,

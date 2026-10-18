@@ -178,6 +178,11 @@ class ReviewRegressionTests(PipelineFixture):
 
 
 class NativePolicyTests(unittest.TestCase):
+    def test_a_relabelled_recorded_driver_cannot_become_native_cleanup_authority(self):
+        policy = CgroupPolicy('/sys/fs/cgroup/worker.service/jobs', 'a' * 64)
+        driver = RecordedCgroups(policy); driver.simulated = False
+        with self.assertRaises(BoundaryError): CgroupRegistry(None, driver)
+
     def test_native_plan_uses_read_denial_chatgpt_only_and_no_ambient_command_environment(self):
         policy = CodexClientPolicy('a' * 64, 'b' * 64, 'c' * 64, 'sha256:' + 'd' * 64)
         p = replace(profile(), runtime_bundle_digest=policy.runtime_digest,

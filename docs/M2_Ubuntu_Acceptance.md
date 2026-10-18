@@ -3,6 +3,7 @@
 **Status: prepared for review; not ready to run. No laptop command is requested.**
 Native production admission is still unconditionally closed. The authenticated
 client's outer mount/network execution and source-return path are not connected.
+The model transport decision is recorded in [ADR 001](ADR_001_Model_Egress.md).
 There is no hidden enabling flag, credential copy, fixture-to-native conversion
 or useful command that can turn the current source into an accepted M2 install.
 The final harness must drive the actual integrated implementation, not replace

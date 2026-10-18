@@ -286,6 +286,8 @@ class CgroupRegistry:
     def __init__(self, ledger, driver):
         if type(getattr(driver, 'simulated', None)) is not bool or not isinstance(getattr(driver, 'policy', None), CgroupPolicy):
             raise BoundaryError('trusted cgroup driver provenance required')
+        if not driver.simulated and type(driver) is not KernelCgroups:
+            raise BoundaryError('native cleanup requires the kernel cgroup authority, not a relabelled fixture')
         self.ledger, self.driver, self.policy, self.simulated = ledger, driver, driver.policy, driver.simulated
         ledger.db.executescript(SCHEMA)
         ledger.db.execute("UPDATE worker_scopes SET state='UNKNOWN' WHERE state='PREPARING'")

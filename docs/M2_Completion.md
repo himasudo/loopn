@@ -13,7 +13,7 @@ child launcher/watchdog, private pinned Podman/helper configuration, separate
 worker daemon composition, strict client configuration and an exact-head
 checkout observer are now implemented behind the closed gate. Actual identity,
 kernel/runtime compatibility and authentication are not enrolled. The existing
-453-test baseline is unchanged; the current offline batch has 481 passing tests.
+453-test baseline is unchanged; the current offline batch has 482 passing tests.
 
 The [single Ubuntu acceptance procedure](M2_Ubuntu_Acceptance.md) is prepared
 for review, with explicit readiness prerequisites. It is not a request to run
@@ -21,6 +21,14 @@ another probe. In particular the authenticated outer client/network execution
 and source-return path still need integration before a runnable consolidated
 trial can be supplied. No constructor, report or unit template enables native
 execution. Existing P04/F03 and scoped C04/runtime evidence remain unchanged.
+
+The remaining model-routing implementation reaches an architecture decision:
+[ADR 001](ADR_001_Model_Egress.md) proposes a credentialless, private Unix-socket
+relay with no ordinary client network route. The alternative is direct rootless
+client egress with greater reliance on the inner sandbox. The additional trusted
+relay is proposed for owner review before authentication is wired into it;
+neither choice is silently enrolled. Implementation, installation and supervised
+trial authorization are distinct. No new laptop test is requested.
 
 ## Inventory is complete
 

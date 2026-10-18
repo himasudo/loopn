@@ -42,6 +42,7 @@
     ]
   },
   "remaining_gates": [
+    "owner decision on ADR 001 restricted local model relay versus direct client egress",
     "actual separate worker/delegation/runtime/image enrollment",
     "authenticated native outer client/network and stopped-source integration",
     "native kernel/descriptor/rootless nested sandbox/recovery acceptance",
@@ -52,9 +53,9 @@
   "result": {
     "errors": 0,
     "failures": 0,
-    "passed": 481,
-    "seconds": 7.15,
-    "tests": 481
+    "passed": 482,
+    "seconds": 7.327,
+    "tests": 482
   },
   "reviewed_stack": [
     {
@@ -111,7 +112,7 @@
     "bin/loopn-worker": "d56ed3ed7155cb51465f8056daa48ef0fa9b85c322db174a799402fe4308a8ca",
     "loopn/__init__.py": "a3ddcfa61d6785823e60fad3858204d6c58adb801b3ba798553a7c452bd608ef",
     "loopn/engineering/__init__.py": "388259fcc7b4bbaa52f8c099efd0b16b3610ad458153f4cbdc55ccf7d9e4894d",
-    "loopn/engineering/cgroups.py": "3747783856fb5d0209e93c72f3148451939596b443e1e4c7f864b40df2a48f46",
+    "loopn/engineering/cgroups.py": "185f6e03b8cb527cb1d9e3b1340d061ba8b25ed8e405fd97943dc9ebc2c26b9f",
     "loopn/engineering/checkout.py": "c916b3e4633bc1457a517648a8eddc3ef588f7caf10f0d26e398cfbee62a1ce6",
     "loopn/engineering/ci.py": "62f13e5c78c54dc9bddd02b02c99eb0ad9570ae501e2d6c6691340f5469dc53a",
     "loopn/engineering/codex.py": "6bc110dc6ea6bb7ac925016245e258877b6f65ba0c04af30d69e9a7fac03aa93",
@@ -148,7 +149,7 @@
     "tests/test_m2_gap_probe.py": "c3e7e84df20bc99b57bbbd1f43fcaeed1385ad6d93fd21e9ac98f80261b5b9f1",
     "tests/test_m2_runtime_inventory.py": "c1226ef570ef4b89e747cb88d44be073b76663c6dae312925c541c44dff4c57c",
     "tests/test_m2_startup_probe.py": "6dc6649fb719d584f7c4d11571a91eaa8b4299b1749bd1b658083426dc0c3f1f",
-    "tests/test_native_boundaries.py": "f23973f6ff0073005e81ba4c2f3d2136bba02e03c30a7adb9f7a11988ec29cea",
+    "tests/test_native_boundaries.py": "7c2a5663ca961c43f8227b1c7db7aa232bf3a9270e9cb5100f1d890ace3c536b",
     "tests/test_pipeline.py": "b4e00866b3a6202f6b5ea4e03038c03f26d10326d972969ded4dd766dc764b6e",
     "tests/test_publication.py": "78f2df57d45708c71ebaeee7d9599c629a7b70e314b97522183244d3ed348773",
     "tests/test_runtime.py": "24b4abd8d448745c14262960411e6391ba7cabce1d87ae3d7b957fe5c041f1fd",
