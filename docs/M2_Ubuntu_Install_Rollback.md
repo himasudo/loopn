@@ -1,5 +1,14 @@
 # Ubuntu M2 installation and rollback plan
 
+**Scope A update (2026-10-19):** use [M2_Scope_A_Approval.md](M2_Scope_A_Approval.md)
+and its frozen consolidated bundle for the next local setup approval. That
+review corrects the already evidenced parent-resource runtime layout, binds
+trusted image-download helpers to a bounded temporary unit, and checks the image
+ID during setup. The old source archive/digests below remain PR #16 historical
+records, not the new Scope A package. Owner-confirmed $0 Actions blocking and
+capacity are established in [M2_Actions_Billing_Evidence.json](M2_Actions_Billing_Evidence.json);
+actual CI is still unverified. No installation or later scope is authorized.
+
 **For review only. Do not execute this plan yet.** No installation, identity,
 service, authentication, image download, host policy or GitHub activation has
 been authorized by the implementation approval. The supplied acceptance tool

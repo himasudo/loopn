@@ -1,0 +1,33 @@
+{
+  "schema": "loopn.scope-a-plan.v1",
+  "baseline": {
+    "pr": 16,
+    "commit": "fe94af7de2528d70da943e0d142577355a6602b2",
+    "tree": "f4c64bf7b08317bba7a462d3a602fe545f9add0e"
+  },
+  "source": {
+    "archive": "Loopn_M2_Scope_A_Source.tar.gz",
+    "archive_sha256": "5df859ec31f46c6031aa5007af078e86675c70bc105571840aff99c2bab6c867",
+    "archive_bytes": 158367,
+    "manifest_sha256": "b80b09e587c15e9cb28cd471c8d2c81a9f79d5d9b0b025ac7db0ade4b1e381d7",
+    "installed_source_digest": "4004c8bbc231e6528dc32963c55e9b712f61d38c7dae342e9724282071548e3d",
+    "operational_files": 62
+  },
+  "script_sha256": "697df669ff7f88ab47608e248517b8b9f7e1446806c38b5669099209f3a61fc1",
+  "additional_spend": 0,
+  "billing_evidence": {
+    "schema": "loopn.owner-billing-evidence.v1",
+    "recorded": "2026-10-19",
+    "source": "owner_confirmation_in_conversation",
+    "scope": "account",
+    "actions_budget_usd": 0,
+    "paid_usage_blocked": true,
+    "payment_method_present": false,
+    "included_minutes": 2000,
+    "billable_spend_usd": 0,
+    "billing_reinvestigated": false,
+    "actual_ci_execution_verified": false,
+    "budget_change_authorized": false
+  },
+  "approved_scope": "A_ONLY"
+}

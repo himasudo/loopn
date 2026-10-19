@@ -1,0 +1,88 @@
+{
+  "schema": "loopn.m2-scope-a-review.v1",
+  "date": "2026-10-19",
+  "baseline": {
+    "pr": 16,
+    "commit": "fe94af7de2528d70da943e0d142577355a6602b2",
+    "tree": "f4c64bf7b08317bba7a462d3a602fe545f9add0e"
+  },
+  "review_scope": "Scope A installation and operational deactivation against PR #16; does not replace the existing PR #2\u2013#15 stack review",
+  "plan_sha256": "2387dc6005eb70d0a9b3e3866d3929992bf023e65a6040a9f900272476595b1d",
+  "source": {
+    "archive": "Loopn_M2_Scope_A_Source.tar.gz",
+    "archive_sha256": "5df859ec31f46c6031aa5007af078e86675c70bc105571840aff99c2bab6c867",
+    "archive_bytes": 158367,
+    "manifest_sha256": "b80b09e587c15e9cb28cd471c8d2c81a9f79d5d9b0b025ac7db0ade4b1e381d7",
+    "installed_source_digest": "4004c8bbc231e6528dc32963c55e9b712f61d38c7dae342e9724282071548e3d",
+    "operational_files": 62
+  },
+  "script_sha256": "697df669ff7f88ab47608e248517b8b9f7e1446806c38b5669099209f3a61fc1",
+  "findings": [
+    {
+      "id": "A01",
+      "origin": "PR16_INSTALL_RUNTIME",
+      "finding": "Copier omitted r12-evidenced parent_resource bwrap layout",
+      "resolution": "Add the same bounded candidate inside original trust roots; preserve descriptor/ELF/hash/size/mode/capability checks",
+      "laptop_retest_requested": false
+    },
+    {
+      "id": "A02",
+      "origin": "PR16_IMAGE_STAGING",
+      "finding": "Trusted rootless storage helpers lacked an independent setup lifetime",
+      "resolution": "Nonce-owned transient image unit with runtime/resources/control-group stop; no worker activation",
+      "limitation": "Actual manager/kernel/rootless behavior still requires approved setup; no native descendant-stop verdict"
+    },
+    {
+      "id": "A03",
+      "origin": "PR16_IMAGE_METADATA",
+      "finding": "Podman 4.9.3 .Id is bare hex, while canonical policies use sha256:<hex>",
+      "resolution": "Compare the full documented bare hash with the unchanged canonical pin at both staging and later metadata binding",
+      "primary_reference": "https://docs.podman.io/en/v4.9.3/markdown/podman-image-inspect.1.html",
+      "evidence": "Version-specific official documentation plus offline counterexamples; no laptop execution"
+    },
+    {
+      "id": "A04",
+      "origin": "PR16_INSTALL_PROCEDURE",
+      "finding": "Image identity was deferred until later binding and setup required separate manual operations",
+      "resolution": "Check image ID during the bounded image stage; provide one reviewed foreground installer with preflight collisions, intent receipts, safe results and narrowly owned deactivation"
+    }
+  ],
+  "scope_A_effects": [
+    "locked_roles_and_IPC_group",
+    "worker_only_subordinate_ranges",
+    "fixed_private_directories",
+    "root_catalogued_release",
+    "inactive_static_worker_units",
+    "three_existing_pinned_ELF_copies",
+    "private_Podman_configuration",
+    "bounded_trusted_public_image_download_and_ID_inspection",
+    "root_only_receipt",
+    "sanitized_result_pair"
+  ],
+  "scope_A_excludes": [
+    "packages_or_upgrades",
+    "Codex_execution",
+    "ChatGPT_or_GitHub_login",
+    "worker_activation",
+    "native_permit",
+    "native_enrollment",
+    "publisher_credentials",
+    "active_workflow",
+    "hosted_CI",
+    "merge",
+    "kernel_firewall_VPN_policy_changes",
+    "unattended_execution",
+    "paid_resources",
+    "KVStore_changes",
+    "EPYC"
+  ],
+  "rollback": "Separately approved receipt-owned source/unit deactivation; all private state, locked roles and mappings retained; no full purge or automatic retry",
+  "billing": {
+    "accepted_owner_evidence": true,
+    "reinvestigated": false,
+    "budget_change": false,
+    "actual_CI_verified": false
+  },
+  "authorization": "PENDING_EXPLICIT_SCOPE_A_APPROVAL",
+  "actual_laptop_setup_performed": false
+}

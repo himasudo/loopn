@@ -50,6 +50,33 @@ def checked(path,item,owner):
     except BaseException:os.close(fd);raise
 
 
+def companion_candidates(cli):
+    # Preserve the already observed r12 parent-resource layout. No PATH,
+    # package-tree search, new trust root or system-bwrap fallback is added.
+    return (('bwrap',(cli.parent/'codex-resources/bwrap',cli.parent.parent/'codex-resources/bwrap',cli.parent/'bwrap')),
+        ('code_mode_host',(cli.parent/'codex-resources/codex-code-mode-host',cli.parent/'codex-code-mode-host')))
+
+
+def discover_runtime(task_owner_home,owner,pins):
+    roots=(Path('/usr/bin'),Path('/usr/local/bin'),task_owner_home/'.local/bin',task_owner_home/'.codex/packages/standalone')
+    items={item['role']:item for item in pins['artifacts']}
+    for launcher in (Path('/usr/bin/codex'),Path('/usr/local/bin/codex'),task_owner_home/'.local/bin/codex',task_owner_home/'.codex/packages/standalone/codex'):
+        try:
+            cli=trusted(launcher,roots,owner)
+            if cli.name!='codex':continue
+            fd,_=checked(cli,items['codex'],owner);os.close(fd)
+            selected={'codex':cli}
+            for role,candidates in companion_candidates(cli):
+                for candidate in candidates:
+                    try:
+                        candidate=trusted(candidate,roots,owner)
+                        fd,_=checked(candidate,items[role],owner);os.close(fd);selected[role]=candidate;break
+                    except (BoundaryError,OSError):continue
+            if len(selected)==3:return selected
+        except (BoundaryError,OSError):continue
+    raise BoundaryError('existing trusted runtime layout requires explicit path review')
+
+
 def main():
     opened=[];created=[]
     try:
@@ -62,26 +89,9 @@ def main():
         uid=int(os.environ.get('SUDO_UID','0'))
         if uid<=0 or uid==WORKER_UID:raise BoundaryError('reviewed owner install identity required')
         task_owner_home=Path(pwd.getpwuid(uid).pw_dir)
-        roots=(Path('/usr/bin'),Path('/usr/local/bin'),task_owner_home/'.local/bin',task_owner_home/'.codex/packages/standalone')
         pins=strict_json(root_read('/opt/loopn/policy/runtime/codex-0.163.0-linux-x86_64.pins.json',4096))
-        items={item['role']:item for item in pins['artifacts']};sources=None
-        for launcher in (Path('/usr/bin/codex'),Path('/usr/local/bin/codex'),task_owner_home/'.local/bin/codex',task_owner_home/'.codex/packages/standalone/codex'):
-            try:
-                cli=trusted(launcher,roots,uid)
-                if cli.name!='codex':continue
-                fd,before=checked(cli,items['codex'],uid);os.close(fd)
-                selected={'codex':cli}
-                for role,candidates in (
-                    ('bwrap',(cli.parent/'codex-resources/bwrap',cli.parent/'bwrap')),
-                    ('code_mode_host',(cli.parent/'codex-resources/codex-code-mode-host',cli.parent/'codex-code-mode-host'))):
-                    for candidate in candidates:
-                        try:
-                            candidate=trusted(candidate,roots,uid)
-                            fd,info=checked(candidate,items[role],uid);os.close(fd);selected[role]=candidate;break
-                        except (BoundaryError,OSError):continue
-                if len(selected)==3:sources=selected;break
-            except (BoundaryError,OSError):continue
-        if sources is None:raise BoundaryError('existing trusted runtime layout requires explicit path review')
+        items={item['role']:item for item in pins['artifacts']}
+        sources=discover_runtime(task_owner_home,uid,pins)
         # Check all sources before creating destinations. Never overwrite a
         # previous bundle or adopt an interrupted copy as successful staging.
         for role,path in sources.items():opened.append((role,*checked(path,items[role],uid)))
