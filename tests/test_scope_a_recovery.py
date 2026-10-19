@@ -815,4 +815,179 @@ def nonregular_read_has_no_open_test(self):
         with self.assertRaisesRegex(r.Stop,'FILE_CUSTODY'):self.fs.read(path)
 RemainingSafetyBranches.test_nonregular_leaf_rejected_before_open=nonregular_read_has_no_open_test
 
+
+
+
+class HeadroomHostContract(Fixture):
+    """Literal public-directory contracts, independent of policy constructors."""
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.contract=json.loads((REPO/'tests/fixtures/scope_a_host_contract.json').read_bytes())
+    def test_normal_sticky_var_tmp_full_preflight(self):
+        self.fs.local('/var/tmp').chmod(0o1777);self.verify()
+    def test_normal_and_adversarial_modes(self):
+        for case in self.contract['capacity_modes']:
+            with self.subTest(mode=case['mode']):
+                self.fs.local('/var/tmp').chmod(int(case['mode'],8))
+                if case['allowed']:self.fs.var_tmp_capacity()
+                else:
+                    with self.assertRaisesRegex(r.Stop,'VAR_TMP_CAPACITY_CUSTODY'):self.fs.var_tmp_capacity()
+    def test_wrong_owner_and_group(self):
+        for override in ({'st_uid':9999},{'st_gid':9999}):
+            with self.subTest(override=override):
+                self.fs.overrides['/var/tmp']=override
+                with self.assertRaisesRegex(r.Stop,'VAR_TMP_CAPACITY_CUSTODY'):self.fs.var_tmp_capacity()
+    def test_sticky_capacity_leaf_does_not_change_trusted_custody(self):
+        self.fs.local('/var/tmp').chmod(0o1777)
+        with self.assertRaisesRegex(r.Stop,'DIRECTORY_CUSTODY'):
+            with self.fs.directory('/var/tmp'):pass
+        for path in ('/opt/loopn',r.ROOT):
+            self.mkdir(path,0o1777)
+            with self.assertRaisesRegex(r.Stop,'DIRECTORY_CUSTODY'):
+                with self.fs.directory(path):pass
+    def test_var_ancestor_remains_strict(self):
+        self.fs.local('/var').chmod(0o1777)
+        with self.assertRaisesRegex(r.Stop,'DIRECTORY_CUSTODY'):self.fs.var_tmp_capacity()
+    def test_symlink_leaf_never_followed(self):
+        p=self.fs.local('/var/tmp');p.rmdir();p.symlink_to('/tmp')
+        with self.assertRaisesRegex(r.Stop,'VAR_TMP_LITERAL_DIRECTORY'):self.fs.var_tmp_capacity()
+    def test_descriptor_substitution_before_open(self):
+        actual=self.fs.local('/var/tmp');real_open=r.os.open;changed=False
+        def substitute(name,*args,**kwargs):
+            nonlocal changed
+            if name=='tmp' and not changed:
+                changed=True;actual.rename(actual.with_name('old-capacity'));actual.mkdir(mode=0o755)
+            return real_open(name,*args,**kwargs)
+        with patch.object(r.os,'open',side_effect=substitute):
+            with self.assertRaisesRegex(r.Stop,'VAR_TMP_IDENTITY_CHANGED'):self.fs.var_tmp_capacity()
+    def test_symlink_substitution_during_query(self):
+        actual=self.fs.local('/var/tmp');real_query=r.os.fstatvfs
+        def substitute(fd):
+            actual.rename(actual.with_name('old-capacity'));actual.symlink_to('old-capacity');return real_query(fd)
+        with patch.object(r.os,'fstatvfs',side_effect=substitute):
+            with self.assertRaisesRegex(r.Stop,'VAR_TMP_ENTRY_CHANGED'):self.fs.var_tmp_capacity()
+    def test_mode_change_during_query(self):
+        real_query=r.os.fstatvfs
+        def change(fd):
+            value=real_query(fd);self.fs.local('/var/tmp').chmod(0o777);return value
+        with patch.object(r.os,'fstatvfs',side_effect=change):
+            with self.assertRaisesRegex(r.Stop,'VAR_TMP_IDENTITY_CHANGED'):self.fs.var_tmp_capacity()
+    def test_busy_sticky_directory_contents_are_not_trusted_or_inventoried(self):
+        self.fs.local('/var/tmp').chmod(0o1777);real_query=r.os.fstatvfs
+        def normal_activity(fd):
+            value=real_query(fd);self.put('/var/tmp/unrelated-temporary-file',b'UNTRUSTED');return value
+        with patch.object(r.os,'fstatvfs',side_effect=normal_activity),patch.object(r.os,'scandir',side_effect=AssertionError('no content scan')):
+            self.fs.var_tmp_capacity()
+    def test_original_space_requirement_unchanged(self):
+        self.assertEqual(self.contract['headroom_bytes'],10*1024**3)
+        self.fs.local('/var/tmp').chmod(0o1777)
+        with patch.object(r.os,'fstatvfs',return_value=SimpleNamespace(f_bavail=1,f_frsize=4096)):
+            self.rejected('R08_HEADROOM_3')
+    def test_extracted_package_modes_remain_strict(self):
+        for case in self.contract['package_directory_modes']:
+            self.mkdir('/reviewed-package',int(case['mode'],8))
+            if case['allowed']:
+                with self.fs.directory('/reviewed-package'):pass
+            else:
+                with self.assertRaisesRegex(r.Stop,'DIRECTORY_CUSTODY'):
+                    with self.fs.directory('/reviewed-package'):pass
+    def test_base_distribution_does_not_imply_derivative_support(self):
+        for case in self.contract['release_cases']:
+            self.put('/usr/lib/os-release',case['text'].encode())
+            verifier=r.Verifier(self.fs,self.host);verifier.prerequisites()
+            row=next(x for x in verifier.checks.rows if x['check_id']=='R08_UBUNTU_RELEASE')
+            self.assertEqual(row['status'],'PASS' if case['allowed'] else 'FAIL')
+    def test_missing_crun_is_a_prerequisite_failure(self):
+        self.fs.local(self.contract['missing_helper']).unlink();rows=self.rejected('R03_HELPER_4')
+        self.assertEqual(rows['R03_HELPER_4']['reason'],'MISSING_PREREQUISITE')
+    def test_permission_failure_is_distinct_and_summary_is_actionable(self):
+        self.fs.bad_read.add('/usr/bin/crun');rows=self.rejected('R03_HELPER_4')
+        self.assertEqual(rows['R03_HELPER_4']['reason'],'PERMISSION_DENIED')
+        report=r.safe_report(r.Stop('VERIFICATION_REJECTED','CURRENT_STATE_NOT_VERIFIED'),self.verifier.checks)
+        summary=r.summary_text(report)
+        self.assertIn('PREFLIGHT R03_HELPER_4',summary);self.assertIn('PERMISSION_DENIED',summary)
+        for private in (self.temp.name,'/usr/bin/crun','PRIVATE_PATH'):self.assertNotIn(private,summary)
+    def test_uncertain_first_mkdir_is_not_reported_as_no_changes(self):
+        snapshot=self.verify();state=r.MutationState()
+        with patch.object(self.fs,'mkdir_new',side_effect=OSError(5,'PRIVATE_IO_DETAIL')):
+            with self.assertRaises(OSError):r.Journal(self.fs,self.plan,self.script,snapshot,'a'*32,state)
+        report=r.safe_report(OSError(5,'PRIVATE_IO_DETAIL'),begun=state.begun,uncertain=state.uncertain)
+        self.assertEqual(report['recovery_state'],'RECOVERY_MUTATION_UNCERTAIN');self.assertFalse(report['native_execution_enabled'])
+    def test_known_create_denial_is_no_changes(self):
+        snapshot=self.verify();state=r.MutationState()
+        with patch.object(self.fs,'mkdir_new',side_effect=PermissionError()):
+            with self.assertRaises(PermissionError):r.Journal(self.fs,self.plan,self.script,snapshot,'a'*32,state)
+        self.assertFalse(state.begun or state.uncertain)
+
+
+class WorkFilesystemContract(unittest.TestCase):
+    """Actual Linux IO and child identities; no systemd/Podman or laptop proof."""
+    verification_layer='B_WORK_FILESYSTEM'
+    def test_real_work_var_tmp_capacity_is_read_only(self):
+        before=os.lstat('/var/tmp')
+        if not stat.S_ISDIR(before.st_mode) or (before.st_uid,before.st_gid,stat.S_IMODE(before.st_mode))!=(0,0,0o1777):
+            self.skipTest('Work does not expose the exact standard directory contract')
+        with patch.object(r.os,'scandir',side_effect=AssertionError('no listing')),patch.object(r.os,'mkdir',side_effect=AssertionError('no create')),patch.object(r.os,'chmod',side_effect=AssertionError('no chmod')),patch.object(r.os,'chown',side_effect=AssertionError('no chown')),patch.object(r.os,'unlink',side_effect=AssertionError('no unlink')):
+            capacity=r.FS().var_tmp_capacity()
+        after=os.lstat('/var/tmp')
+        self.assertEqual((before.st_dev,before.st_ino,before.st_uid,before.st_gid,before.st_mode),(after.st_dev,after.st_ino,after.st_uid,after.st_gid,after.st_mode))
+        self.assertGreater(capacity.f_frsize,0)
+    def test_real_modes_and_symlink_rejection(self):
+        anchor=self.root_fixture();leaf=anchor/'var/tmp';fs=r.FS(anchor)
+        cases=json.loads((REPO/'tests/fixtures/scope_a_host_contract.json').read_bytes())['capacity_modes']
+        for case in cases:
+            leaf.chmod(int(case['mode'],8))
+            if case['allowed']:fs.var_tmp_capacity()
+            else:
+                with self.assertRaisesRegex(r.Stop,'VAR_TMP_CAPACITY_CUSTODY'):fs.var_tmp_capacity()
+        leaf.rmdir();leaf.symlink_to('/var/tmp')
+        with self.assertRaisesRegex(r.Stop,'VAR_TMP_LITERAL_DIRECTORY'):fs.var_tmp_capacity()
+    def test_actual_package_directory_mode_custody(self):
+        anchor=self.root_fixture();package=anchor/'package';package.mkdir(mode=0o755);fs=r.FS(anchor)
+        cases=json.loads((REPO/'tests/fixtures/scope_a_host_contract.json').read_bytes())['package_directory_modes']
+        for case in cases:
+            package.chmod(int(case['mode'],8))
+            if case['allowed']:
+                with fs.directory('/package'):pass
+            else:
+                with self.assertRaisesRegex(r.Stop,'DIRECTORY_CUSTODY'):
+                    with fs.directory('/package'):pass
+    def root_fixture(self):
+        if os.geteuid()!=0:self.skipTest('Root-owned temporary fixture unavailable; do not rerun with sudo')
+        temp=tempfile.TemporaryDirectory(prefix='loopn-host-contract-');self.addCleanup(temp.cleanup)
+        anchor=Path(temp.name);anchor.chmod(0o755);(anchor/'var').mkdir(mode=0o755);(anchor/'var/tmp').mkdir(mode=0o1777);(anchor/'var/tmp').chmod(0o1777)
+        return anchor
+    def require_other_identity(self):
+        for kind in ('uid','gid'):
+            ranges=[tuple(map(int,line.split())) for line in Path('/proc/self/'+kind+'_map').read_text().splitlines()]
+            if not any(start<=65534<start+count for start,outer,count in ranges):
+                self.skipTest('Work has no mapped synthetic identity; ownership and nonroot integration remain unverified')
+    def test_real_owner_and_group_rejections(self):
+        self.require_other_identity()
+        anchor=self.root_fixture();p=anchor/'var/tmp';fs=r.FS(anchor)
+        for uid,gid in ((65534,0),(0,65534)):
+            try:os.chown(p,uid,gid)
+            except PermissionError:self.skipTest('Temporary ownership fixture unavailable in Work')
+            with self.assertRaisesRegex(r.Stop,'VAR_TMP_CAPACITY_CUSTODY'):fs.var_tmp_capacity()
+        os.chown(p,0,0);fs.var_tmp_capacity()
+    def test_actual_lower_privilege_loading_capacity_and_sticky_semantics(self):
+        self.require_other_identity()
+        anchor=self.root_fixture();artifact=anchor/'recovery.py';artifact.write_bytes((REPO/'tools/m2_scope_a_recover.py').read_bytes());artifact.chmod(0o644)
+        victim=anchor/'var/tmp/synthetic-root-owned';victim.write_bytes(b'ONLY_SYNTHETIC_DATA');victim.chmod(0o600)
+        code="""import importlib.util,json,os,sys
+s=importlib.util.spec_from_file_location('checked',sys.argv[1]);m=importlib.util.module_from_spec(s);s.loader.exec_module(m)
+v=m.FS(sys.argv[2]).var_tmp_capacity();denied=False
+try:os.unlink(sys.argv[2]+'/var/tmp/synthetic-root-owned')
+except PermissionError:denied=True
+name=sys.argv[2]+'/var/tmp/synthetic-child-owned';fd=os.open(name,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600);os.close(fd);os.unlink(name)
+print(json.dumps(dict(nonroot=os.geteuid()!=0,capacity=v.f_frsize>0,other_owner_delete_denied=denied,own_temporary_cleanup=True)))
+"""
+        try:
+            result=subprocess.run((sys.executable,'-B','-I','-S','-c',code,str(artifact),str(anchor)),user=65534,group=65534,extra_groups=(),env={'PATH':'/usr/bin:/bin','LANG':'C.UTF-8'},cwd='/',stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=5,check=False)
+        except PermissionError:self.skipTest('Unprivileged child creation unavailable; do not alter policy')
+        self.assertEqual(result.returncode,0,'fixed subprocess failed; no private stderr shared')
+        self.assertEqual(json.loads(result.stdout),{'nonroot':True,'capacity':True,'other_owner_delete_denied':True,'own_temporary_cleanup':True})
+        self.assertTrue(victim.is_file())
+
 if __name__=='__main__':unittest.main()

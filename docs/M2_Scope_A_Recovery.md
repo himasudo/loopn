@@ -1,4 +1,4 @@
-# Scope A image-only recovery: operational review v1
+# Scope A image-only recovery: operational review v2
 
 **Implementation review only. No laptop execution or recovery is authorized.**
 
@@ -10,12 +10,46 @@ binaries, unit definitions, trust roots, image pins or original receipt.
 The original failure remains **UNDETERMINED**; discarded stderr is unavailable.
 No old attempt, diagnostic, r11/r12, billing assessment or 554-test suite is repeated.
 
+## v2 correction and review status
+
+**Review only; not execution-ready. No laptop operation is authorized.**
+The latest owner report has 177 PASS and one R08_HEADROOM_3 rejection before
+recovery mutation; the original PARTIAL receipt was not written. Work reproduced
+that same defect with the old artifact. The old positive fixture used 0755 for
+/var/tmp and therefore missed its standard 01777 contract.
+
+Only the read-only /var/tmp free-space query now accepts the exact root:root
+01777 public leaf, or the pre-existing non-writable mode predicate. /var and
+all ordinary trusted-directory traversal stay strict. The leaf is opened by
+held parent descriptor with O_DIRECTORY/O_NOFOLLOW; root ownership/group and
+mode plus device/inode are checked before/after fstatvfs and the name must still
+identify that descriptor. No contents are listed/read/written, no permission
+repair is made, and the original 10 GiB available-space threshold is unchanged.
+Normal unrelated entries in a sticky directory are not trust evidence and do
+not themselves invalidate a read-only capacity observation.
+
+The existing diagnostic mechanism now distinguishes missing required objects/
+helpers, permission denial and timeouts. Shared summaries list every independent
+FAIL/SKIP with its stage, ID and sanitized expected/observed conditions; dependent
+checks remain blocked. Ambiguous first-mkdir IO is RECOVERY_MUTATION_UNCERTAIN,
+not a no-change claim. Exclusive no-retry behavior, first-failure preservation,
+image policy, identities, all installed files/pins and the closed native gate
+are unchanged. No new subsystem or dependency was added.
+
+[Verification policy](Privileged_Verification_Policy.md) and
+[host-contract matrix / gates A–D](M2_Host_Contract_Matrix.md) separate unit,
+real Work syscall, representative container, disposable VM and owner evidence.
+Work has no container runtime or VM/KVM/systemd manager, and no second mapped
+UID/GID. Cross-owner/nonroot integration remains SKIP; real service/Podman
+compatibility remains unverified. This review ZIP is not a recommendation to
+retry on the laptop while the relevant integration gap is unresolved.
+
 ## Frozen inputs
 
 | Input | SHA-256 |
 | --- | --- |
-| Operational tool | `f80572379ce3ea0607511665106370ba5c54457d6530e5a136b870cb3c3ce35d` |
-| Recovery plan (canonical bytes, no trailing newline) | `62573b2953c24f0c3f934b26141a2951d1eeb22689d6c8eb166be4d9c3996b10` |
+| Operational tool | `7d3a9ae7ad343ee5d4d2d4495783af595b5b7a331e0da68e43cff71645c1d198` |
+| Recovery plan (canonical bytes, no trailing newline) | `59bd5e9f46a2d6cbc57510bac8710bf77a8e7facda00ddc36358aaa896092870` |
 | Original r3 installation plan | `d31e087f50cbdcfb7dee958fc8e3f0351cb317e3a2c7aaef5312e6c9d68f45db` |
 | Unchanged source archive | `5df859ec31f46c6031aa5007af078e86675c70bc105571840aff99c2bab6c867` |
 | Approved source contract | `f15339fad842bfc7c9750cd796a097529c4a0593bd06d4a15f7c03b319c2ebf2` |
@@ -167,7 +201,8 @@ nor diagnostic rollback/cleanup of a failed attempt is automatic.
 
 ## Consolidated future procedure — NOT AUTHORIZED NOW
 
-Preserve every r1/r2/r3 attempt directory, output and private receipt. Preserve
+Preserve every r1/r2/r3 installer and v1 recovery attempt directory, output
+and private receipt, including the latest no-mutation result. Preserve
 the reviewed design ZIP. Extract this new review ZIP into a **fresh separate**
 operator-owned directory. Do not reuse, rename/delete to unlock, or populate an
 old result/recovery directory. Do not change permissions, policies or storage to
@@ -183,14 +218,16 @@ python3 -B run_offline_tests.py --output-dir ../loopn-recovery-offline-review-v1
 
 That command runs only copied tests and the frozen source in a temporary Work/
 review fixture; it is not laptop acceptance. It executes no operational mode.
-Work executed this exact procedure against the frozen artifact; its results are
-included. Actual Ubuntu execution remains unperformed.
+The included machine report separates Layer A from real Work filesystem
+checks and explicit unavailable integration. Actual Ubuntu execution remains
+unperformed. An environment SKIP never becomes PASS.
 
-**Only after a new explicit authorization covering these exact hashes:** the
+**Only after the integration gaps are reviewed and a new explicit authorization
+covering these exact hashes:** the
 single consolidated foreground recovery command from the verified flat package is:
 
 ```sh
-sha256sum -c SHA256SUMS && test ! -e Loopn_Scope_A_Recovery_Result && sudo -- /usr/bin/python3 -B -I -S ./m2_scope_a_recover.py --recover --reviewed-recovery 62573b2953c24f0c3f934b26141a2951d1eeb22689d6c8eb166be4d9c3996b10
+sha256sum -c SHA256SUMS && test ! -e Loopn_Scope_A_Recovery_Result && sudo -- /usr/bin/python3 -B -I -S ./m2_scope_a_recover.py --recover --reviewed-recovery 59bd5e9f46a2d6cbc57510bac8710bf77a8e7facda00ddc36358aaa896092870
 ```
 
 This command is future review material, not current permission. Its in-process
@@ -202,7 +239,7 @@ output creation failed. Keep private records local. No further laptop command
 is requested now.
 
 For a subsequently authorized acceptance session, the immutable reader can be
-called with `--verify-completion --reviewed-recovery 62573b2953c24f0c3f934b26141a2951d1eeb22689d6c8eb166be4d9c3996b10` instead of
+called with `--verify-completion --reviewed-recovery 59bd5e9f46a2d6cbc57510bac8710bf77a8e7facda00ddc36358aaa896092870` instead of
 `--recover`; it creates no output files and does not require removing an existing
 result directory. It is not part of today's authorization and is not a retry.
 
@@ -230,11 +267,17 @@ The supervised acceptance gates remain closed; later authentication, relay,
 native agents, hosted CI, merges, KVStore and EPYC are outside this artifact.
 
 
-Final Work verification: **154 focused tests PASS**, zero failures, errors or
-skips, against the exact operational artifact and unchanged frozen source.
-The final ZIP is separately extracted and tested before delivery; its resulting
-machine report must byte-match the included deterministic verification record.
-All original operational/installer/policy/unit files remain byte-identical.
-The original receipt is never written by this tool. No Ubuntu acceptance or
-laptop operation has been performed. Independent implementation review remains
-pending; design approval is not execution approval.
+## v2 executed evidence and unverified integration
+
+Layer A: 171 PASS, no failures/errors/skips. Real Work filesystem: three PASS
+(actual standard /var/tmp read-only capacity; actual literal modes/symlink
+rejection; strict extracted-package modes), two SKIP because no secondary
+synthetic UID/GID is mapped. The 176 collected tests have no failures/errors,
+but the overall all-contract gate is **blocked**, not PASS. The runner returns
+exit 2 and `passed: false`, `test_execution_successful: true`,
+`privileged_execution_ready: false` for that explicit environment gap.
+No representative Ubuntu container, disposable VM, systemd/Podman transaction
+or new owner-host test was performed. Current helpers/policies/units/runtime
+compatibility remain within the earlier owner's evidence only. A final fresh
+ZIP extraction is checked against the included deterministic machine report
+before publication; independent review remains pending.

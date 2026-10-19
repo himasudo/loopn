@@ -1,0 +1,56 @@
+{
+  "additional_spend": 0,
+  "authentication_started": false,
+  "disposable_vm_tested": false,
+  "environment": "WORK_LINUX_UNIT_AND_LIMITED_FILESYSTEM",
+  "errors": 0,
+  "exact_artifact_sha256": "7d3a9ae7ad343ee5d4d2d4495783af595b5b7a331e0da68e43cff71645c1d198",
+  "failures": 0,
+  "hosted_ci_executed": false,
+  "image_pull_performed": false,
+  "layer_a": {
+    "errors": 0,
+    "failures": 0,
+    "passed": 171,
+    "skips": 0,
+    "tests": 171
+  },
+  "layer_b_work_filesystem": {
+    "errors": 0,
+    "failures": 0,
+    "passed": 3,
+    "skips": 2,
+    "tests": 5
+  },
+  "mocked_boundaries": [
+    "UID/GID ownership and role metadata",
+    "three unavailable large runtime blobs",
+    "host identity/package/systemd queries",
+    "Unix socket syscalls and peer credentials (simulated, no native compatibility evidence)",
+    "temporary service and Podman operation"
+  ],
+  "native_execution_enabled": false,
+  "passed": false,
+  "privileged_execution_ready": false,
+  "real_work_checks": [
+    "read-only standard root-owned sticky Work /var/tmp capacity query",
+    "frozen artifact and source hashes",
+    "temporary descriptor filesystem IO",
+    "exclusive durable records and interruption preservation",
+    "trusted Python subprocess deadlines and pipe limits"
+  ],
+  "recovery_plan_sha256": "59bd5e9f46a2d6cbc57510bac8710bf77a8e7facda00ddc36358aaa896092870",
+  "release_disposition": "REVIEW_ONLY_ENVIRONMENT_GAPS",
+  "representative_container_tested": false,
+  "runner_sha256": "5002cc3e3e100ae4f429a654b1fe14968e1eacaa0efd98f1e519444ba101e187",
+  "schema": "loopn.scope-a-recovery-offline-verification.v1",
+  "services_launched": false,
+  "skips": 2,
+  "test_execution_successful": true,
+  "tests": 176,
+  "tests_sha256": "53f2ac1f1a988e7e85435e33f209e68be6580cf16d7373df8ce831778e607b4f",
+  "ubuntu_acceptance_performed": false,
+  "unchanged_baseline_archive_sha256": "5df859ec31f46c6031aa5007af078e86675c70bc105571840aff99c2bab6c867",
+  "verified_operational_files": 62,
+  "verified_source_files": 63
+}

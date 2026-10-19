@@ -810,7 +810,16 @@ class Stop(Exception):
 
 
 class MutationState:
-    def __init__(self):self.begun=False;self.sealed=False;self.completed=False
+    def __init__(self):self.begun=False;self.uncertain=False;self.sealed=False;self.completed=False
+
+
+def observation_reason(error,check_id=''):
+    if isinstance(error,Stop):return error.reason
+    if isinstance(error,FileNotFoundError):
+        return 'MISSING_PREREQUISITE' if check_id.startswith(('R03_HELPER_','R08_QUERY_PROGRAM_')) else 'MISSING_REQUIRED_OBJECT'
+    if isinstance(error,PermissionError):return 'PERMISSION_DENIED'
+    if isinstance(error,subprocess.TimeoutExpired):return 'TIMEOUT'
+    return 'OBSERVATION_UNAVAILABLE'
 
 
 def canonical(value):return json.dumps(value,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()
@@ -887,6 +896,32 @@ class FS:
         with self.directory(path) as fd:
             s=self.inspect(fd,path)
             return {'path':path,'dev':s.st_dev,'ino':s.st_ino,'uid':s.st_uid,'gid':s.st_gid,'mode':stat.S_IMODE(s.st_mode)}
+    def var_tmp_capacity(self):
+        """Read capacity only. Never trust, list, create or load /var/tmp content.
+
+        The public sticky leaf is the sole exception; /var and all ordinary
+        directory users retain directory()'s existing custody requirements.
+        """
+        path='/var/tmp'
+        def identity(s):return s.st_dev,s.st_ino,s.st_uid,s.st_gid,s.st_mode
+        with self.directory('/var') as parent:
+            initial=os.stat('tmp',dir_fd=parent,follow_symlinks=False)
+            need(stat.S_ISDIR(initial.st_mode),'VAR_TMP_LITERAL_DIRECTORY')
+            fd=os.open('tmp',os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC,dir_fd=parent)
+            try:
+                before=self.inspect(fd,path);mode=stat.S_IMODE(before.st_mode)
+                conditions={'literal_directory':stat.S_ISDIR(before.st_mode),'root_owner':before.st_uid==0,
+                    'root_group':before.st_gid==0,'mode_allowed':not mode&0o022 or mode==0o1777}
+                if not all(conditions.values()):
+                    raise Stop('VAR_TMP_CAPACITY_CUSTODY','UNSAFE_DIRECTORY_CUSTODY',
+                        expected=dict.fromkeys(conditions,True),observed=conditions)
+                need((initial.st_dev,initial.st_ino)==(before.st_dev,before.st_ino),'VAR_TMP_IDENTITY_CHANGED')
+                capacity=os.fstatvfs(fd)
+                need(identity(before)==identity(self.inspect(fd,path)),'VAR_TMP_IDENTITY_CHANGED')
+                entry=os.stat('tmp',dir_fd=parent,follow_symlinks=False)
+                need(stat.S_ISDIR(entry.st_mode) and (entry.st_dev,entry.st_ino)==(before.st_dev,before.st_ino),'VAR_TMP_ENTRY_CHANGED')
+                return capacity
+            finally:os.close(fd)
     def read(self,path,limit=2*1024*1024, *, owners=None,exact_mode=None,keep=True):
         parent,name=path.rsplit('/',1);parent=parent or '/'
         with self.directory(parent,owners=owners) as directory:
@@ -1111,9 +1146,11 @@ class Checks:
     def run(self,check_id,operation):
         try:value=operation()
         except Exception as error:
-            reason=error.reason if isinstance(error,Stop) else 'OBSERVATION_UNAVAILABLE'
+            reason=observation_reason(error,check_id)
             row={'check_id':check_id,'status':'FAIL','reason':reason}
             if isinstance(error,Stop):row.update(expected=error.expected,observed=error.observed,condition_id=error.check_id)
+            elif isinstance(error,(FileNotFoundError,PermissionError,subprocess.TimeoutExpired)):
+                row.update(expected={'observation_available':True},observed={'observation_available':False})
             self.rows.append(row);return None
         self.rows.append({'check_id':check_id,'status':'PASS'});return value
     def skip(self,check_id):self.rows.append({'check_id':check_id,'status':'SKIP','reason':'DEPENDENCY_NOT_VERIFIED'})
@@ -1362,7 +1399,9 @@ class Verifier:
         c.run('R08_CGROUP_V2',lambda:self.fs.kernel('/sys/fs/cgroup/cgroup.controllers'))
         for i,path in enumerate(('/opt','/var/lib','/var/tmp','/run','/etc/systemd/system'),1):
             def headroom(p=path):
-                with self.fs.directory(p) as fd:info=os.fstatvfs(fd)
+                if p=='/var/tmp':info=self.fs.var_tmp_capacity()
+                else:
+                    with self.fs.directory(p) as fd:info=os.fstatvfs(fd)
                 required=64*1024**2 if p in ('/run','/etc/systemd/system') else 10*1024**3
                 need(info.f_bavail*info.f_frsize>=required,'STORAGE_HEADROOM')
             c.run('R08_HEADROOM_'+str(i),headroom)
@@ -1411,9 +1450,14 @@ class Journal:
     def __init__(self,fs,plan,raw_script,snapshot,nonce,state=None):
         self.fs,self.plan,self.nonce=fs,plan,nonce;self.mutex=threading.RLock();self.sequence=0;self.previous='0'*64;self.lock_fd=None
         def began():
-            if state is not None:state.begun=True
+            if state is not None:state.begun=True;state.uncertain=False
         try:
-            fs.mkdir_new(ROOT,0,IPC,0o750,created=began);fs.mkdir_new(PRIVATE,0,0,0o700)
+            if state is not None:state.uncertain=True
+            try:fs.mkdir_new(ROOT,0,IPC,0o750,created=began)
+            except (Stop,FileExistsError,FileNotFoundError,PermissionError,NotADirectoryError):
+                if state is not None:state.uncertain=False
+                raise
+            fs.mkdir_new(PRIVATE,0,0,0o700)
             with fs.directory(PRIVATE) as parent:
                 self.lock_fd=os.open('lock',os.O_RDWR|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_CLOEXEC,0o600,dir_fd=parent)
                 os.fchown(self.lock_fd,0,0);os.fchmod(self.lock_fd,0o600);fcntl.flock(self.lock_fd,fcntl.LOCK_EX|fcntl.LOCK_NB);os.fsync(self.lock_fd);os.fsync(parent)
@@ -1808,12 +1852,20 @@ def read_completion(fs,host,plan,raw_script, *, current_verification=True):
 def safe_enum(value):return value if type(value) is str and re.fullmatch('[A-Z][A-Z0-9_]{0,79}',value) else 'SANITIZED_UNKNOWN'
 
 
-def safe_report(error,checks=None, *, begun=False,completed=False,sealed=False):
+def safe_report(error,checks=None, *, begun=False,completed=False,sealed=False,uncertain=False):
     value={'schema':'loopn.scope-a-recovery-result.v1','status':'SCOPE_A_RECONCILED_NATIVE_DISABLED' if completed else 'MANUAL_REQUIRED',
-        'check_id':safe_enum(error.check_id) if isinstance(error,Stop) else 'RECOVERY_STOPPED','reason':safe_enum(error.reason) if isinstance(error,Stop) else 'OBSERVATION_UNAVAILABLE',
+        'check_id':safe_enum(error.check_id) if isinstance(error,Stop) else 'RECOVERY_STOPPED','reason':safe_enum(observation_reason(error)),
         'recovery_changes_began':begun,'recovery_completed':completed,'completion_record_written':sealed,'original_receipt_written':False,'original_receipt_expected_status':'PARTIAL',
-        'recovery_state':'COMPLETION_RECORDED_NATIVE_DISABLED' if completed else 'COMPLETION_PRESENT_REQUIRES_REVIEW' if sealed else 'RECOVERY_PARTIAL' if begun else 'NO_RECOVERY_MUTATION_STARTED',
+        'recovery_changes_uncertain':uncertain,
+        'recovery_state':'COMPLETION_RECORDED_NATIVE_DISABLED' if completed else 'COMPLETION_PRESENT_REQUIRES_REVIEW' if sealed else 'RECOVERY_PARTIAL' if begun else 'RECOVERY_MUTATION_UNCERTAIN' if uncertain else 'NO_RECOVERY_MUTATION_STARTED',
         'native_execution_enabled':False,'authentication_started':False,'hosted_ci_executed':False,'additional_spend':0}
+    count=len(checks) if type(checks) is list else int(checks is not None)
+    value['stage']='COMPLETION_VERIFICATION' if value['check_id'].startswith('CHAIN_') else 'POSTFLIGHT' if count>=3 else 'IMAGE_STAGE' if value['check_id'].startswith('I') else 'RECOVERY_RECORDS' if begun or uncertain else 'AFTER_CONFIRMATION' if count==2 else 'PREFLIGHT'
+    if isinstance(error,Stop):
+        for key in ('expected','observed'):
+            value[key]={k:v for k,v in getattr(error,key).items() if re.fullmatch('[a-z][a-z0-9_]{0,63}',k) and type(v) is bool}
+    else:
+        value.update(expected={'observation_available':True},observed={'observation_available':False})
     if checks is not None:
         value['checks']=[]
         collections=checks if type(checks) is list else [checks]
@@ -1833,6 +1885,19 @@ def safe_report(error,checks=None, *, begun=False,completed=False,sealed=False):
     return value
 
 
+def summary_text(value):
+    lines=[value['status']+' '+value['stage']+' '+value['check_id']+' '+value['reason'],value['recovery_state']]
+    for row in value.get('checks',[]):
+        if row['status']!='PASS':
+            lines.append(row['status']+' '+row['stage']+' '+row['check_id']+' '+row.get('condition_id','')+' '+row.get('reason',''))
+            for key in ('expected','observed'):
+                if row.get(key):lines.append(key+' '+canonical(row[key]).decode())
+    if value.get('cleanup_check_id'):lines.append('CLEANUP '+value['cleanup_check_id'])
+    if value.get('image_operation'):lines.append('IMAGE '+canonical(value['image_operation']).decode())
+    lines.append('No automatic retry. Native execution remains disabled. Share this sanitized pair only.')
+    return '\n'.join(lines)+'\n'
+
+
 def write_result(package,owner,value):
     # Shared output stays separate from all original attempt directories.
     fs=FS();path=str(package/'Loopn_Scope_A_Recovery_Result')
@@ -1844,7 +1909,7 @@ def write_result(package,owner,value):
             info=os.fstat(target);need(info.st_uid==0 and stat.S_IMODE(info.st_mode)==0o700,'RESULT_DIRECTORY_CUSTODY')
             entry=os.stat('Loopn_Scope_A_Recovery_Result',dir_fd=parent,follow_symlinks=False)
             need((info.st_dev,info.st_ino)==(entry.st_dev,entry.st_ino),'RESULT_DIRECTORY_CHANGED')
-            for name,raw in (('report.json',canonical(value)+b'\n'),('summary.txt',(value['status']+' '+value['check_id']+' '+value['reason']+'\nNo automatic retry. Native execution remains disabled. Share this sanitized pair only.\n').encode())):
+            for name,raw in (('report.json',canonical(value)+b'\n'),('summary.txt',summary_text(value).encode())):
                 fd=os.open(name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_CLOEXEC,0o600,dir_fd=target)
                 try:write_all(fd,raw);os.fchown(fd,owner,-1);os.fchmod(fd,0o600);os.fsync(fd)
                 finally:os.close(fd)
@@ -1875,10 +1940,10 @@ def main(argv=None):
         need(not fs.exists(str(package/'Loopn_Scope_A_Recovery_Result'),owners={0,owner}),'PRIOR_RESULT_REQUIRES_REVIEW')
         report_output=True
         run_recovery(fs,host,plan,script,terminal,checks_out=checks,state=state)
-        value=safe_report(Stop('R99_COMPLETION','COMPLETED'),checks or None,begun=state.begun,completed=state.completed,sealed=state.sealed)
+        value=safe_report(Stop('R99_COMPLETION','COMPLETED'),checks or None,begun=state.begun,completed=state.completed,sealed=state.sealed,uncertain=state.uncertain)
         write_result(package,owner,value);print(canonical(value).decode());return 0
     except (Exception,KeyboardInterrupt) as error:
-        value=safe_report(error,checks or None,begun=state.begun,completed=state.completed,sealed=state.sealed)
+        value=safe_report(error,checks or None,begun=state.begun,completed=state.completed,sealed=state.sealed,uncertain=state.uncertain)
         if report_output and package is not None and owner>0:
             try:write_result(package,owner,value)
             except Exception:pass

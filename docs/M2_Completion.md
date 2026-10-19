@@ -4,6 +4,17 @@ Baseline remains approved architecture v0.2, sections 8–11 and milestone M2.
 This is a progress and completion boundary, not a new architecture or permission
 to start M3/M4, merge changes or execute unattended agents.
 
+## Current operational gates
+
+[Host-contract evidence and operational gates](M2_Host_Contract_Matrix.md) and
+[privileged verification policy](Privileged_Verification_Policy.md) govern the
+next acceptance step. **A** Scope A reconciliation, **B** real bounded isolated
+Codex task, **C** independent verification/real task PR/exact CI and **D** required
+interruption/recovery all remain OPEN. The owner's latest recovery preflight
+has 177 PASS and one /var/tmp rejection with no mutation; the corrected artifact
+is for review, not an approved retry. Mocked tests or development PRs do not
+close these gates. Historical evidence below retains its original scope.
+
 ## Combined stack review and native containment increment
 
 The [PR #2–#13 architectural/security review](M2_Stack_Security_Review.md)
