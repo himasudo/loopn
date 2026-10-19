@@ -1,15 +1,35 @@
 # M2 Scope A — Ubuntu local setup approval package
 
-**Prepared for review on 2026-10-19. Installation is not authorized yet. Do not
-run the installation or rollback commands until their scope is explicitly
-approved.** This is the next step after PR #16, not another M0 investigation
-or a redesign of M2. It does not merge a PR or authorize any later scope.
+**Revision r3 — diagnostics-only correction, prepared on 2026-10-19. No r3
+installation attempt or deactivation is authorized. Do not run the commands
+below until this exact revision receives a new explicit authorization.**
 
-**Revision r2:** the owner independently passed the original PR #17 ZIP's
-integrity review. This revision adds the requested runtime prerequisite before
-installation writes. All **62 operational files**, the inner source archive,
-source catalogue and runtime pins are unchanged from that reviewed ZIP. The
-installer, frozen plan, commands, review records and outer ZIP have new identities.
+The owner independently verified the r2 ZIP and all ten checksums, authorized
+that exact r2 installer, and ran it on Ubuntu. Its reported result was
+`MANUAL_REQUIRED / UNSAFE_DIRECTORY_CUSTODY`, installation incomplete, no system
+changes reported, native execution disabled. Its plan identity remains
+`c10fc8f3429dbc16afcd04c13b64e311258db5dfc9fc68834e92cc27a0120906`.
+The old report cannot identify the rejected directory or predicate. This revision
+does not guess the cause, repair permissions or adopt that attempt's results.
+
+r3 adds per-check context, sanitized expected/observed custody conditions,
+protected local diagnostics and explicit installation-start state. See
+`M2_Scope_A_Diagnostics.md` for all **28 package/preflight custody contexts**,
+privacy rules and state meanings. All **62 operational files**, the inner source
+archive, catalogue, runtime pins, trust roots and installation actions remain
+unchanged. The installer, frozen plan, commands and outer ZIP have new identities.
+
+**Preserve the entire r2 folder and its `Loopn_M2_Scope_A_Result` unchanged.**
+Extract r3 into a separate new `Loopn_M2_Scope_A_Review_r3` directory. Never unpack
+it over r2, copy/adopt old results into it, or delete/rename result records to
+bypass the existing-result guard. A fresh folder is packaging, not permission to
+retry. No installation, rollback, activation, authentication, native agent,
+hosted CI, PR merge or host-policy change is requested or performed here.
+
+The r3 ZIP has **14 internal checksum entries**, plus `SHA256SUMS` itself.
+The new review/verification records and focused Work test log supplement the
+retained r1/r2 evidence. Verify all 14 entries against this newly frozen package;
+do not reuse r2's ten-entry checksum file.
 
 The proposed decision is: approve the exact local identities, subordinate
 mappings, private installation, dormant unit definitions, three existing runtime
@@ -25,9 +45,9 @@ full deletion of accounts, mappings or private data is not included.
 | Billing | Owner-confirmed account-level $0 Actions budget with paid usage blocked, no payment method, 2,000 included minutes and $0 billable spend. Accepted without reinvestigation; budget unchanged. Actual hosted CI remains unverified. See `M2_Actions_Billing_Evidence.json`. |
 | Ubuntu feasibility | Reuse the corrected M0 P04 and F03 PASS, earlier rootless/read-only/network controls, Tailscale/recovery prerequisites, r6/r8/r9 controls and r11/r12 three-component metadata evidence within their original scope. Do not repeat those probes. |
 | Authenticated isolation | C04 remains PARTIAL. Previous authenticated/synthetic results are retained; they do not prove the final installed identity, relay, nested tools, Code Mode and refresh integration. |
-| Offline baseline | PR #16's 554 passing Work tests and the original Scope A 80-test batch remain historical evidence. The original Scope A test cases are unchanged. The r2 prerequisite/ordering regressions are in `M2_Scope_A_Preflight_Verification.json`; the original `M2_Scope_A_Verification.json` is retained unchanged. |
+| Offline baseline | PR #16's 554 passing Work tests and the original Scope A 80-test batch remain historical evidence. The original Scope A test cases are unchanged. The r2 prerequisite/ordering regressions are retained in `M2_Scope_A_Preflight_Verification.json`; the original `M2_Scope_A_Verification.json` is unchanged. The focused r3 batch is recorded separately in `M2_Scope_A_Diagnostics_Verification.json`; the 554 tests and unrelated suites were not repeated. |
 | Source baseline | PR #16 commit `fe94af7de2528d70da943e0d142577355a6602b2`, tree `f4c64bf7b08317bba7a462d3a602fe545f9add0e`; open and unmerged when reviewed. |
-| Actual installation | Not performed in Work. New-role rootless operation, image unpack/ABI compatibility and actual systemd behavior must not be inferred from simulations or existing owner-role tests. |
+| Actual installation | Owner-authorized r2 attempt stopped with the custody reason above; setup did not complete. No r3 setup was performed in Work or requested on the laptop. New-role rootless operation, image unpack/ABI compatibility and actual systemd behavior remain unproved. |
 
 Routine custody checks performed while installing the exact files are required;
 they are not a request to repeat the historical inventories or model trials.
@@ -130,7 +150,7 @@ offline counterexamples are in `M2_Scope_A_Preflight_Review.json`.
   fallback, mirror, paid service or infrastructure provisioning. Registry limits,
   TLS/DNS problems and disk/namespace restrictions cause a stop.
 
-Missing prerequisites cause a fixed, sanitized stop reason. Do not install a
+Missing prerequisites cause a sanitized stop reason with stage and stable check ID. Directory-custody failures include expected/observed ownership, type and write conditions; unavailable metadata is explicitly unknown. Do not install a
 dependency, change AppArmor, sysctl, seccomp, firewall, VPN or Tailscale settings,
 or relax the checks to continue. No separate preflight command is requested.
 
@@ -152,7 +172,7 @@ or relax the checks to continue. No separate preflight command is requested.
 | Dormant systemd units | Exact root:root **0644** `/etc/systemd/system/loopn-m2-worker.service` and `.socket`, then `systemctl daemon-reload`. Both static and inactive; neither is started or enabled. |
 | Temporary setup service | Only `loopn-m2-image-stage.service`, transient, worker identity, fresh nonce, `Type=exec`, `Restart=no`, `RuntimeMaxSec=220`, stop timeout **5s**, `KillMode=control-group`, `SendSIGKILL=yes`, `Delegate=no`, **512 tasks / 1536M / 200% CPU**. Wait/collect; stop only the nonce-owned unit if needed. No installed boot unit for it. |
 | Image store | Download the fixed public linux/amd64 image into only the new worker's private store, then inspect its ID. **411,620,271 compressed bytes** in seven layers; unpacked/vfs overhead is additional. No image execution. |
-| Local receipt/result | Atomic root-only `/etc/loopn-m2/scope-a-receipt.json` with operation intents, owned file device/inode/owner/mode/hash and directory identities. Sanitized owner-readable `report.json` and `summary.txt` beside the review bundle. Ordinary account utilities/systemd/Podman may update their own local metadata, backups and journals. |
+| Local receipt/result | Atomic root-only `/etc/loopn-m2/scope-a-receipt.json` with operation intents, owned file device/inode/owner/mode/hash and directory identities. Sanitized owner-readable `report.json` and `summary.txt` beside the review bundle; failures can also create root-only `private-diagnostics/diagnostic.json` there (directory 0700, file 0600), never shared. Ordinary account utilities/systemd/Podman may update their own local metadata, backups and journals. |
 
 Worker cgroup settings are installed as reviewed, not activated or proven:
 `Delegate=cpu memory pids`, `DelegateSubgroup=broker`, `TasksMax=512`,
@@ -175,17 +195,17 @@ with the laptop, nested Codex sandbox or authenticated runtime.
 
 ## Consolidated instructions — for approval review, not execution now
 
-Download `Loopn_M2_Scope_A_Review_r2.zip`, extract as the local operator so the files
-are in `~/Downloads/Loopn_M2_Scope_A_Review_r2/`, and independently review this document,
+Download `Loopn_M2_Scope_A_Review_r3.zip`, extract as the local operator so the files
+are in `~/Downloads/Loopn_M2_Scope_A_Review_r3/`, and independently review this document,
 the script and the source archive. Do not extract the inner source archive as
 root. No code from KVStore or another repository is involved.
 
 After explicit Scope A authorization, the complete install sequence is:
 
 ```sh
-cd "$HOME/Downloads/Loopn_M2_Scope_A_Review_r2"
+cd "$HOME/Downloads/Loopn_M2_Scope_A_Review_r3"
 sha256sum --strict --check SHA256SUMS
-sudo -- /usr/bin/python3 -B -I -S ./Loopn_M2_Scope_A.py --install --reviewed-plan c10fc8f3429dbc16afcd04c13b64e311258db5dfc9fc68834e92cc27a0120906
+sudo -- /usr/bin/python3 -B -I -S ./Loopn_M2_Scope_A.py --install --reviewed-plan d31e087f50cbdcfb7dee958fc8e3f0351cb317e3a2c7aaef5312e6c9d68f45db
 ```
 
 Continue only if **every checksum matches** the independently reviewed package.
@@ -198,7 +218,7 @@ It has no unattended, resume, arbitrary-command or native-enable option.
 The local terminal asks for exactly:
 
 ```text
-c10fc8f3429d INSTALL_SCOPE_A
+d31e087f50cb INSTALL_SCOPE_A
 ```
 
 The confirmation expires after 60 seconds. Leave the terminal open. Root helpers
@@ -270,19 +290,46 @@ the two worker units are static/inactive, the temporary setup unit is inactive
 or collected, auth/credential directories are empty, and no Loopn worker socket,
 supervision permit, enrollment, run plan or controller database exists.
 
-Share **only** `Loopn_M2_Scope_A_Result/report.json` and `summary.txt`. They contain
-the plan identity, status, fixed reason and action-scope flags; no host/account
-identifiers, IPs, private paths, binary paths, raw output or secrets. Flags such
-as `authentication_started=false` describe this tool's actions, not an inventory
-of unrelated sessions on the laptop. A result never enrolls native execution.
+Share **only** the new r3 `Loopn_M2_Scope_A_Result/report.json` and `summary.txt`.
+Schema `loopn.scope-a-result.v2` adds `stage`, stable `check_id`, `expected`,
+`observed`, `persistent_system_changes_began` and `persistent_installation_state`.
+Custody conditions use classes and booleans, never numeric host IDs or paths.
+Flags such as `authentication_started=false` describe this tool's actions, not
+an inventory of unrelated sessions. A result never enrolls native execution.
 
-Exit **2** / `MANUAL_REQUIRED` means stop. Some earlier changes may exist;
-`system_changes_may_exist` makes that explicit. Preserve the private root receipt
-and share only the sanitized pair if produced, or the fixed stop reason. No
-automatic retry/adoption or rollback follows a partial result. A crash between
-creating the receipt directory and its first durable receipt is also unknown.
-Do not upload the receipt, account databases, worker store, journals, auth files
-or raw CLI logs. Do not run an old diagnostic probe to work around a setup stop.
+Exit **2** / `MANUAL_REQUIRED` means stop; **do not rerun or roll back**.
+
+| Installation state | Meaning / handling |
+| --- | --- |
+| `NO_PERSISTENT_INSTALLATION_STARTED` | The current attempt did not start installation-path changes. Bundle-side result/diagnostic writes are excluded. No automatic permission repair or retry. This does not audit or remove pre-existing system state. |
+| `PERSISTENT_INSTALLATION_START_UNKNOWN` | Bootstrap creation was attempted but its completion could not be confirmed. Preserve state; it is not a clean preflight rejection. |
+| `PARTIAL_INSTALLATION` | This attempt began installation changes and did not complete. Preserve the private receipt if one exists; a directory can exist even before the first receipt. |
+| `INSTALLATION_COMPLETED` | Installation completed; a later report-write failure does not relabel the installed receipt as partial. Native execution still remains disabled. |
+| `NOT_AN_INSTALLATION_ATTEMPT` | A separately authorized deactivation, never an installation success. Its per-attempt changes flag remains separate from existing private state. |
+
+`persistent_system_changes_began` is false, true or null (unknown), scoped to
+this invocation's installation/deactivation operations, excluding report files.
+`system_changes_may_exist` is conservative for begun/uncertain installation or
+existing deactivation state or a detected configuration/receipt directory; it is
+not a whole-host audit. An existing target is never adopted. On a preflight
+rejection, a previously read receipt is not rewritten.
+
+The local record, when made, is
+`Loopn_M2_Scope_A_Result/private-diagnostics/diagnostic.json`, root:root **0600**
+in a root:root **0700** directory. It contains the checked and failing directory,
+exact numeric ownership/mode, or errno/filename metadata when available. It
+contains no auth-file contents, raw logs, environment or secret values. Keep it
+locally; **do not upload or zip the entire result directory**. The ordinary
+operator can rename/remove its containing result directory but cannot read this
+root-only child; it is diagnostic evidence, not the installed ownership receipt.
+
+If permissions, an existing result or storage failure prevent reports, the
+console still gives the original sanitized stage/check/conditions and result
+write status. Share that sanitized stop output instead. No root-file receipt,
+account databases, worker store, journals, auth files, raw CLI logs or private
+diagnostic record should be uploaded. Do not run old probes or change custody
+permissions as a workaround. Uncatchable process/kernel/storage failure can
+still prevent diagnostics; no successful recovery is inferred from missing files.
 
 ## Risks and rollback
 
@@ -305,12 +352,12 @@ or raw CLI logs. Do not run an old diagnostic probe to work around a setup stop.
 **Optional operational deactivation, only after a separate explicit approval:**
 
 ```sh
-cd "$HOME/Downloads/Loopn_M2_Scope_A_Review_r2"
+cd "$HOME/Downloads/Loopn_M2_Scope_A_Review_r3"
 sha256sum --strict --check SHA256SUMS
-sudo -- /usr/bin/python3 -B -I -S ./Loopn_M2_Scope_A.py --deactivate --reviewed-plan c10fc8f3429dbc16afcd04c13b64e311258db5dfc9fc68834e92cc27a0120906
+sudo -- /usr/bin/python3 -B -I -S ./Loopn_M2_Scope_A.py --deactivate --reviewed-plan d31e087f50cbdcfb7dee958fc8e3f0351cb317e3a2c7aaef5312e6c9d68f45db
 ```
 
-Type `c10fc8f3429d DEACTIVATE_SCOPE_A`. This is for the exact Scope A receipt,
+Type `d31e087f50cb DEACTIVATE_SCOPE_A`. This is for the exact Scope A receipt,
 before later enrollment/native activity. It refuses later-scope state, active or
 overridden units, foreign manager fragments and replaced files. It never stops
 a worker or signals a UID. It verifies unchanged source/unit ownership, modes,
@@ -331,7 +378,7 @@ or authorized here. Share only the separate deactivation result pair.
 
 | Decision | Scope A authorizes it? |
 | --- | --- |
-| Exact installation, identities/mappings, dormant units and bounded image download above | Proposed approval now; not yet granted |
+| Exact installation, identities/mappings, dormant units and bounded image download above | r2 authorized and attempted; new r3 authorization not yet granted |
 | Scope A operational deactivation above | Separate optional approval |
 | Dedicated ChatGPT authentication / token refresh experiment | No |
 | Supervised native isolation, Code Mode, recovery and one engineering attempt | No |
@@ -346,8 +393,8 @@ source-return, verification, refresh and exact-CI gates are established.
 
 ## Reviewed identities and primary references
 
-- Plan SHA-256: `c10fc8f3429dbc16afcd04c13b64e311258db5dfc9fc68834e92cc27a0120906`.
-- Consolidator SHA-256: `564358483a2958c8cf22cf49a7e3988636f4c9943b31b007869a82a929080504`.
+- Plan SHA-256: `d31e087f50cbdcfb7dee958fc8e3f0351cb317e3a2c7aaef5312e6c9d68f45db`.
+- Consolidator SHA-256: `feaf24e11bdb2c06de0a95df6067b51346260a8cbc4998d66247bfa7510cefa0`.
 - Source archive SHA-256: `5df859ec31f46c6031aa5007af078e86675c70bc105571840aff99c2bab6c867` (158,367 bytes).
 - Release manifest SHA-256: `b80b09e587c15e9cb28cd471c8d2c81a9f79d5d9b0b025ac7db0ade4b1e381d7`.
 - Installed source/catalogue identity: `4004c8bbc231e6528dc32963c55e9b712f61d38c7dae342e9724282071548e3d`.
@@ -355,9 +402,10 @@ source-return, verification, refresh and exact-CI gates are established.
 These supersede only the operational package proposed for Scope A. PR #16's old
 archive/catalogue and its 554-test evidence are retained under their old names.
 The new files are identities of reviewed bytes, not new laptop evidence.
-The original PR #17 ZIP, its review JSON and 80-test manifest are also historical
-r1 records, retained unchanged. Current r2 review/evidence filenames include
-`Preflight`; their plan identity matches the current `Loopn_M2_Scope_A_Plan.json`.
+The original PR #17 r1 ZIP/review/80-test records and the r2 ZIP/Preflight
+review/56-test records are retained unchanged as historical evidence. Current
+r3 records use `Diagnostics`; only the current r3 plan matches the literal digest
+in these commands. Old package authorization does not transfer to new bytes.
 
 - [Ubuntu 24.04 useradd](https://manpages.ubuntu.com/manpages/noble/man8/useradd.8.html): system accounts, locked default password, no-home behavior.
 - [Ubuntu 24.04 usermod](https://manpages.ubuntu.com/manpages/noble/man8/usermod.8.html): exact subordinate-range additions require our own overlap checking.
