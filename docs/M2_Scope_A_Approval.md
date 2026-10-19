@@ -5,6 +5,12 @@ run the installation or rollback commands until their scope is explicitly
 approved.** This is the next step after PR #16, not another M0 investigation
 or a redesign of M2. It does not merge a PR or authorize any later scope.
 
+**Revision r2:** the owner independently passed the original PR #17 ZIP's
+integrity review. This revision adds the requested runtime prerequisite before
+installation writes. All **62 operational files**, the inner source archive,
+source catalogue and runtime pins are unchanged from that reviewed ZIP. The
+installer, frozen plan, commands, review records and outer ZIP have new identities.
+
 The proposed decision is: approve the exact local identities, subordinate
 mappings, private installation, dormant unit definitions, three existing runtime
 copies, and one bounded public-image download described here. Keep authentication,
@@ -19,7 +25,7 @@ full deletion of accounts, mappings or private data is not included.
 | Billing | Owner-confirmed account-level $0 Actions budget with paid usage blocked, no payment method, 2,000 included minutes and $0 billable spend. Accepted without reinvestigation; budget unchanged. Actual hosted CI remains unverified. See `M2_Actions_Billing_Evidence.json`. |
 | Ubuntu feasibility | Reuse the corrected M0 P04 and F03 PASS, earlier rootless/read-only/network controls, Tailscale/recovery prerequisites, r6/r8/r9 controls and r11/r12 three-component metadata evidence within their original scope. Do not repeat those probes. |
 | Authenticated isolation | C04 remains PARTIAL. Previous authenticated/synthetic results are retained; they do not prove the final installed identity, relay, nested tools, Code Mode and refresh integration. |
-| Offline baseline | PR #16's 554 passing Work tests remain historical evidence; all existing test files, M1 behavior, old evidence manifests and runtime pins are preserved. Scope A's new focused checks are recorded separately in `M2_Scope_A_Verification.json`. |
+| Offline baseline | PR #16's 554 passing Work tests and the original Scope A 80-test batch remain historical evidence. The original Scope A test cases are unchanged. The r2 prerequisite/ordering regressions are in `M2_Scope_A_Preflight_Verification.json`; the original `M2_Scope_A_Verification.json` is retained unchanged. |
 | Source baseline | PR #16 commit `fe94af7de2528d70da943e0d142577355a6602b2`, tree `f4c64bf7b08317bba7a462d3a602fe545f9add0e`; open and unmerged when reviewed. |
 | Actual installation | Not performed in Work. New-role rootless operation, image unpack/ABI compatibility and actual systemd behavior must not be inferred from simulations or existing owner-role tests. |
 
@@ -49,6 +55,48 @@ The standalone consolidator also preserves the foreground terminal for the two
 root stagers, rejects dangling activation links and inherited unit overrides,
 and records intent/observations. These preparation fixes need review with the
 package. They do not change production native admission.
+
+## Runtime prerequisite ordering — r2 correction
+
+The original PR #17 did **not** guarantee discovery before persistent changes:
+`Setup.install()` created the receipt directory, identities, installed files and
+units before invoking `loopn-m2-stage-runtime`. The owner's reliability concern
+is valid; r12 metadata alone never waived the copier's resolved-root rule.
+
+The corrected order is:
+
+1. `main()` validates the literal reviewed plan, installer bytes, source archive
+   and every catalogue entry using `load_reviewed()`.
+2. `Setup.install()` calls `Setup.preflight()` before its first `os.mkdir(ETC)`.
+3. After read-only host-version checks, `preflight()` calls `preflight_runtime()`.
+   It must discover **Codex, bwrap and the Code Mode host** and match all three
+   approved hashes before preflight can return.
+4. Only after the entire preflight succeeds may the first persistent installation
+   action create `/etc/loopn-m2`, followed by receipt/account/file/unit operations.
+
+The prerequisite is self-contained standard-library code; it imports or executes
+no program from the uninstalled source archive. It uses the same four roots as
+the unchanged copier: `/usr/bin`, `/usr/local/bin`, the original caller's
+`~/.local/bin` and `~/.codex/packages/standalone`. Candidate ordering, resolved-root
+and ancestor custody, executable/single-link ownership, no unsafe writes/setid
+bits/capabilities, x86_64 ELF format, size, descriptor stability and full SHA-256
+are checked. Read-only descriptors are closed after hashing; no launcher,
+Codex command, login, model request or credential file is executed/opened.
+
+In particular, a `parent_resource` bwrap **outside those approved roots remains
+rejected even if its bytes match**. The fixed result is
+`RUNTIME_PREFLIGHT_UNAVAILABLE`; no Loopn installation directory, account, file
+or unit has been changed at that boundary. The existing error handler may write
+only its sanitized result pair beside the review bundle. Runtime paths are not
+included in that pair or persisted as a discovery report.
+
+Preflight is a snapshot. The unchanged installed copier still discovers and
+checks all three files again before creating destinations and verifies each
+descriptor/hash during copying. A source changed after preflight can therefore
+still stop a partially started install; no cached preflight result bypasses
+those checks. This is required installation custody, not a repeat of r11/r12 or
+a claim that the actual laptop layout has passed. The r2 review details and
+offline counterexamples are in `M2_Scope_A_Preflight_Review.json`.
 
 ## Exact prerequisites; no automatic repair
 
@@ -127,17 +175,17 @@ with the laptop, nested Codex sandbox or authenticated runtime.
 
 ## Consolidated instructions — for approval review, not execution now
 
-Download `Loopn_M2_Scope_A_Review.zip`, extract as the local operator so the files
-are in `~/Downloads/Loopn_M2_Scope_A_Review/`, and independently review this document,
+Download `Loopn_M2_Scope_A_Review_r2.zip`, extract as the local operator so the files
+are in `~/Downloads/Loopn_M2_Scope_A_Review_r2/`, and independently review this document,
 the script and the source archive. Do not extract the inner source archive as
 root. No code from KVStore or another repository is involved.
 
 After explicit Scope A authorization, the complete install sequence is:
 
 ```sh
-cd "$HOME/Downloads/Loopn_M2_Scope_A_Review"
+cd "$HOME/Downloads/Loopn_M2_Scope_A_Review_r2"
 sha256sum --strict --check SHA256SUMS
-sudo -- /usr/bin/python3 -B -I -S ./Loopn_M2_Scope_A.py --install --reviewed-plan 2387dc6005eb70d0a9b3e3866d3929992bf023e65a6040a9f900272476595b1d
+sudo -- /usr/bin/python3 -B -I -S ./Loopn_M2_Scope_A.py --install --reviewed-plan c10fc8f3429dbc16afcd04c13b64e311258db5dfc9fc68834e92cc27a0120906
 ```
 
 Continue only if **every checksum matches** the independently reviewed package.
@@ -150,7 +198,7 @@ It has no unattended, resume, arbitrary-command or native-enable option.
 The local terminal asks for exactly:
 
 ```text
-2387dc6005eb INSTALL_SCOPE_A
+c10fc8f3429d INSTALL_SCOPE_A
 ```
 
 The confirmation expires after 60 seconds. Leave the terminal open. Root helpers
@@ -257,12 +305,12 @@ or raw CLI logs. Do not run an old diagnostic probe to work around a setup stop.
 **Optional operational deactivation, only after a separate explicit approval:**
 
 ```sh
-cd "$HOME/Downloads/Loopn_M2_Scope_A_Review"
+cd "$HOME/Downloads/Loopn_M2_Scope_A_Review_r2"
 sha256sum --strict --check SHA256SUMS
-sudo -- /usr/bin/python3 -B -I -S ./Loopn_M2_Scope_A.py --deactivate --reviewed-plan 2387dc6005eb70d0a9b3e3866d3929992bf023e65a6040a9f900272476595b1d
+sudo -- /usr/bin/python3 -B -I -S ./Loopn_M2_Scope_A.py --deactivate --reviewed-plan c10fc8f3429dbc16afcd04c13b64e311258db5dfc9fc68834e92cc27a0120906
 ```
 
-Type `2387dc6005eb DEACTIVATE_SCOPE_A`. This is for the exact Scope A receipt,
+Type `c10fc8f3429d DEACTIVATE_SCOPE_A`. This is for the exact Scope A receipt,
 before later enrollment/native activity. It refuses later-scope state, active or
 overridden units, foreign manager fragments and replaced files. It never stops
 a worker or signals a UID. It verifies unchanged source/unit ownership, modes,
@@ -298,8 +346,8 @@ source-return, verification, refresh and exact-CI gates are established.
 
 ## Reviewed identities and primary references
 
-- Plan SHA-256: `2387dc6005eb70d0a9b3e3866d3929992bf023e65a6040a9f900272476595b1d`.
-- Consolidator SHA-256: `697df669ff7f88ab47608e248517b8b9f7e1446806c38b5669099209f3a61fc1`.
+- Plan SHA-256: `c10fc8f3429dbc16afcd04c13b64e311258db5dfc9fc68834e92cc27a0120906`.
+- Consolidator SHA-256: `564358483a2958c8cf22cf49a7e3988636f4c9943b31b007869a82a929080504`.
 - Source archive SHA-256: `5df859ec31f46c6031aa5007af078e86675c70bc105571840aff99c2bab6c867` (158,367 bytes).
 - Release manifest SHA-256: `b80b09e587c15e9cb28cd471c8d2c81a9f79d5d9b0b025ac7db0ade4b1e381d7`.
 - Installed source/catalogue identity: `4004c8bbc231e6528dc32963c55e9b712f61d38c7dae342e9724282071548e3d`.
@@ -307,6 +355,9 @@ source-return, verification, refresh and exact-CI gates are established.
 These supersede only the operational package proposed for Scope A. PR #16's old
 archive/catalogue and its 554-test evidence are retained under their old names.
 The new files are identities of reviewed bytes, not new laptop evidence.
+The original PR #17 ZIP, its review JSON and 80-test manifest are also historical
+r1 records, retained unchanged. Current r2 review/evidence filenames include
+`Preflight`; their plan identity matches the current `Loopn_M2_Scope_A_Plan.json`.
 
 - [Ubuntu 24.04 useradd](https://manpages.ubuntu.com/manpages/noble/man8/useradd.8.html): system accounts, locked default password, no-home behavior.
 - [Ubuntu 24.04 usermod](https://manpages.ubuntu.com/manpages/noble/man8/usermod.8.html): exact subordinate-range additions require our own overlap checking.
@@ -315,6 +366,7 @@ The new files are identities of reviewed bytes, not new laptop evidence.
 - [systemd 255 execution](https://www.freedesktop.org/software/systemd/man/255/systemd.exec.html): runtime-directory ownership/lifetime.
 - [Podman 4.9.3](https://docs.podman.io/en/v4.9.3/markdown/podman.1.html) and [pull](https://docs.podman.io/en/v4.9.3/markdown/podman-pull.1.html): rootless private paths, temporary download storage and digest/platform selection.
 - [Podman 4.9.3 image inspect](https://docs.podman.io/en/v4.9.3/markdown/podman-image-inspect.1.html): `.Id` is the full bare hash; `.Digest` is a different field.
+- [Python 3.12 descriptor APIs](https://docs.python.org/3.12/library/os.html#os.fstat): read-only open flags and metadata/read operations on the same descriptor.
 
 No billing research was repeated. Version-specific documentation supports the
 proposed setup contract; it does not replace execution on the actual Ubuntu host.

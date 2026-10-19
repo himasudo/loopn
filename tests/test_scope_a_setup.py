@@ -4,6 +4,7 @@ Only temporary Work files and anonymous pipes are real. Account, systemd,
 Podman and privileged installation operations are not executed.
 """
 import copy
+from contextlib import ExitStack
 import io
 import json
 import os
@@ -110,6 +111,146 @@ class ExistingRuntimeLayoutTests(unittest.TestCase):
     def test_hardlinked_runtime_is_denied(self):
         os.link(self.bwrap,self.bwrap.parent/'extra-link')
         with self.assertRaises(BoundaryError):runtime.discover_runtime(self.home,os.getuid(),self.pins)
+
+
+class RuntimePreflightTests(unittest.TestCase):
+    def setUp(self):
+        # Reuse only the inert ELF fixture, not inherited test cases. No real
+        # Codex execution, OS-account change or laptop inventory occurs here.
+        ExistingRuntimeLayoutTests.setUp(self)
+        self.files={'policy/runtime/codex-0.163.0-linux-x86_64.pins.json':setup.canonical(self.pins)}
+        self.s=setup.Setup({},'a'*64,self.files,os.getuid(),self.home)
+        patch=mock.patch.object(setup.pwd,'getpwuid',return_value=SimpleNamespace(pw_dir=str(self.home)))
+        patch.start();self.addCleanup(patch.stop)
+        record=setup.file_record
+        def fixture_only(path,**kwargs):
+            if kwargs.get('runtime_pin') is not None and not Path(path).is_relative_to(self.home):raise setup.Refused('nonfixture candidate')
+            return record(path,**kwargs)
+        patch=mock.patch.object(setup,'file_record',side_effect=fixture_only)
+        patch.start();self.addCleanup(patch.stop)
+    def refresh_pins(self):self.files['policy/runtime/codex-0.163.0-linux-x86_64.pins.json']=setup.canonical(self.pins)
+    def write_fixture(self,path,raw):
+        if path.exists():path.chmod(0o700)
+        path.write_bytes(raw);path.chmod(0o500)
+    def deny_install_mutations(self):
+        stack=ExitStack();self.addCleanup(stack.close)
+        for name in ('mkdir','chown','chmod','fchown','fchmod','unlink','replace','write'):
+            stack.enter_context(mock.patch.object(os,name,side_effect=AssertionError('installation write before runtime admission')))
+        for name in ('persist','call','install_file','record'):
+            stack.enter_context(mock.patch.object(self.s,name,side_effect=AssertionError('installation operation before runtime admission')))
+        stack.enter_context(mock.patch.object(subprocess,'Popen',side_effect=AssertionError('no command execution')))
+        stack.enter_context(mock.patch.object(setup,'command',side_effect=AssertionError('runtime must reject before host commands')))
+        stack.enter_context(mock.patch.object(setup.sys,'version_info',(3,12,0)))
+        stack.enter_context(mock.patch.object(os,'uname',return_value=SimpleNamespace(machine='x86_64')))
+        stack.enter_context(mock.patch.object(setup,'read_regular',return_value=b'ID=ubuntu\nVERSION_ID="24.04"\n'))
+        return stack
+    def assert_install_rejected_before_writes(self):
+        with self.deny_install_mutations():
+            with self.assertRaisesRegex(setup.Refused,'^RUNTIME_PREFLIGHT_UNAVAILABLE$'):self.s.install()
+        self.assertIsNone(self.s.data)
+    def test_all_existing_companion_layouts_have_copier_parity(self):
+        for bwrap in (self.cli.parent/'codex-resources/bwrap',self.bwrap,self.cli.parent/'bwrap'):
+            for host in (self.cli.parent/'codex-resources/codex-code-mode-host',self.host):
+                with self.subTest(bwrap=bwrap.name,host=host.name):
+                    bwrap.parent.mkdir(parents=True,exist_ok=True);host.parent.mkdir(parents=True,exist_ok=True)
+                    for role,path in (('bwrap',bwrap),('code_mode_host',host)):self.write_fixture(path,elf(role))
+                    with mock.patch.object(subprocess,'Popen',side_effect=AssertionError('no execution')):
+                        self.assertEqual(self.s.preflight_runtime(),runtime.discover_runtime(self.home,os.getuid(),self.pins))
+                    bwrap.unlink();host.unlink()
+    def test_missing_each_component_stops_actual_install_before_any_write(self):
+        for role,path in self.paths.items():
+            with self.subTest(role=role):
+                raw=path.read_bytes();path.unlink();self.assert_install_rejected_before_writes();path.write_bytes(raw);path.chmod(0o500)
+    def test_bad_hash_for_each_component_stops_actual_install_before_any_write(self):
+        for pin in self.pins['artifacts']:
+            with self.subTest(role=pin['role']):
+                good=pin['sha256'];pin['sha256']='0'*64;self.refresh_pins()
+                self.assert_install_rejected_before_writes();pin['sha256']=good;self.refresh_pins()
+    def test_matching_parent_resource_outside_roots_stops_before_any_write(self):
+        launcher=self.home/'.local/bin/codex';launcher.unlink();launcher.write_bytes(elf('codex'));launcher.chmod(0o500)
+        outside=launcher.parent.parent/'codex-resources/bwrap';outside.parent.mkdir();outside.write_bytes(elf('bwrap'));outside.chmod(0o500)
+        host=launcher.parent/'codex-code-mode-host';host.write_bytes(elf('code_mode_host'));host.chmod(0o500)
+        with mock.patch.object(setup,'file_record',wraps=setup.file_record) as record:
+            self.assert_install_rejected_before_writes()
+            self.assertNotIn(outside,[call.args[0] for call in record.call_args_list])
+        with self.assertRaises(BoundaryError):runtime.discover_runtime(self.home,os.getuid(),self.pins)
+    def test_symlink_escape_is_not_opened_even_if_pinned_bytes_match(self):
+        outside=self.home/'outside-bwrap';outside.write_bytes(elf('bwrap'));outside.chmod(0o500)
+        self.bwrap.unlink();self.bwrap.symlink_to(outside)
+        with mock.patch.object(setup,'file_record',wraps=setup.file_record) as record:
+            self.assert_install_rejected_before_writes()
+            self.assertNotIn(outside,[call.args[0] for call in record.call_args_list])
+    def test_mode_link_and_format_restrictions_match_the_copier(self):
+        for mode in (0o520,0o4500,0o400):
+            with self.subTest(mode=mode):
+                self.bwrap.chmod(mode);self.assert_install_rejected_before_writes()
+                with self.assertRaises(BoundaryError):runtime.discover_runtime(self.home,os.getuid(),self.pins)
+        self.bwrap.chmod(0o500);link=self.bwrap.parent/'extra-link';os.link(self.bwrap,link)
+        self.assert_install_rejected_before_writes();link.unlink()
+        raw=b'X'*self.bwrap.stat().st_size;self.write_fixture(self.bwrap,raw)
+        next(pin for pin in self.pins['artifacts'] if pin['role']=='bwrap')['sha256']=setup.sha(raw);self.refresh_pins()
+        self.assert_install_rejected_before_writes()
+        with self.assertRaises(BoundaryError):runtime.discover_runtime(self.home,os.getuid(),self.pins)
+    def test_file_capabilities_are_rejected_without_execution(self):
+        with mock.patch.object(os,'listxattr',return_value=['security.capability']):self.assert_install_rejected_before_writes()
+    def test_runtime_reads_use_read_only_fds_and_close_them(self):
+        real_open=os.open;real_close=os.close;opened=[];closed=[]
+        def open_readonly(path,flags,*args,**kwargs):
+            self.assertFalse(flags&(os.O_WRONLY|os.O_RDWR|os.O_CREAT|os.O_TRUNC|os.O_APPEND))
+            fd=real_open(path,flags,*args,**kwargs);opened.append(fd);return fd
+        def close(fd):closed.append(fd);return real_close(fd)
+        with mock.patch.object(os,'open',side_effect=open_readonly),mock.patch.object(os,'close',side_effect=close),mock.patch.object(subprocess,'Popen',side_effect=AssertionError('no execution')):
+            self.assertEqual(self.s.preflight_runtime(),self.paths)
+        self.assertEqual(len(opened),3);self.assertEqual(opened,closed)
+    def test_all_three_pass_before_first_persistent_installation_action(self):
+        events=[];record=setup.file_record;real_lexists=os.path.lexists
+        class FirstMutation(Exception):pass
+        def observe(path,**kwargs):
+            value=record(path,**kwargs)
+            if kwargs.get('runtime_pin') is not None:events.append(kwargs['runtime_pin']['role'])
+            return value
+        def first_mutation(*args,**kwargs):events.append('FIRST_WRITE');raise FirstMutation()
+        def metadata(path,*args,**kwargs):
+            if str(path)=='/usr/lib/os-release':return b'ID=ubuntu\nVERSION_ID="24.04"\n'
+            if str(path)=='/etc/nsswitch.conf':return b'passwd: files systemd\ngroup: files systemd\nsubid: files\n'
+            return b''
+        def command(argv,**kwargs):
+            if argv==('/usr/bin/systemctl','--version'):return 0,b'systemd 255\n'
+            if argv==('/usr/bin/getent','passwd'):return 0,b'root:x:0:0::/:/bin/sh\n'
+            if argv==('/usr/bin/getent','group'):return 0,b'root:x:0:\n'
+            raise AssertionError('unexpected metadata command')
+        with ExitStack() as stack:
+            stack.enter_context(mock.patch.object(setup.sys,'version_info',(3,12,0)))
+            stack.enter_context(mock.patch.object(os,'uname',return_value=SimpleNamespace(machine='x86_64')))
+            stack.enter_context(mock.patch.object(setup,'PROGRAMS',()))
+            stack.enter_context(mock.patch.object(setup,'read_regular',side_effect=metadata))
+            stack.enter_context(mock.patch.object(setup,'file_record',side_effect=observe))
+            stack.enter_context(mock.patch.object(setup,'command',side_effect=command))
+            stack.enter_context(mock.patch.object(setup,'ancestry'))
+            stack.enter_context(mock.patch.object(Path,'is_file',return_value=True))
+            stack.enter_context(mock.patch.object(setup,'require_absent_units'))
+            stack.enter_context(mock.patch('os.path.lexists',side_effect=lambda p:real_lexists(p) if Path(p).is_relative_to(self.home) else False))
+            stack.enter_context(mock.patch.object(os,'statvfs',return_value=SimpleNamespace(f_bavail=20*1024**3,f_frsize=1)))
+            stack.enter_context(mock.patch.object(Path,'iterdir',return_value=iter(())))
+            stack.enter_context(mock.patch.object(os,'mkdir',side_effect=first_mutation))
+            stack.enter_context(mock.patch.object(subprocess,'Popen',side_effect=AssertionError('no execution')))
+            with self.assertRaises(FirstMutation):self.s.install()
+        self.assertEqual(events,['codex','bwrap','code_mode_host','FIRST_WRITE']);self.assertIsNone(self.s.data)
+    def test_source_changed_after_preflight_is_still_rejected_by_copier(self):
+        self.s.preflight_runtime();raw=self.bwrap.read_bytes();self.write_fixture(self.bwrap,raw[:-1]+b'X')
+        pin=next(pin for pin in self.pins['artifacts'] if pin['role']=='bwrap')
+        with self.assertRaises(BoundaryError):runtime.checked(self.bwrap,pin,os.getuid())
+    def test_source_changed_during_preflight_hash_is_not_accepted(self):
+        read=os.read;changed=False
+        def mutate(fd,count):
+            nonlocal changed
+            block=read(fd,count)
+            if count==1024*1024 and not changed:
+                changed=True;raw=self.bwrap.read_bytes();self.write_fixture(self.bwrap,raw[:-1]+b'X')
+            return block
+        pin=next(pin for pin in self.pins['artifacts'] if pin['role']=='bwrap')
+        with mock.patch.object(os,'read',side_effect=mutate):
+            with self.assertRaises(setup.Refused):setup.file_record(self.bwrap,limit=pin['size_bytes'],runtime_pin=pin,runtime_owner=os.getuid())
 
 
 class BoundedImageStageTests(unittest.TestCase):

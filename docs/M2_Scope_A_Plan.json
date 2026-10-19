@@ -13,7 +13,7 @@
     "installed_source_digest": "4004c8bbc231e6528dc32963c55e9b712f61d38c7dae342e9724282071548e3d",
     "operational_files": 62
   },
-  "script_sha256": "697df669ff7f88ab47608e248517b8b9f7e1446806c38b5669099209f3a61fc1",
+  "script_sha256": "564358483a2958c8cf22cf49a7e3988636f4c9943b31b007869a82a929080504",
   "additional_spend": 0,
   "billing_evidence": {
     "schema": "loopn.owner-billing-evidence.v1",

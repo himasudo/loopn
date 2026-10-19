@@ -96,11 +96,22 @@ def read_regular(path,limit,owners, *, mode=None):
     finally:os.close(fd)
 
 
-def file_record(path, *, limit=2*1024*1024):
+def file_record(path, *, limit=2*1024*1024,runtime_pin=None,runtime_owner=None):
     path=Path(path);fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC)
     try:
         before=os.fstat(fd)
         if not stat.S_ISREG(before.st_mode) or before.st_nlink!=1 or before.st_size>limit:raise Refused('INSTALLED_FILE_UNCONFIRMED')
+        if runtime_pin is not None:
+            # Match install_runtime.checked on this same read-only descriptor.
+            # Preflight cannot import /opt/loopn before it has been installed.
+            if (before.st_uid not in (0,runtime_owner) or before.st_mode&0o6022 or not before.st_mode&0o111
+                    or before.st_size!=runtime_pin['size_bytes'] or 'security.capability' in os.listxattr(fd)):
+                raise Refused('RUNTIME_SOURCE_METADATA_DIFFERS')
+            header=os.read(fd,64)
+            if (len(header)<64 or header[:7]!=b'\x7fELF\x02\x01\x01' or int.from_bytes(header[16:18],'little') not in (2,3)
+                    or int.from_bytes(header[18:20],'little')!=62 or int.from_bytes(header[20:24],'little')!=1
+                    or int.from_bytes(header[52:54],'little')!=64):raise Refused('REVIEWED_RUNTIME_ELF_REQUIRED')
+            os.lseek(fd,0,0)
         digest=hashlib.sha256();count=0;end=time.monotonic()+30
         while True:
             if time.monotonic()>end:raise Refused('FILE_HASH_DEADLINE')
@@ -109,6 +120,7 @@ def file_record(path, *, limit=2*1024*1024):
             count+=len(block);digest.update(block)
             if count>limit:raise Refused('INSTALLED_FILE_TOO_LARGE')
         if count!=before.st_size or identity(before)!=identity(os.fstat(fd)):raise Refused('INSTALLED_FILE_CHANGED')
+        if runtime_pin is not None and digest.hexdigest()!=runtime_pin['sha256']:raise Refused('RUNTIME_SOURCE_DIGEST_DIFFERS')
         return {'path':str(path),'dev':before.st_dev,'ino':before.st_ino,'uid':before.st_uid,'gid':before.st_gid,
             'mode':stat.S_IMODE(before.st_mode),'sha256':digest.hexdigest(),'size':count}
     finally:os.close(fd)
@@ -263,11 +275,47 @@ class Setup:
             if code:raise Refused('FIXED_SETUP_COMMAND_FAILED')
             return raw
         self.action(name,invoke)
+    def preflight_runtime(self):
+        """Read-only parity with the installed copier; no source is executed.
+
+        Use only already verified archive pins and the original caller's home.
+        Keep the four roots, launchers and companion order identical to
+        install_runtime.discover_runtime; tests cover their shared boundaries.
+        """
+        home=Path(pwd.getpwuid(self.owner).pw_dir)
+        pins=decode(self.files['policy/runtime/codex-0.163.0-linux-x86_64.pins.json'])
+        items={item['role']:item for item in pins['artifacts']}
+        roots=(Path('/usr/bin'),Path('/usr/local/bin'),home/'.local/bin',home/'.codex/packages/standalone')
+        def checked(path,role):
+            if not any(path.is_relative_to(r) for r in roots):raise Refused('RUNTIME_SOURCE_OUTSIDE_TRUST_ROOTS')
+            target=path.resolve(strict=True)
+            if not any(target.is_relative_to(r.resolve()) for r in roots):raise Refused('RUNTIME_SOURCE_OUTSIDE_TRUST_ROOTS')
+            for part in (path,*path.parents,target,*target.parents):
+                info=part.stat()
+                if info.st_uid not in (0,self.owner) or info.st_mode&0o022:raise Refused('RUNTIME_SOURCE_CUSTODY_DIFFERS')
+            if role=='codex' and target.name!='codex':raise Refused('RUNTIME_LAUNCHER_NAME_DIFFERS')
+            file_record(target,limit=items[role]['size_bytes'],runtime_pin=items[role],runtime_owner=self.owner)
+            return target
+        for launcher in (Path('/usr/bin/codex'),Path('/usr/local/bin/codex'),home/'.local/bin/codex',home/'.codex/packages/standalone/codex'):
+            try:
+                cli=checked(launcher,'codex')
+                if cli.name!='codex':continue
+                selected={'codex':cli}
+                for role,candidates in (
+                        ('bwrap',(cli.parent/'codex-resources/bwrap',cli.parent.parent/'codex-resources/bwrap',cli.parent/'bwrap')),
+                        ('code_mode_host',(cli.parent/'codex-resources/codex-code-mode-host',cli.parent/'codex-code-mode-host'))):
+                    for candidate in candidates:
+                        try:selected[role]=checked(candidate,role);break
+                        except (Refused,OSError):continue
+                if len(selected)==3:return selected
+            except (Refused,OSError):continue
+        raise Refused('RUNTIME_PREFLIGHT_UNAVAILABLE')
     def preflight(self):
         if sys.version_info[:2]!=(3,12) or os.uname().machine!='x86_64':raise Refused('HOST_VERSION_UNSUPPORTED')
         release=read_regular('/usr/lib/os-release',8192,{0}).decode()
         values=dict(line.split('=',1) for line in release.splitlines() if '=' in line and not line.startswith('#'))
         if values.get('ID','').strip('"')!='ubuntu' or values.get('VERSION_ID','').strip('"')!='24.04':raise Refused('UBUNTU_2404_REQUIRED')
+        self.preflight_runtime()
         for path in PROGRAMS:
             target=Path(path).resolve(strict=True);ancestry(target.parent,{0});info=target.lstat()
             if not stat.S_ISREG(info.st_mode) or info.st_uid!=0 or info.st_mode&0o022 or not info.st_mode&0o111:raise Refused('MISSING_OR_UNSAFE_PREREQUISITE')
