@@ -1,0 +1,36 @@
+{
+  "additional_spend": 0,
+  "authentication_started": false,
+  "environment": "WORK_OFFLINE_SIMULATION",
+  "errors": 0,
+  "exact_artifact_sha256": "f80572379ce3ea0607511665106370ba5c54457d6530e5a136b870cb3c3ce35d",
+  "failures": 0,
+  "hosted_ci_executed": false,
+  "image_pull_performed": false,
+  "mocked_boundaries": [
+    "UID/GID ownership and role metadata",
+    "three unavailable large runtime blobs",
+    "host identity/package/systemd queries",
+    "Unix socket syscalls and peer credentials (Work socket creation denied)",
+    "temporary service and Podman operation"
+  ],
+  "native_execution_enabled": false,
+  "passed": true,
+  "real_work_checks": [
+    "frozen artifact and source hashes",
+    "temporary descriptor filesystem IO",
+    "exclusive durable records and interruption preservation",
+    "trusted Python subprocess deadlines and pipe limits"
+  ],
+  "recovery_plan_sha256": "62573b2953c24f0c3f934b26141a2951d1eeb22689d6c8eb166be4d9c3996b10",
+  "runner_sha256": "b8f6786c1e3d0cfb1b3b18d9b796b3437949ad7133cce0ec54702487d5664fb1",
+  "schema": "loopn.scope-a-recovery-offline-verification.v1",
+  "services_launched": false,
+  "skips": 0,
+  "tests": 154,
+  "tests_sha256": "e675c460b37c8a0f26c48b0ebdb3f5faf4f13870e92a7e78f6130fb689078f9f",
+  "ubuntu_acceptance_performed": false,
+  "unchanged_baseline_archive_sha256": "5df859ec31f46c6031aa5007af078e86675c70bc105571840aff99c2bab6c867",
+  "verified_operational_files": 62,
+  "verified_source_files": 63
+}
