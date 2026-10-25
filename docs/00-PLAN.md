@@ -14,8 +14,8 @@ Status words used in all docs:
 ## 1. Where things stand (checked 2026-10-25)
 
 - `main` contains milestone M1 only (PR #1, merged): `loopn/store.py` (523 lines, one `Controller` class over SQLite) and `tests/test_store.py`. [docs/M1.md](M1.md) records 40 tests passing on 2026-10-17. They were not re-run for this plan.
-- PRs #2 to #18 are open. They form one stack: #2 targets `main`, and each later PR targets the branch of the one before it. #18 is a draft. Their titles cover source freezing, exact CI binding, a publication journal, a verifier and publisher, owned containment, a restricted model relay, and Ubuntu setup and recovery ("Scope A"). Titles were read through the GitHub API. The code was not reviewed.
-- From an earlier review session on 2026-10-20, not re-verified here: no real task has completed through the system, 8 tests failed because of a missing fixture, and an earlier installer run left partial system-level changes (users, groups, systemd units, directories) on the owner's laptop.
+- PRs #2 to #18 are open (about 32,000 added lines). They form one stack: #2 targets `main`, and each later PR targets the branch of the one before it. #18 is a draft. Their titles cover source freezing, exact CI binding, a publication journal, a verifier and publisher, owned containment, a restricted model relay, and Ubuntu setup and recovery ("Scope A"). Titles were read through the GitHub API. The code was not reviewed.
+- Re-checked on 2026-10-25 from the PR contents ([07-M1.5-REVIEW.md](07-M1.5-REVIEW.md)): no real isolated Codex task has completed (the repository's own gates A to D are open and native execution is closed); 9 tests at the head of #18 fail because they need an external archive that is not in the repository (the earlier review recorded 8); the Scope A installation stopped with a custody error and its original receipt is recorded as PARTIAL. System-level changes on the laptop were not inspected here.
 
 ## 2. What changed from the original design
 
@@ -60,19 +60,23 @@ Acceptance: every requirement in [01-SPEC.md](01-SPEC.md) has an ID, an acceptan
 
 ### M1.5. Review of the open PR chain
 
-For each of #2 to #18, read the diff and record a decision: keep as is, port into the new module layout, rewrite, or drop. Record it in a table in this file. Hypotheses from titles only (not verified):
+Status: **review done 2026-10-25**, decisions await the owner. Full report: [07-M1.5-REVIEW.md](07-M1.5-REVIEW.md). It rests on PR descriptions, module structure, sampled code and a test run of every PR, not on a line-by-line read (the report lists the limits).
 
-| PR titles | Likely maps to | Hypothesis |
-| --- | --- | --- |
-| #2 source freezing, #3 exact CI, #4 publication journal, #5 CI metadata | `verify/`, `publish/` | Port after review |
-| #6 to #9 diagnostics, startup preflight | `adapters/codex_cli.py` | Port parts. Diagnostics were Codex-specific |
-| #10 runtime bundles | `sandbox/` | Review against the bubblewrap design |
-| #11 to #13 owned jobs, worker handoff | `scheduler/`, `publish/` | Review against the lease design |
-| #14 owned native containment | `sandbox/` | Review against [ADR-0005](06-DECISIONS.md) and spike S1 |
-| #15 restricted model relay | `sandbox/egress.py` | May already solve the egress allowlist (spike S1). Keep as an unactivated fallback for S1 and S7 until they are resolved, and do not delete it |
-| #16 to #18 supervised preparation, Scope A setup and recovery | installer | Likely drop. The simplified design avoids system-level installation |
+Recommendation summary (keep, port, rewrite, park, drop):
 
-Nothing is deleted. Dropped branches stay in Git history. Existing partial installation state on the laptop is not touched by this work. Migrating or removing it is a separate task.
+| PRs | Recommendation |
+| --- | --- |
+| #2 source freezing and gates, #3 exact CI, #4 publication journal, #5 CI collector | Port into `verify/` and `publish/`. Drop the history import in #5 |
+| #7 diagnostic rejection, #9 diagnostic classification | Keep and port into `adapters/codex_cli` |
+| #13 verifier and pipeline | Port behind a sandbox backend interface |
+| #14 containment | Port the cgroup custody and launcher ideas. Park the daemon, units and policy compiler |
+| #10 runtime bundles, #11 owned Podman jobs | Rewrite (reduced) or park, depending on the sandbox decision |
+| #12 worker transport | Park for M8. Port the source read-back check |
+| #6 gap probes, #8 startup preflight | Park. Their recorded results are evidence for S4 and S7 |
+| #15 model relay | Keep as an unactivated fallback for S1 and S7 |
+| #16 supervisor and acceptance driver, #17 and #18 Scope A installer and recovery | Drop from the product and freeze. Keep the documents as evidence. Do not touch the laptop state |
+
+Open decision: sandbox mechanism (bubblewrap in the controller tree, rootless Podman with a separate worker, or a hybrid behind an interface), [ADR-0017](06-DECISIONS.md). Nothing is deleted. Dropped branches stay in Git history.
 
 ### M2. Thin end-to-end slice
 

@@ -224,6 +224,6 @@ The 40 M1 tests encode these rules. They carry over into the new module layout:
 | OQ-5 | Which GitHub credential can read check runs and open PRs with least privilege. Listing check runs accepts fine-grained personal tokens with Checks (read) and App tokens; creating a PR needs Pull requests (write). Confirm in practice | Spike S5 |
 | OQ-6 | Codex error events for auth and quota failures | Spike S2 |
 | OQ-7 | Data handling of cheap and free endpoints. Many free tiers use prompts for training, so they are limited to public repositories | Policy field `data_class` per adapter, set by the owner |
-| OQ-8 | Which of the open M2 PRs are reused | M1.5 |
+| OQ-8 | Which of the open M2 PRs are reused. Recommendations are in [07-M1.5-REVIEW.md](07-M1.5-REVIEW.md); the owner's decision and ADR-0017 are pending | M1.5 |
 | OQ-9 | Which credential type and permissions allow merging with least privilege, and whether the GitHub merge endpoint can require the expected head SHA | Spike S5 (extended) |
 | OQ-10 | Whether each CLI's own credential-deny controls work when the CLI runs inside Loopn's bubblewrap sandbox (nested user namespaces, `/proc`), and which tool paths they cover | Spike S7 |

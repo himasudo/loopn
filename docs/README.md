@@ -15,6 +15,7 @@ Loopn is a self-hosted control plane that runs coding-agent CLIs (Codex CLI, Cla
 | 5 | [02-THREAT-MODEL.md](02-THREAT-MODEL.md) | Trust zones, threats, mitigations |
 | 6 | [04-LLD.md](04-LLD.md) | Modules, tables, state transitions, algorithms, config |
 | 7 | [06-DECISIONS.md](06-DECISIONS.md) | Why each major choice was made |
+| 8 | [07-M1.5-REVIEW.md](07-M1.5-REVIEW.md) | Review of the open PR chain #2 to #18: facts, keep or drop per PR, migration to M2 |
 | Reference | [M1.md](M1.md) | Notes on the implemented milestone M1 |
 
 If you read only two files, read the HLD and the tools reference.
@@ -36,7 +37,7 @@ A change that alters behaviour updates its doc section in the same change ([ADR-
 
 ## Known gaps (2026-10-25)
 
-- Open PRs #2 to #18 are described from their titles only.
+- Open PRs #2 to #18 were reviewed from their descriptions, structure, sampled code and test runs, not line by line ([07-M1.5-REVIEW.md](07-M1.5-REVIEW.md)). Their tests were not run on the owner's Ubuntu.
 - Open spikes: egress design (S1), CLI error output including the Codex taxonomy (S2), observable quota (S3), unprivileged user namespaces on the target Ubuntu (S4), GitHub credentials for check runs and for merging (S5), current provider terms (S6), CLI credential-deny controls inside the sandbox (S7).
 - The GitHub merge endpoint's parameters and required token permissions were not read (OQ-9). Check-run listing and PR creation permissions were confirmed on 2026-10-25.
 - Data handling of cheap and free endpoints (OQ-7) and which open PRs are reused (OQ-8, M1.5) are open.

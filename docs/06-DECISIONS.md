@@ -24,6 +24,7 @@ Status values: **Accepted**, **Proposed** (needs a spike or review), **Supersede
 | 0014 | Autonomy levels and optional auto-merge with a separate credential | Accepted |
 | 0015 | Autonomy milestones come before infrastructure milestones | Accepted |
 | 0016 | Protect the adapter's own login with the CLIs' deny-read controls, verified by canary tests | Proposed (spike S7) |
+| 0017 | Sandbox mechanism: bubblewrap, rootless Podman with a separate worker, or a hybrid | Proposed (owner decision, spikes S1, S4, S7) |
 
 ## ADR-0001. Deterministic supervisor, models only for judgement
 
@@ -126,7 +127,7 @@ Status values: **Accepted**, **Proposed** (needs a spike or review), **Supersede
 
 ## ADR-0014. Autonomy levels and optional auto-merge with a separate credential
 
-- **Context.** Mandatory manual merge limits autonomy and should be a policy choice. The owner wants auto-merge available for people who need it. The push and PR token deliberately cannot merge (SEC-08).
+- **Context.** Mandatory manual merge limits autonomy and should be a policy choice. The owner wants auto-merge available for people who need it. The first design assumed the push and PR token could not merge (SEC-08). GitHub's permission model may let a push-capable token merge as well (OQ-9), so the owner's branch protection or rulesets are what prevent unauthorized merges.
 - **Decision.**
   1. Per-project autonomy levels (`supervised` default, `assisted`, `autonomous`) are presets of settings, with overrides. Always-on rules hold at every level (LLD 17.1).
   2. Auto-merge is off by default and needs `auto_merge.enabled` plus the `autonomous` level. Eligibility is decided from task kind, diff paths against an allowlist, verdict, exact-head required checks and branch protection. It does not use agent- or planner-assigned labels.
@@ -147,6 +148,16 @@ Status values: **Accepted**, **Proposed** (needs a spike or review), **Supersede
 - **Decision.** Use each CLI's own controls (Claude Code `sandbox.credentials` plus permission rules for file tools, Codex filesystem `deny` rules) to deny reads of the adapter's login files and secret environment variables to model-directed tools. Require a canary test per tool path and per CLI version, and refuse to start an adapter whose canary fails. Keep egress limits, secret scanning and redaction as further layers. Exact-value scanning is optional and must not make Loopn retain a login value.
 - **Alternatives.** Accept the exposure (the first design). A credential-holding relay (conflicts with SEC-10 and provider terms; remains the fallback if S7 shows the native controls are insufficient inside the outer sandbox).
 - **Consequences.** Adds SEC-16 and spike S7. Depends on vendor controls that can change and on nested-sandbox behaviour that is not yet tested. Status stays Proposed until S7 is recorded.
+
+## ADR-0017. Sandbox mechanism: bubblewrap, rootless Podman with a separate worker, or a hybrid
+
+- **Context.** ADR-0005 chose bubblewrap and cgroup v2 and rejected a container engine because of a daemon and socket. The M1.5 review ([07-M1.5-REVIEW.md](07-M1.5-REVIEW.md)) found an existing, tested stack that uses rootless Podman, a separate worker UID, systemd units and cgroup custody. Rootless Podman has no long-running daemon by default, so ADR-0005's stated reason does not apply to Podman itself. The real differences are the second UID, install-time setup and the helper chain. In that stack, an authenticated Codex run never executed a command inside the isolation, and the Scope A installation did not complete.
+- **Options.**
+  1. bubblewrap plus cgroup v2 in the controller's tree.
+  2. Rootless Podman and a separate worker UID (the existing stack).
+  3. Hybrid: define a sandbox backend interface, build bubblewrap first, add the Podman and worker backend for the M8 worker pool.
+- **Recommendation.** Option 3. The portable parts (source freezing, publication, CI, the Codex contract) do not depend on the choice, so they can be ported now. The stronger boundary stays available for workers.
+- **Status.** Proposed. Depends on S4 (bubblewrap on the target Ubuntu), S1 (egress) and S7 (credential protection). Needs the owner's decision.
 
 ## Spike results
 
