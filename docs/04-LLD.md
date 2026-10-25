@@ -220,7 +220,7 @@ Loopn's configuration for each adapter lists the login file paths and secret env
 
 Optional defense in depth (not required): scanning diffs and logs for the exact login value. It would require Loopn to read the login, which conflicts with the spirit of SEC-10, so it is only acceptable if Loopn keeps a hash and length, never the value. It is not relied on, since encoding or splitting a token defeats exact matching. Sending a login to the provider as prompt content is also not harmless: the content may be retained or logged differently from authentication headers.
 
-## 5. Sandbox (**Designed**; containment code exists in open PRs, unreviewed)
+## 5. Sandbox (**Designed**; the open PRs' containment code is reviewed in [07-M1.5-REVIEW.md](07-M1.5-REVIEW.md))
 
 ### 5.1 Layout
 

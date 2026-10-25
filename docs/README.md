@@ -25,7 +25,7 @@ If you read only two files, read the HLD and the tools reference.
 | Word | Meaning |
 | --- | --- |
 | Implemented | In `main` and covered by tests |
-| Open PR | In an unmerged pull request, not reviewed for these docs |
+| Open PR | In an unmerged pull request. PRs #2 to #18 are reviewed in [07-M1.5-REVIEW.md](07-M1.5-REVIEW.md) |
 | Designed | Specified here, no code |
 | Spike | Open question needing a time-boxed experiment |
 

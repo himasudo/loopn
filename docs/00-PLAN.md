@@ -7,14 +7,14 @@ Status words used in all docs:
 | Word | Meaning |
 | --- | --- |
 | **Implemented** | In `main` and covered by tests |
-| **Open PR** | Written, in an unmerged pull request, not reviewed for this plan |
+| **Open PR** | Written, in an unmerged pull request. PRs #2 to #18 are reviewed in [07-M1.5-REVIEW.md](07-M1.5-REVIEW.md) |
 | **Designed** | Specified in these docs, no code |
 | **Spike** | Open question that needs a time-boxed experiment before design is final |
 
 ## 1. Where things stand (checked 2026-10-25)
 
-- `main` contains milestone M1 only (PR #1, merged): `loopn/store.py` (523 lines, one `Controller` class over SQLite) and `tests/test_store.py`. [docs/M1.md](M1.md) records 40 tests passing on 2026-10-17. They were not re-run for this plan.
-- PRs #2 to #18 are open (about 32,000 added lines). They form one stack: #2 targets `main`, and each later PR targets the branch of the one before it. #18 is a draft. Their titles cover source freezing, exact CI binding, a publication journal, a verifier and publisher, owned containment, a restricted model relay, and Ubuntu setup and recovery ("Scope A"). Titles were read through the GitHub API. The code was not reviewed.
+- `main` contains milestone M1 only (PR #1, merged): `loopn/store.py` (523 lines, one `Controller` class over SQLite) and `tests/test_store.py`. [docs/M1.md](M1.md) records 40 tests passing on 2026-10-17. They pass unchanged at every PR in the stack ([07-M1.5-REVIEW.md](07-M1.5-REVIEW.md), section 3.1).
+- PRs #2 to #18 are open (about 32,000 added lines). They form one stack: #2 targets `main`, and each later PR targets the branch of the one before it. #18 is a draft. Their titles cover source freezing, exact CI binding, a publication journal, a verifier and publisher, owned containment, a restricted model relay, and Ubuntu setup and recovery ("Scope A"). The code review is in [07-M1.5-REVIEW.md](07-M1.5-REVIEW.md).
 - Re-checked on 2026-10-25 from the PR contents ([07-M1.5-REVIEW.md](07-M1.5-REVIEW.md)): no real isolated Codex task has completed (the repository's own gates A to D are open and native execution is closed); 9 tests at the head of #18 fail because they need an external archive that is not in the repository (the earlier review recorded 8); the Scope A installer's recorded run stopped on a directory-custody check and did not complete.
 
 ## 2. What changed from the original design
