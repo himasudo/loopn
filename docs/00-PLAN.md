@@ -15,7 +15,7 @@ Status words used in all docs:
 
 - `main` contains milestone M1 only (PR #1, merged): `loopn/store.py` (523 lines, one `Controller` class over SQLite) and `tests/test_store.py`. [docs/M1.md](M1.md) records 40 tests passing on 2026-10-17. They were not re-run for this plan.
 - PRs #2 to #18 are open (about 32,000 added lines). They form one stack: #2 targets `main`, and each later PR targets the branch of the one before it. #18 is a draft. Their titles cover source freezing, exact CI binding, a publication journal, a verifier and publisher, owned containment, a restricted model relay, and Ubuntu setup and recovery ("Scope A"). Titles were read through the GitHub API. The code was not reviewed.
-- Re-checked on 2026-10-25 from the PR contents ([07-M1.5-REVIEW.md](07-M1.5-REVIEW.md)): no real isolated Codex task has completed (the repository's own gates A to D are open and native execution is closed); 9 tests at the head of #18 fail because they need an external archive that is not in the repository (the earlier review recorded 8); the Scope A installation run recorded in the repository stopped with a custody error and its receipt is recorded as PARTIAL.
+- Re-checked on 2026-10-25 from the PR contents ([07-M1.5-REVIEW.md](07-M1.5-REVIEW.md)): no real isolated Codex task has completed (the repository's own gates A to D are open and native execution is closed); 9 tests at the head of #18 fail because they need an external archive that is not in the repository (the earlier review recorded 8); the Scope A installer's recorded run stopped on a directory-custody check and did not complete.
 
 ## 2. What changed from the original design
 
