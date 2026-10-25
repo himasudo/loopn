@@ -1,0 +1,41 @@
+# Loopn documentation
+
+Last updated: 2026-10-25.
+
+Loopn is a self-hosted control plane that runs coding-agent CLIs (Codex CLI, Claude Code) on tasks you approve, verifies the result itself, opens pull requests, and recovers safely from crashes, expired logins and exhausted quotas.
+
+## Reading order
+
+| Order | File | Read it to learn |
+| --- | --- | --- |
+| 1 | [00-PLAN.md](00-PLAN.md) | What exists now, the milestones M0 to M7, spikes, demo plan |
+| 2 | [03-HLD.md](03-HLD.md) | The architecture: components, diagrams, one task end to end |
+| 3 | [05-TOOLS.md](05-TOOLS.md) | Every tool used, how it connects, official links |
+| 4 | [01-SPEC.md](01-SPEC.md) | Requirements with IDs and acceptance criteria |
+| 5 | [02-THREAT-MODEL.md](02-THREAT-MODEL.md) | Trust zones, threats, mitigations |
+| 6 | [04-LLD.md](04-LLD.md) | Modules, tables, state transitions, algorithms, config |
+| 7 | [06-DECISIONS.md](06-DECISIONS.md) | Why each major choice was made |
+| Reference | [M1.md](M1.md) | Notes on the implemented milestone M1 |
+
+If you read only two files, read the HLD and the tools reference.
+
+## Status words
+
+| Word | Meaning |
+| --- | --- |
+| Implemented | In `main` and covered by tests |
+| Open PR | In an unmerged pull request, not reviewed for these docs |
+| Designed | Specified here, no code |
+| Spike | Open question needing a time-boxed experiment |
+
+Verified flags in the tools reference: ✔ page fetched on 2026-10-25, ○ canonical link not fetched.
+
+## Update rule
+
+A change that alters behaviour updates its doc section in the same change ([ADR-0010](06-DECISIONS.md)). Each task adds a note of at most five lines to LLD section 15. Real choices go into the decision log.
+
+## Known gaps (2026-10-25)
+
+- Open PRs #2 to #18 are described from their titles only.
+- The Codex error taxonomy (S2), egress design (S1), user namespaces on the target Ubuntu (S4), the GitHub credential for check runs (S5) and current provider terms (S6) are unresolved.
+- All Mermaid diagrams were parsed and rendered with the Mermaid CLI on 2026-10-25.

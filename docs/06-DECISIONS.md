@@ -1,0 +1,99 @@
+# Loopn decision log
+
+Last updated: 2026-10-25. Type: decisions. Related: [plan](00-PLAN.md), [HLD](03-HLD.md), [LLD](04-LLD.md), [tools](05-TOOLS.md).
+
+One log for all decisions. Each entry: context, decision, alternatives considered, consequences, status. New entries go at the end. A decision that changes gets a new entry that supersedes the old one; the old one stays.
+
+Status values: **Accepted**, **Proposed** (needs a spike or review), **Superseded by ADR-NNNN**.
+
+| ADR | Title | Status |
+| --- | --- | --- |
+| 0001 | Deterministic supervisor, models only for judgement | Accepted |
+| 0002 | Agent CLIs as adapters, with an auth-mode policy | Accepted |
+| 0003 | SQLite by default behind a store interface | Accepted |
+| 0004 | Compact run journal instead of an audit archive | Accepted |
+| 0005 | Isolation and verification are performed outside the agent | Accepted (egress design Proposed, S1) |
+| 0006 | No RAG and no MCP server in the first milestones | Accepted |
+| 0007 | Observability exports are optional and read the journal | Accepted |
+| 0008 | Mock adapter is part of the product | Accepted |
+| 0009 | Rule-based per-task routing | Accepted |
+| 0010 | Docs change in the same change as code | Accepted |
+
+## ADR-0001. Deterministic supervisor, models only for judgement
+
+- **Context.** The original design had a planner-centric supervisor. Scheduling, state changes and recovery must be reproducible and testable, and a model call there would add cost, variance and an injection path into the control logic.
+- **Decision.** The controller, scheduler, reconciler, verifier and publisher are ordinary code. A model is used only inside an agent run, or later for optional planning or judgement outside the control path.
+- **Alternatives.** An LLM supervisor that decides what to run next (rejected: not testable, not fail-closed). A hybrid with LLM routing (deferred; the journal makes it possible later).
+- **Consequences.** Behaviour is covered by unit and crash tests. Task decomposition stays with the owner or a separate planning step that produces a manifest the owner approves.
+
+## ADR-0002. Agent CLIs as adapters, with an auth-mode policy
+
+- **Context.** The owner has ChatGPT Plus and Claude Pro. Both vendors ship CLIs that run non-interactively. Using the CLIs as they are avoids rebuilding the agent loop and keeps Loopn from handling subscription tokens.
+- **Decision.** Each agent is an adapter that launches an unmodified CLI in the sandbox. Each adapter declares `auth = subscription | api_key`, `egress` hosts and `data_class`. Loopn never reads, copies, refreshes or shares subscription tokens (SEC-10). Each login lives in its own home directory visible only to that adapter.
+- **Alternatives.** Calling provider APIs directly with a custom agent loop (more work, no subscription use). Pooling several logins (rejected: terms risk, SEC-10). Hosting for other people (not planned).
+- **Consequences.** Error handling depends on what each CLI prints (spike S2). Terms for programmatic use of a plan login are tracked in SPEC OQ-1 and spike S6 and can change. API-key adapters use the same CLIs with different environment settings, so one code path covers subscriptions, keys and compatible endpoints.
+
+## ADR-0003. SQLite by default behind a store interface
+
+- **Context.** M1 uses SQLite with a single writer, WAL and full sync. It is simple and enough for one machine. Scale-out needs concurrent workers.
+- **Decision.** All persistence goes through a `Store` protocol. SQLite is the default implementation. Postgres is added in M6 behind the same protocol and the same contract tests.
+- **Alternatives.** Postgres from the start (heavier for a laptop deployment). A queue system plus a database (more moving parts than needed).
+- **Consequences.** M2 includes the split of `store.py`. SQL that only works in one engine stays inside its implementation. The per-repository exclusivity moves from a unique partial index on attempts to a `repo_locks` table that works in both.
+
+## ADR-0004. Compact run journal instead of an audit archive
+
+- **Context.** An earlier design retained extensive evidence. It costs disk space and its use case was unclear. GitHub already records pushes, PRs, review, CI results and merges.
+- **Decision.** Keep one journal: events, runs (usage and termination), verdicts and publications. Keep transcripts only for failed runs, redacted and size-capped. Do not archive full agent sessions. Use GitHub for GitHub-native evidence.
+- **Alternatives.** Full retention (cost, privacy). No journal (no recovery data, no routing statistics, no exports).
+- **Consequences.** The journal is the input for recovery, routing and observability. Its event schema is versioned (LLD 9). Investigating a past success relies on the PR and CI history in GitHub.
+
+## ADR-0005. Isolation and verification are performed outside the agent
+
+- **Context.** The agent is untrusted. It can edit tests, claim success, or try to read credentials.
+- **Decision.**
+  1. The agent runs in an unprivileged sandbox built from bubblewrap, cgroup v2 limits and an egress allowlist. No container daemon.
+  2. The agent holds no GitHub credential. Loopn alone pushes and opens PRs.
+  3. Loopn reads the workspace as data, never trusts its `.git`, and recomputes the change set against the base tree.
+  4. Tests run in a separate sandbox from the base test configuration, repeated, and the verdict is bound to base, tree, command and policy.
+  5. Loopn creates the commit. Agent commits and messages are discarded. No attribution trailers are added.
+- **Alternatives.** Docker or a similar engine (daemon and socket exposure). VMs (heavier, slower start). Trusting the agent's own sandbox only (single layer, vendor-controlled).
+- **Consequences.** Needs unprivileged user namespaces and cgroup delegation on the host (spike S4). Egress control is open (spike S1). The verifier reduces the ways to game tests but does not prove correctness, so the owner still reviews the PR.
+
+## ADR-0006. No RAG and no MCP server in the first milestones
+
+- **Context.** The agent CLIs already read, search and edit the repository. Retrieval infrastructure adds cost and an extra data path.
+- **Decision.** No vector store, no retrieval layer, and no MCP server that exposes Loopn to agents. Revisit only when a concrete retrieval failure is observed in journal data (for example agents repeatedly missing relevant files in a large repository).
+- **Alternatives.** Add RAG early for context (unproven benefit). Expose task and checkpoint tools through MCP (gives agents a channel into the control plane).
+- **Consequences.** Checkpoints are plain structured text passed in the prompt. Project-specific MCP configuration inside repositories is treated as untrusted (LLD 4.4).
+
+## ADR-0007. Observability exports are optional and read the journal
+
+- **Context.** Serving other users and bigger systems requires metrics and traces. A laptop deployment does not.
+- **Decision.** Exporters (OTLP, Prometheus) are separate modules that read the journal. Off by default. Events carry stable names, a schema version and trace ids from M2 so M5 adds no instrumentation inside the control path. Label values come from small fixed sets.
+- **Alternatives.** Instrument code directly (couples control path to exporters). Skip until needed (rejected by the owner: it must be in the plan).
+- **Consequences.** M5 is mostly an exporter and a dashboard. Cost and token data come from runs.
+
+## ADR-0008. Mock adapter is part of the product
+
+- **Context.** Scale, failure handling and observability must be demonstrable without spending model quota.
+- **Decision.** A deterministic mock adapter with named scenarios (LLD 12) ships from M2. It drives integration tests, failure demos and the M6 load test.
+- **Alternatives.** Test only against real agents (costly, non-deterministic).
+- **Consequences.** Scale claims come from mock runs and are labelled as such. Real-agent results are shown separately.
+
+## ADR-0009. Rule-based per-task routing
+
+- **Context.** The owner wants different agents for different tasks and handling of expired logins and exhausted quotas.
+- **Decision.** Routing rules in `loopn.toml` match on task kind and labels and list adapters in order. Adapter health (`ok`, `auth_expired`, `quota_exhausted`, `unavailable`) filters the list. A login or quota failure does not consume a task attempt.
+- **Alternatives.** Learned or LLM routing (needs data, hard to test). One global adapter (no fallback).
+- **Consequences.** Routing is explainable from config and journal. Statistics-based routing can be added later using the journal.
+
+## ADR-0010. Docs change in the same change as code
+
+- **Context.** Fast agent-written code left the owner without an understanding of architecture and tools.
+- **Decision.** A change that alters behaviour updates the matching doc section in the same change. Each task ends with a summary of at most five lines (what, why, tool or API, official link) that goes into LLD "Change notes" and into this log when a choice was made. CI flags changes under `loopn/` with no change under `docs/` (M2).
+- **Alternatives.** Docs after the fact (go stale). Quizzes and generated docs (rejected by the owner as impractical).
+- **Consequences.** The check is coarse; it does not prove the doc is right. Review of doc diffs stays with the owner.
+
+## Spike results
+
+None recorded yet. Add one entry per spike (S1 to S6): question, method, result, decision, date.
