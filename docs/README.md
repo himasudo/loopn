@@ -37,7 +37,7 @@ A change that alters behaviour updates its doc section in the same change ([ADR-
 
 ## Known gaps (2026-10-25)
 
-- Open PRs #2 to #18 were reviewed from their descriptions, test runs and a line-by-line read of the portable core, publisher, CI, journal, Podman protocol and cgroup modules; the worker, relay, supervisor, installer and probe modules were read at purpose level only ([07-M1.5-REVIEW.md](07-M1.5-REVIEW.md) section 12). Their tests were not run on the target Ubuntu.
+- Open PRs #2 to #18 were reviewed from their descriptions, test, coverage and `pyflakes` runs, a line-by-line read of the modules recommended for porting, and control-path or structure-level reads of the rest ([07-M1.5-REVIEW.md](07-M1.5-REVIEW.md)). Their tests were not run on the target Ubuntu.
 - Open spikes: egress design (S1), CLI error output including the Codex taxonomy (S2), observable quota (S3), unprivileged user namespaces on the target Ubuntu (S4), GitHub credentials for check runs and for merging (S5), current provider terms (S6), CLI credential-deny controls inside the sandbox (S7).
 - The GitHub merge endpoint's parameters and required token permissions were not read (OQ-9). Check-run listing and PR creation permissions were confirmed on 2026-10-25.
 - Data handling of cheap and free endpoints (OQ-7) and which open PRs are reused (OQ-8, M1.5) are open.

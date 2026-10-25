@@ -243,9 +243,8 @@ The worker creates the cgroup before launch, writes `memory.max`, `pids.max` and
 ### 5.4 Egress (spike S1)
 
 Candidates, in order of preference:
-1. A Loopn-run allowlisting proxy on a Unix socket, bind-mounted into the sandbox, with the sandbox in an empty network namespace. The CLI uses a proxy setting pointed at a local forwarder. Only hostnames in the adapter's `egress` list pass.
+1. A Loopn-run allowlisting proxy on a Unix socket, bind-mounted into the sandbox, with the sandbox in an empty network namespace. The CLI uses a proxy setting pointed at a local forwarder. Only hostnames in the adapter's `egress` list pass. Open PR #15 implements this for Codex: `client_init.py` listens on `127.0.0.1:3128` inside the sandbox and forwards to a Unix socket, `relay.py` allows only `CONNECT` to listed hosts on port 443 with a matching TLS server name and public DNS answers, and `relay_runtime.py` gives each attempt its own socket and budgets. Its host list is fixed to ChatGPT and must become per adapter ([review](07-M1.5-REVIEW.md), section 12.2).
 2. Network namespace with firewall rules to resolved addresses (fragile with CDNs).
-3. The restricted model relay from open PR #15, if review shows it fits.
 
 Acceptance: a connection to a host outside the list fails; a connection to the provider works; the agent cannot reach the proxy's control surface.
 
@@ -645,3 +644,4 @@ Short entries added with each change (see the plan, section 6). Format: date, co
 
 - 2026-10-25, docs: initial plan, spec, threat model, HLD, LLD, tools and decisions written. No code changed.
 - 2026-10-25, docs: autonomy revision. Added milestones M4 (planner, bounded repair, safe recovery) and M5 (autonomy levels, memory, optional auto-merge), renumbered old M4 to M7 as M6 to M9. ADR-0011 to ADR-0015. No code changed.
+- 2026-10-25, docs: M1.5 code-level review completed. Egress option 1 now points to PR #15's relay and bridge. M2 gains policy-driven freeze limits, `base_tree` commits and a simple CI mode. No code changed.
