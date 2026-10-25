@@ -293,7 +293,7 @@ Each external effect is an `operations` row created before the call: `PUSH` then
 | Read checks | `GET /repos/{owner}/{repo}/commits/{ref}/check-runs` | Use the pushed `head_sha`, filter by `app_id` where configured. Handle pagination |
 | Observe merge | `GET /repos/{owner}/{repo}/pulls/{number}` | Read `merged`, `merge_commit_sha`, `state` |
 
-Spike S5 decides the credential type. The GitHub documentation read for this plan lists calling the Checks API as unsupported for fine-grained personal access tokens, so a GitHub App or another credential type may be required.
+Spike S5 decides the credential type. From the endpoint pages (2026-10-25): listing check runs accepts fine-grained personal tokens with Checks (read), GitHub App tokens, and classic tokens with the `repo` scope for private repositories; creating a PR needs Pull requests (write). The merge endpoint's requirements were not read. A push-capable token may also be able to merge, so SEC-08 relies on owner-configured branch protection or rulesets, not on token scope.
 
 ### 7.4 CI decision
 

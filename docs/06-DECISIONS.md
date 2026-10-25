@@ -132,7 +132,7 @@ Status values: **Accepted**, **Proposed** (needs a spike or review), **Supersede
   2. Auto-merge is off by default and needs `auto_merge.enabled` plus the `autonomous` level. Eligibility is decided from task kind, diff paths against an allowlist, verdict, exact-head required checks and branch protection. It does not use agent- or planner-assigned labels.
   3. It uses a separate merge credential, held only by the merge module and absent from sandboxes. The push and PR credential does not gain merge rights.
 - **Alternatives.** No auto-merge (the earlier design). One credential for push, PR and merge (one leak then allows merging). GitHub's own auto-merge feature (still needs a credential that may enable it, though GitHub then enforces the merge conditions; not excluded as an implementation of step 3).
-- **Consequences.** New threat T-21 and requirement SEC-13. Spike S5 is extended to find the least-privilege merge credential and whether the merge call can require the expected head SHA (OQ-9). Nothing changes for users who leave auto-merge off.
+- **Consequences.** New threat T-21 and requirement SEC-13. A separate merge credential isolates who holds it (only the merge module); it may not differ in GitHub permissions from the push credential, so the owner's repository rules remain the real guard. Spike S5 is extended to find the least-privilege merge credential and whether the merge call can require the expected head SHA (OQ-9). Nothing changes for users who leave auto-merge off.
 
 ## ADR-0015. Autonomy milestones come before infrastructure milestones
 

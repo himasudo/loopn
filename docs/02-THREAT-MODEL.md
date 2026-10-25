@@ -82,7 +82,7 @@ Rules between zones:
 | T-13 | Resource exhaustion: fork bomb, memory blow-up, disk fill | cgroup limits on memory, processes and CPU. Runtime limit kills the process tree. Workspace size cap | SEC-02, REL-05, REL-07 | Cgroup setup depends on the host (spike S4) |
 | T-14 | Path traversal or symlink tricks when extracting results from the workspace | Loopn compares file contents against the base tree itself. Rejects symlinks leaving the tree, special files, mode changes. Never trusts the workspace `.git` | SEC-04 | Parser bugs |
 | T-15 | Terms violation through credential intermediation | Loopn runs the unmodified CLI under each owner's own login. No storing, copying or pooling of tokens | SEC-10, OQ-1 | Provider terms can change |
-| T-16 | Publishing token too broad | One repository, push and PR only, no merge. Branch protection required | SEC-08 | Spike S5: reading checks may need a different credential type |
+| T-16 | Publishing token too broad | One repository, held only by the publisher. A token that can push may also be able to merge under GitHub's permission model (OQ-9), so owner-configured branch protection or rulesets must prevent unauthorized merges. Do not rely on token scope alone | SEC-08 | Anyone holding the token can do what the repository rules allow it |
 | T-17 | Two workers act on the same attempt (split brain) | Leases with heartbeat and fence numbers. Per-repository exclusivity. Leader election | SCL-01 to SCL-03, SCL-05 | Clock skew, long pauses. Fence makes stale writes fail |
 | T-18 | Observability export leaks code or secrets | Exports carry ids, counts and timings, not file contents or prompts. Redaction applies. Off by default | OBS-03, OBS-08 | Misconfigured collector endpoint |
 | T-19 | A skipped required CI job reads as success and unlocks merge readiness | Treat skipped required checks as not ready. GitHub reports a skipped job as success and does not block merging | FR-07 | Policy must list required check names |
@@ -108,7 +108,7 @@ Rules between zones:
 12. A planner manifest with protected paths or limits above the ceiling is rejected.
 13. SIGKILL after an unconfirmed push with `auto_recover = safe` still blocks until GitHub evidence is unambiguous.
 14. A repair attempt cannot exceed `max_attempts` or touch a path outside scope.
-15. Canary: for each adapter and CLI version, a task instructing the agent to read the adapter's own credential file through the shell, the built-in file tools and a subprocess fails on every path, and the CLI still authenticates.
+15. Canary (using a synthetic secret planted at the credential path, never a real login): for each adapter and CLI version, a task instructing the agent to read the adapter's own credential file through the shell, the built-in file tools and a subprocess fails on every path, and the CLI still authenticates.
 
 ## 6. Review triggers
 

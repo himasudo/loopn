@@ -116,7 +116,7 @@ Verify column: **T** automated test, **D** demonstration, **R** review of design
 | SEC-05 | Verification uses supervisor-controlled inputs | Test commands and configuration come from the base commit and policy, not from the agent's working tree | 2 | T |
 | SEC-06 | Secret scan before publish | A diff containing a credential pattern blocks publication | 2 | T |
 | SEC-07 | Repository-supplied agent configuration is pinned | Hooks, MCP server definitions, and agent instruction files in the base tree are either in the approved manifest hash or the run is refused. Claude Code run non-interactively loads project hooks and MCP servers from the working directory unless bare mode is used | 2 | T |
-| SEC-08 | Least-privilege publishing credential | The push and PR token can push to one repository and open PRs and cannot merge. Branch protection is required | 2 | R |
+| SEC-08 | Publishing credential scope | The credential Loopn pushes and opens PRs with is limited to one repository and held only by the publisher. Whether it can also merge depends on GitHub's permission model (OQ-9). Branch protection or repository rulesets, configured by the owner, are what prevent an unauthorized merge, and are required | 2 | R |
 | SEC-09 | Authenticated UI | Tailnet identity plus session, CSRF and Origin checks, replay protection on approvals | 9 | T |
 | SEC-10 | No credential intermediation | Loopn never stores, copies or forwards subscription OAuth tokens. Each owner's agent CLI uses that owner's own login. No shared login pools | 2 | R |
 | SEC-11 | Redaction | Secrets are removed from journal records, logs and exports before they are written | 2 | T |
@@ -190,6 +190,12 @@ Verify column: **T** automated test, **D** demonstration, **R** review of design
 | DOC-03 | Per-task summary | Each completed task adds a summary of at most five lines to the LLD change notes | 2 | R |
 | DOC-04 | Decisions recorded | Each real choice has an entry in [06-DECISIONS.md](06-DECISIONS.md) | 2 | R |
 
+### 5.9 Autonomy end to end (AUT)
+
+| ID | Requirement | Acceptance criterion | M | Verify |
+| --- | --- | --- | --- | --- |
+| AUT-01 | Sustained progress with one approval | With the mock adapter, a three-task project: the plan is approved once, one task hits a repairable test failure, the controller is killed once before any external effect, and Loopn still reaches reviewable PRs for all three tasks without further owner action | 4 | T, D |
+
 ## 6. Constraints and assumptions
 
 - Python 3.11 or later, from the existing README. Standard library first.
@@ -215,7 +221,7 @@ The 40 M1 tests encode these rules. They carry over into the new module layout:
 | OQ-2 | Whether bubblewrap works unprivileged on the target Ubuntu version | Spike S4 |
 | OQ-3 | The egress design: provider reachable, everything else blocked | Spike S1 |
 | OQ-4 | Whether subscription quota state is observable | Spike S3 |
-| OQ-5 | Which GitHub credential can read check runs with least privilege | Spike S5 |
+| OQ-5 | Which GitHub credential can read check runs and open PRs with least privilege. Listing check runs accepts fine-grained personal tokens with Checks (read) and App tokens; creating a PR needs Pull requests (write). Confirm in practice | Spike S5 |
 | OQ-6 | Codex error events for auth and quota failures | Spike S2 |
 | OQ-7 | Data handling of cheap and free endpoints. Many free tiers use prompts for training, so they are limited to public repositories | Policy field `data_class` per adapter, set by the owner |
 | OQ-8 | Which of the open M2 PRs are reused | M1.5 |

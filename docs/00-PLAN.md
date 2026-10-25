@@ -69,7 +69,7 @@ For each of #2 to #18, read the diff and record a decision: keep as is, port int
 | #10 runtime bundles | `sandbox/` | Review against the bubblewrap design |
 | #11 to #13 owned jobs, worker handoff | `scheduler/`, `publish/` | Review against the lease design |
 | #14 owned native containment | `sandbox/` | Review against [ADR-0005](06-DECISIONS.md) and spike S1 |
-| #15 restricted model relay | `sandbox/egress.py` | May already solve the egress allowlist (spike S1) |
+| #15 restricted model relay | `sandbox/egress.py` | May already solve the egress allowlist (spike S1). Keep as an unactivated fallback for S1 and S7 until they are resolved, and do not delete it |
 | #16 to #18 supervised preparation, Scope A setup and recovery | installer | Likely drop. The simplified design avoids system-level installation |
 
 Nothing is deleted. Dropped branches stay in Git history. Existing partial installation state on the laptop is not touched by this work. Migrating or removing it is a separate task.
@@ -109,7 +109,7 @@ Deliverables:
 4. Hard gates versus advisory findings in the verifier ([LLD section 6](04-LLD.md)).
 5. Repair of red CI by adding a commit to the task's PR branch, without a new branch or PR ([LLD section 16.3](04-LLD.md)).
 
-Acceptance: from a goal and a mock agent, the planner produces a roadmap that passes validation; a mock `flaky_fix` scenario fails once and passes on the repair attempt; SIGKILL before publication resumes without owner action; SIGKILL after an unconfirmed push still blocks and reconciles. REL-04 is amended accordingly (see SPEC).
+Acceptance (end to end): give Loopn a small three-task project with the mock agent, approve the generated plan once, inject a repairable test failure and a controller crash, and show it reaching reviewable PRs with no further owner action. Component acceptance: from a goal and a mock agent, the planner produces a roadmap that passes validation; a mock `flaky_fix` scenario fails once and passes on the repair attempt; SIGKILL before publication resumes without owner action; SIGKILL after an unconfirmed push still blocks and reconciles. REL-04 is amended accordingly (see SPEC).
 
 ### M5. Autonomy policy and memory-informed routing
 
@@ -150,9 +150,9 @@ Each spike is a time-boxed experiment. Record the question, the method, the resu
 | --- | --- | --- | --- |
 | S1 | How does the sandbox reach the model provider and nothing else? Options: Loopn-run allowlisting proxy over a Unix socket, a network namespace with firewall rules, or the existing relay from PR #15 | M2 | Network isolation and provider access conflict. The design depends on the answer |
 | S2 | What does each CLI emit on auth failure, quota exhaustion, timeout and crash? | M2 (Codex), M3 (Claude Code) | Claude Code documents error categories in its stream. Codex's error taxonomy was not found in the docs read |
-| S3 | Can subscription quota state be observed through a supported interface? | M3 | If not, the scheduler uses only observed failures |
+| S3 | Can subscription quota state be observed through a supported interface? Both CLIs reportedly have a `/status` command that shows usage (not verified here). Whether Loopn can get reliable machine-readable quota without scraping or touching the login is open | M3 | If not, the scheduler uses only observed failures and conservative backoff |
 | S4 | Do unprivileged user namespaces work for bubblewrap on the target Ubuntu version, and what profile is needed? | M2 | Distribution policy may restrict them. Not verified |
-| S5 | Which GitHub credential can read check runs with least privilege? Extended for M5: which credential and permissions merge with least privilege, and can the merge call require the expected head SHA? | M2 (checks), M5 (merge) | The GitHub page read for this plan lists calling the Checks API as unsupported for fine-grained personal tokens. A GitHub App or a classic token may be needed |
+| S5 | Which GitHub credential can read check runs and open PRs with least privilege, and what does merging require? Partly answered from the endpoint pages on 2026-10-25: listing check runs accepts fine-grained personal tokens with Checks (read) and GitHub App tokens; creating a PR needs Pull requests (write). The merge endpoint's requirements and its expected-head guard were not read (OQ-9). A reviewer reports Contents (write) for merging, not verified here | M2 (checks), M5 (merge) | If merging needs the same permission as pushing, the push token can also merge, so the owner's repository rules, not token scope, are what prevent an unwanted merge (SEC-08) |
 | S6 | What are the current provider terms for each adapter's authentication mode? | M3 | See SPEC section 8, open questions OQ-1 |
 | S7 | Do the CLIs' own credential-deny controls (Claude Code `sandbox.credentials` and permission rules, Codex filesystem `deny` rules) block the shell, built-in file tools, hooks, MCP and subprocesses from reading the CLI's login, while the CLI still authenticates, when run inside Loopn's bubblewrap sandbox? | M2 | Documentation says the Claude sandbox covers shell commands only and warns about nested user namespaces. Codex documentation does not mention its auth file. Needs a test per CLI version |
 
