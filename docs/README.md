@@ -37,5 +37,8 @@ A change that alters behaviour updates its doc section in the same change ([ADR-
 ## Known gaps (2026-10-25)
 
 - Open PRs #2 to #18 are described from their titles only.
-- The Codex error taxonomy (S2), egress design (S1), user namespaces on the target Ubuntu (S4), the GitHub credential for check runs (S5) and current provider terms (S6) are unresolved.
+- Open spikes: egress design (S1), CLI error output including the Codex taxonomy (S2), observable quota (S3), unprivileged user namespaces on the target Ubuntu (S4), GitHub credentials for check runs and for merging (S5), current provider terms (S6), CLI credential-deny controls inside the sandbox (S7).
+- The GitHub merge endpoint's parameters and required token permissions were not read (OQ-9).
+- Data handling of cheap and free endpoints (OQ-7) and which open PRs are reused (OQ-8, M1.5) are open.
+- Rows marked ○ in the tools reference link to pages that were not fetched.
 - All Mermaid diagrams were parsed and rendered with the Mermaid CLI on 2026-10-25.
