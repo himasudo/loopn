@@ -156,9 +156,10 @@ Status values: **Accepted**, **Proposed** (needs a spike or review), **Supersede
   1. bubblewrap plus cgroup v2 in the controller's tree.
   2. Rootless Podman and a separate worker UID (the existing stack).
   3. Hybrid: define a sandbox backend interface, build bubblewrap first, add the Podman and worker backend for the M8 worker pool.
+- **Environments.** The owner's test VM (Ubuntu Server 24.04, rootless Podman, cgroup v2, AppArmor, with bubblewrap explored) and development VM can evaluate both mechanisms side by side. See the plan, section 4.1.
 - **Recommendation.** Option 3. The portable parts (source freezing, publication, CI, the Codex contract) do not depend on the choice, so they can be ported now. The stronger boundary stays available for workers.
 - **Status.** Proposed. Depends on S4 (bubblewrap on the target Ubuntu), S1 (egress) and S7 (credential protection). Needs the owner's decision.
 
 ## Spike results
 
-None recorded yet. Add one entry per spike (S1 to S6): question, method, result, decision, date.
+None recorded yet. Add one entry per spike (S1 to S7): question, method, environment (with OS and CLI versions), result, decision, date.

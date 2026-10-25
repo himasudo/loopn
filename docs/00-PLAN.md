@@ -55,7 +55,7 @@ Order is fixed up to M5. M6 and M7 can swap. M4 and M5 come before the infrastru
 
 ### M0. Docs and spikes
 
-Deliverables: these documents, plus a written result for each spike in section 4.
+Deliverables: these documents, plus a written result for each spike in section 4, produced by one consolidated harness that runs on the environments in section 4.1 and writes one report that names the environment for each result.
 Acceptance: every requirement in [01-SPEC.md](01-SPEC.md) has an ID, an acceptance criterion and a milestone. Every tool in [05-TOOLS.md](05-TOOLS.md) has an official link and a verified flag.
 
 ### M1.5. Review of the open PR chain
@@ -159,6 +159,26 @@ Each spike is a time-boxed experiment. Record the question, the method, the resu
 | S5 | Which GitHub credential can read check runs and open PRs with least privilege, and what does merging require? Partly answered from the endpoint pages on 2026-10-25: listing check runs accepts fine-grained personal tokens with Checks (read) and GitHub App tokens; creating a PR needs Pull requests (write). The merge endpoint's requirements and its expected-head guard were not read (OQ-9). A reviewer reports Contents (write) for merging, not verified here | M2 (checks), M5 (merge) | If merging needs the same permission as pushing, the push token can also merge, so the owner's repository rules, not token scope, are what prevent an unwanted merge (SEC-08) |
 | S6 | What are the current provider terms for each adapter's authentication mode? | M3 | See SPEC section 8, open questions OQ-1 |
 | S7 | Do the CLIs' own credential-deny controls (Claude Code `sandbox.credentials` and permission rules, Codex filesystem `deny` rules) block the shell, built-in file tools, hooks, MCP and subprocesses from reading the CLI's login, while the CLI still authenticates, when run inside Loopn's bubblewrap sandbox? | M2 | Documentation says the Claude sandbox covers shell commands only and warns about nested user namespaces. Codex documentation does not mention its auth file. Needs a test per CLI version |
+
+## 4.1 Engineering and validation environments
+
+These are the owner's current engineering infrastructure. They are not limits on what Loopn supports: local SQLite, PostgreSQL server and multi-worker deployments all remain product targets. Facts below come from the owner's account; none was checked from this workspace, which has no access to the VMs or the laptop.
+
+| Environment | Role | Rules |
+| --- | --- | --- |
+| Owner's Ubuntu laptop | Daily machine. Holds the protected partial Scope A installation, its receipt and staged resources | Do not modify. No installer retry, system configuration change, artifact removal or privileged operation without separate approval |
+| `loopn-ubuntu-dev` (KVM/libvirt guest) | Implementation, debugging, experiments, rehearsals | Holds retained Phase 2 fixtures, OCI artifacts and worker storage under `/var/lib/loopn-dev-a`. An earlier run stopped at `DEV_POOL_RETENTION_LIMIT`, a configured 1 GiB fixture allowance (not a full disk). Do not delete existing evidence to make room |
+| `loopn-ubuntu-test` (KVM/libvirt guest) | Independent integration, containment, security and recovery validation | Ubuntu Server 24.04 with cgroup v2, rootless Podman, crun, subordinate ID helpers and AppArmor. Bubblewrap was also explored. Keep separate from development. Need not run continuously |
+
+Rules for experiments (spikes S1, S2, S4, S7 and later acceptance):
+1. Do not start, reset, delete or reconfigure either VM without the owner's approval.
+2. Use synthetic credentials for negative security tests. Never print, copy or export real login material.
+3. Record the environment that produced each result (laptop, dev VM, test VM, cloud workspace, CI) with the OS and CLI versions.
+4. A passing VM experiment is not proof that a deployment is secure or production-ready.
+5. Prefer one consolidated harness that runs related checks and writes one reviewable report, not repeated manual commands. It is an M0 deliverable for the spikes.
+6. For S1, S4 and S7, evaluate the existing containment mechanisms (Podman and the PR stack's probes) against the bubblewrap design on these VMs before choosing (ADR-0017).
+
+Environment assumptions to verify before relying on them: the dev VM's current address and state, whether the test VM still matches the described configuration, the effect of Ubuntu 24.04's AppArmor policy on unprivileged user namespaces for bubblewrap (S4; I believe 24.04 restricts them by default, which I have not verified), and whether the 1 GiB retention allowance applies to new tests.
 
 ## 5. Demonstration plan (free or cheap)
 
