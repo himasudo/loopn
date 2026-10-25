@@ -508,7 +508,7 @@ Rows in [HLD section 10](03-HLD.md) say what happens. This table says where each
 
 ## 14. Test strategy
 
-- **Environment label**: every recorded test or spike result names the environment that produced it (cloud workspace, CI, laptop, `loopn-ubuntu-dev`, `loopn-ubuntu-test`) with OS and CLI versions. Sandbox, cgroup and recovery tests run on the test VM, not the development VM. See the plan, section 4.1.
+- **Environment label**: every recorded test or spike result names the environment that produced it (for example cloud workspace, CI, developer machine, validation host) with OS, kernel, CLI versions and Loopn revision. Sandbox, cgroup and recovery claims are validated in an environment separate from the one used to develop them. See the plan, section 4.1.
 - **Unit**: pure logic (manifest validation, transitions, router, redaction, scope, CI decision). Fast, no I/O.
 - **Store contract tests**: one suite run against SQLite and, from M8, Postgres, through the `Store` protocol.
 - **Integration**: controller + worker + mock adapter + local bare Git remote + fake GitHub HTTP server. Runs in CI.

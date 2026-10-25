@@ -15,7 +15,7 @@ Status words used in all docs:
 
 - `main` contains milestone M1 only (PR #1, merged): `loopn/store.py` (523 lines, one `Controller` class over SQLite) and `tests/test_store.py`. [docs/M1.md](M1.md) records 40 tests passing on 2026-10-17. They were not re-run for this plan.
 - PRs #2 to #18 are open (about 32,000 added lines). They form one stack: #2 targets `main`, and each later PR targets the branch of the one before it. #18 is a draft. Their titles cover source freezing, exact CI binding, a publication journal, a verifier and publisher, owned containment, a restricted model relay, and Ubuntu setup and recovery ("Scope A"). Titles were read through the GitHub API. The code was not reviewed.
-- Re-checked on 2026-10-25 from the PR contents ([07-M1.5-REVIEW.md](07-M1.5-REVIEW.md)): no real isolated Codex task has completed (the repository's own gates A to D are open and native execution is closed); 9 tests at the head of #18 fail because they need an external archive that is not in the repository (the earlier review recorded 8); the Scope A installation stopped with a custody error and its original receipt is recorded as PARTIAL. System-level changes on the laptop were not inspected here.
+- Re-checked on 2026-10-25 from the PR contents ([07-M1.5-REVIEW.md](07-M1.5-REVIEW.md)): no real isolated Codex task has completed (the repository's own gates A to D are open and native execution is closed); 9 tests at the head of #18 fail because they need an external archive that is not in the repository (the earlier review recorded 8); the Scope A installation run recorded in the repository stopped with a custody error and its receipt is recorded as PARTIAL.
 
 ## 2. What changed from the original design
 
@@ -55,7 +55,7 @@ Order is fixed up to M5. M6 and M7 can swap. M4 and M5 come before the infrastru
 
 ### M0. Docs and spikes
 
-Deliverables: these documents, plus a written result for each spike in section 4, produced by one consolidated harness that runs on the environments in section 4.1 and writes one report that names the environment for each result.
+Deliverables: these documents, plus a written result for each spike in section 4, produced by one consolidated harness (section 4.1) that writes one report naming the environment for each result.
 Acceptance: every requirement in [01-SPEC.md](01-SPEC.md) has an ID, an acceptance criterion and a milestone. Every tool in [05-TOOLS.md](05-TOOLS.md) has an official link and a verified flag.
 
 ### M1.5. Review of the open PR chain
@@ -74,7 +74,7 @@ Recommendation summary (keep, port, rewrite, park, drop):
 | #12 worker transport | Park for M8. Port the source read-back check |
 | #6 gap probes, #8 startup preflight | Park. Their recorded results are evidence for S4 and S7 |
 | #15 model relay | Keep as an unactivated fallback for S1 and S7 |
-| #16 supervisor and acceptance driver, #17 and #18 Scope A installer and recovery | Drop from the product and freeze. Keep the documents as evidence. Do not touch the laptop state |
+| #16 supervisor and acceptance driver, #17 and #18 Scope A installer and recovery | Drop from the product and freeze. Keep the documents as evidence |
 
 Open decision: sandbox mechanism (bubblewrap in the controller tree, rootless Podman with a separate worker, or a hybrid behind an interface), [ADR-0017](06-DECISIONS.md). Nothing is deleted. Dropped branches stay in Git history.
 
@@ -160,25 +160,18 @@ Each spike is a time-boxed experiment. Record the question, the method, the resu
 | S6 | What are the current provider terms for each adapter's authentication mode? | M3 | See SPEC section 8, open questions OQ-1 |
 | S7 | Do the CLIs' own credential-deny controls (Claude Code `sandbox.credentials` and permission rules, Codex filesystem `deny` rules) block the shell, built-in file tools, hooks, MCP and subprocesses from reading the CLI's login, while the CLI still authenticates, when run inside Loopn's bubblewrap sandbox? | M2 | Documentation says the Claude sandbox covers shell commands only and warns about nested user namespaces. Codex documentation does not mention its auth file. Needs a test per CLI version |
 
-## 4.1 Engineering and validation environments
+## 4.1 Experiment and validation rules
 
-These are the owner's current engineering infrastructure. They are not limits on what Loopn supports: local SQLite, PostgreSQL server and multi-worker deployments all remain product targets. Facts below come from the owner's account; none was checked from this workspace, which has no access to the VMs or the laptop.
+These rules apply to every spike and later acceptance test, on any host (developer machine, virtual machine, server, CI).
 
-| Environment | Role | Rules |
-| --- | --- | --- |
-| Owner's Ubuntu laptop | Daily machine. Holds the protected partial Scope A installation, its receipt and staged resources | Do not modify. No installer retry, system configuration change, artifact removal or privileged operation without separate approval |
-| `loopn-ubuntu-dev` (KVM/libvirt guest) | Implementation, debugging, experiments, rehearsals | Holds retained Phase 2 fixtures, OCI artifacts and worker storage under `/var/lib/loopn-dev-a`. An earlier run stopped at `DEV_POOL_RETENTION_LIMIT`, a configured 1 GiB fixture allowance (not a full disk). Do not delete existing evidence to make room |
-| `loopn-ubuntu-test` (KVM/libvirt guest) | Independent integration, containment, security and recovery validation | Ubuntu Server 24.04 with cgroup v2, rootless Podman, crun, subordinate ID helpers and AppArmor. Bubblewrap was also explored. Keep separate from development. Need not run continuously |
+1. Use synthetic credentials for negative security tests. Never print, copy or export real login material.
+2. Record the environment, revision and outcome of each experiment: OS, kernel, CLI versions, Loopn revision, commands run, results and remaining limitations.
+3. Security and engineering claims need independent validation: a result produced while developing a change does not by itself count as validation of that change. Validation uses a separate environment and separate artifacts.
+4. A passing experiment is not proof that a deployment is secure or production-ready.
+5. Prefer one consolidated, idempotent harness that runs related checks and writes one reviewable report, not repeated manual diagnostics. The harness is an M0 deliverable for the spikes.
+6. For S1, S4 and S7, evaluate the existing containment mechanisms (Podman and the PR stack's probes) against the bubblewrap design before choosing (ADR-0017).
 
-Rules for experiments (spikes S1, S2, S4, S7 and later acceptance):
-1. Do not start, reset, delete or reconfigure either VM without the owner's approval.
-2. Use synthetic credentials for negative security tests. Never print, copy or export real login material.
-3. Record the environment that produced each result (laptop, dev VM, test VM, cloud workspace, CI) with the OS and CLI versions.
-4. A passing VM experiment is not proof that a deployment is secure or production-ready.
-5. Prefer one consolidated harness that runs related checks and writes one reviewable report, not repeated manual commands. It is an M0 deliverable for the spikes.
-6. For S1, S4 and S7, evaluate the existing containment mechanisms (Podman and the PR stack's probes) against the bubblewrap design on these VMs before choosing (ADR-0017).
-
-Environment assumptions to verify before relying on them: the dev VM's current address and state, whether the test VM still matches the described configuration, the effect of Ubuntu 24.04's AppArmor policy on unprivileged user namespaces for bubblewrap (S4; I believe 24.04 restricts them by default, which I have not verified), and whether the 1 GiB retention allowance applies to new tests.
+Assumption to verify before relying on it: the effect of Ubuntu 24.04's AppArmor policy on unprivileged user namespaces for bubblewrap (S4). I believe 24.04 restricts them by default, which I have not verified.
 
 ## 5. Demonstration plan (free or cheap)
 
