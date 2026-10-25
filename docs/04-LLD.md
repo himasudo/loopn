@@ -207,6 +207,19 @@ Before an agent starts, the workspace builder:
 
 Default: `strip` hooks and MCP definitions, keep instruction files. A project may choose `pin`.
 
+### 4.5 Protecting the adapter's own login from model-directed tools (SEC-16)
+
+The outer sandbox (section 5) hides other adapters' logins and the owner's home. The CLI and the tools the model directs run in the same outer sandbox, so hiding the adapter's own login from the tools needs the CLI's own controls ([ADR-0016](06-DECISIONS.md)). Loopn writes these settings itself, outside the repository, so repository settings cannot weaken them (see 4.4).
+
+| CLI | Control (from official docs, checked 2026-10-25) | Gap noted in the docs |
+| --- | --- | --- |
+| Claude Code | `sandbox.credentials`: entries with `mode: deny` for files (reads denied inside the sandbox) and environment variables (unset before each sandboxed command). `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` strips credentials from all subprocesses | The sandbox covers shell commands only. File tools, MCP servers and hooks run outside it, so the Read tool needs permission rules. There is no built-in deny list, and the docs say the default still allows reading credential files. Protected paths deny writes to `.credentials.json`, but reads are not stated as blocked. `allowNestedUserNamespaces` and `enableWeakerNestedSandbox` weaken the guarantees |
+| Codex | Permission profiles with `deny` for paths and glob patterns, documented as deny-read rules | The permissions page does not mention `auth.json` or `CODEX_HOME`, or environment variable filtering. Globs are snapshotted at process start |
+
+Loopn's configuration for each adapter lists the login file paths and secret environment variables to deny, hides hooks and MCP (4.4), and refuses to start the adapter if the canary test (threat model section 5, item 15) failed for that CLI version.
+
+Optional defense in depth (not required): scanning diffs and logs for the exact login value. It would require Loopn to read the login, which conflicts with the spirit of SEC-10, so it is only acceptable if Loopn keeps a hash and length, never the value. It is not relied on, since encoding or splitting a token defeats exact matching. Sending a login to the provider as prompt content is also not harmless: the content may be retained or logged differently from authentication headers.
+
 ## 5. Sandbox (**Designed**; containment code exists in open PRs, unreviewed)
 
 ### 5.1 Layout

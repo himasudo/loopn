@@ -124,6 +124,7 @@ Verify column: **T** automated test, **D** demonstration, **R** review of design
 | SEC-13 | Separate merge credential | Auto-merge uses its own token, scoped to one repository, held only by the merge module, absent from every sandbox environment, and unused when auto-merge is disabled | 5 | T, R |
 | SEC-14 | Planner output is untrusted | Generated manifests are validated, bounded by policy ceilings and approved by the owner by hash. Auto-merge eligibility is decided from diff paths and policy, not from labels in the manifest | 4 | T |
 | SEC-15 | Stored memory is untrusted input | Memory text is rendered into prompts as quoted data, size-capped and redacted. Agent-origin records are labelled unverified | 5 | T |
+| SEC-16 | Model-directed tools cannot read adapter credentials | For each adapter and pinned CLI version, shell commands, built-in file tools and subprocesses started by the agent cannot read the adapter's login files or secret-bearing environment variables, while the CLI itself still authenticates. Proven by a canary test per tool path. Unsandboxed execution or permission escalation cannot bypass it | 2 | T |
 
 ### 5.3 Reliability (REL)
 
@@ -219,3 +220,4 @@ The 40 M1 tests encode these rules. They carry over into the new module layout:
 | OQ-7 | Data handling of cheap and free endpoints. Many free tiers use prompts for training, so they are limited to public repositories | Policy field `data_class` per adapter, set by the owner |
 | OQ-8 | Which of the open M2 PRs are reused | M1.5 |
 | OQ-9 | Which credential type and permissions allow merging with least privilege, and whether the GitHub merge endpoint can require the expected head SHA | Spike S5 (extended) |
+| OQ-10 | Whether each CLI's own credential-deny controls work when the CLI runs inside Loopn's bubblewrap sandbox (nested user namespaces, `/proc`), and which tool paths they cover | Spike S7 |

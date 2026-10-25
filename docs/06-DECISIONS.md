@@ -23,6 +23,7 @@ Status values: **Accepted**, **Proposed** (needs a spike or review), **Supersede
 | 0013 | Memory-informed routing from the journal, no vector store | Accepted |
 | 0014 | Autonomy levels and optional auto-merge with a separate credential | Accepted |
 | 0015 | Autonomy milestones come before infrastructure milestones | Accepted |
+| 0016 | Protect the adapter's own login with the CLIs' deny-read controls, verified by canary tests | Proposed (spike S7) |
 
 ## ADR-0001. Deterministic supervisor, models only for judgement
 
@@ -139,6 +140,13 @@ Status values: **Accepted**, **Proposed** (needs a spike or review), **Supersede
 - **Decision.** New M4 (planner, bounded repair, safe recovery) and M5 (autonomy levels, memory-informed routing, optional auto-merge) come right after M3. API-key adapters, observability, scale-out and the mobile UI become M6 to M9. They stay in the plan and in the spec with their acceptance criteria. Only their order changed.
 - **Alternatives.** Keep the original order. Drop the infrastructure milestones (rejected by the owner).
 - **Consequences.** Demonstrating scale and observability comes later but is still required. Milestone numbers M4 to M7 in earlier notes now read M6 to M9.
+
+## ADR-0016. Protect the adapter's own login with the CLIs' deny-read controls, verified by canary tests
+
+- **Context.** The CLI must read its login, and the agent's tools run alongside it. The first design accepted this risk for subscription logins and relied on egress limits and scanning. An independent review pointed out that both vendors document controls that deny model-directed tools access to credential files, and that preventing the read is stronger than detecting a leak. Reading the documentation confirmed the controls exist but are partial.
+- **Decision.** Use each CLI's own controls (Claude Code `sandbox.credentials` plus permission rules for file tools, Codex filesystem `deny` rules) to deny reads of the adapter's login files and secret environment variables to model-directed tools. Require a canary test per tool path and per CLI version, and refuse to start an adapter whose canary fails. Keep egress limits, secret scanning and redaction as further layers. Exact-value scanning is optional and must not make Loopn retain a login value.
+- **Alternatives.** Accept the exposure (the first design). A credential-holding relay (conflicts with SEC-10 and provider terms; remains the fallback if S7 shows the native controls are insufficient inside the outer sandbox).
+- **Consequences.** Adds SEC-16 and spike S7. Depends on vendor controls that can change and on nested-sandbox behaviour that is not yet tested. Status stays Proposed until S7 is recorded.
 
 ## Spike results
 

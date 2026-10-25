@@ -93,7 +93,7 @@ Acceptance criteria:
 - Integration test on the mock adapter: approval to merged PR against a local bare Git remote and a fake GitHub server. Runs in CI.
 - Real run: one task through one real adapter on a throwaway public GitHub repository. A PR is opened, the required check is observed on the exact head SHA, the owner merges, the task becomes COMPLETED.
 - SIGKILL at every pipeline stage leaves no duplicate push or PR (SPEC REL-01).
-- Escape tests pass: reading another adapter's credential directory, reaching a non-allowlisted host, writing a protected path, forking without limit.
+- Escape tests pass: reading the adapter's own credential file through each tool path (shell, file tools, subprocess), reading another adapter's credential directory, reaching a non-allowlisted host, writing a protected path, forking without limit.
 
 ### M3. Routing, second adapter, adapter state, checkpoints
 
@@ -154,6 +154,7 @@ Each spike is a time-boxed experiment. Record the question, the method, the resu
 | S4 | Do unprivileged user namespaces work for bubblewrap on the target Ubuntu version, and what profile is needed? | M2 | Distribution policy may restrict them. Not verified |
 | S5 | Which GitHub credential can read check runs with least privilege? Extended for M5: which credential and permissions merge with least privilege, and can the merge call require the expected head SHA? | M2 (checks), M5 (merge) | The GitHub page read for this plan lists calling the Checks API as unsupported for fine-grained personal tokens. A GitHub App or a classic token may be needed |
 | S6 | What are the current provider terms for each adapter's authentication mode? | M3 | See SPEC section 8, open questions OQ-1 |
+| S7 | Do the CLIs' own credential-deny controls (Claude Code `sandbox.credentials` and permission rules, Codex filesystem `deny` rules) block the shell, built-in file tools, hooks, MCP and subprocesses from reading the CLI's login, while the CLI still authenticates, when run inside Loopn's bubblewrap sandbox? | M2 | Documentation says the Claude sandbox covers shell commands only and warns about nested user namespaces. Codex documentation does not mention its auth file. Needs a test per CLI version |
 
 ## 5. Demonstration plan (free or cheap)
 
