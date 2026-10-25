@@ -107,6 +107,7 @@ Deliverables:
 2. **Bounded repair.** When verification fails with a fixable reason (failed tests, advisory findings above threshold), the task gets another attempt that receives the verifier's observed failure as feedback. Attempts stay within `max_attempts`. After the last attempt the task is BLOCKED and the owner is told why (ADR-0012, [LLD section 16](04-LLD.md)).
 3. **Automatic safe recovery.** After a restart, tasks whose attempt stopped before any external effect and whose operations are all CONFIRMED resume from the recorded stage or start a new attempt without owner action. Tasks with an UNKNOWN operation stay blocked until the reconciler confirms GitHub state ([LLD section 16](04-LLD.md)).
 4. Hard gates versus advisory findings in the verifier ([LLD section 6](04-LLD.md)).
+5. Repair of red CI by adding a commit to the task's PR branch, without a new branch or PR ([LLD section 16.3](04-LLD.md)).
 
 Acceptance: from a goal and a mock agent, the planner produces a roadmap that passes validation; a mock `flaky_fix` scenario fails once and passes on the repair attempt; SIGKILL before publication resumes without owner action; SIGKILL after an unconfirmed push still blocks and reconciles. REL-04 is amended accordingly (see SPEC).
 

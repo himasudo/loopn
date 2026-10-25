@@ -113,6 +113,7 @@ Status values: **Accepted**, **Proposed** (needs a spike or review), **Supersede
   1. A repairable verification failure gets another attempt that receives verifier-observed feedback, starting from the base plus the previous candidate tree. Repairs consume approved attempts, so the owner's bound holds. Hard-gate failures are not repaired.
   2. With `auto_recover = safe`, an interrupted attempt resumes without the owner when no external effect can have happened, or when GitHub evidence resolves an uncertain operation unambiguously. Everything else stays blocked. Crash loops are bounded.
 - **Alternatives.** Unlimited repair (unbounded cost and gaming surface). Always manual recovery (the earlier design, kept as the default setting).
+  3. A repair of red CI adds a commit to the existing PR branch as a fast-forward push. It does not open a new branch or PR per fix, so one task keeps one PR and one review history.
 - **Consequences.** REL-04 is amended. The `stage` column becomes required. Feedback is derived from agent-influenced output and is passed as quoted data (T-22, T-24).
 
 ## ADR-0013. Memory-informed routing from the journal, no vector store

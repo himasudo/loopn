@@ -254,7 +254,7 @@ Everything in this pipeline runs on files Loopn read itself. It never uses the w
 | Scope violation | Scope check | Task BLOCKED with the paths listed |
 | Tests fail | Verifier | Repairable: a new attempt with observed failure feedback while attempts remain (M4). Otherwise task BLOCKED with the failure summary in the checkpoint |
 | Non-deterministic tests | Repeated runs differ | Task BLOCKED with reason `nondeterministic` |
-| CI red | Check conclusion | Task BLOCKED with the failing check names |
+| CI red | Check conclusion | Repairable while attempts remain (M4): a repair attempt adds a commit to the task's PR branch. Otherwise task BLOCKED with the failing check names |
 | PR closed unmerged | PR state | Task BLOCKED with reason `pr_closed` |
 | Worker disappears (M8) | Lease expiry | Same as controller crash for that attempt only |
 | Budget reached (M6) | Usage tracking | Process stopped. Attempt FAILED with reason `budget_exceeded` |

@@ -533,7 +533,7 @@ Failure classes after verification:
 | `secret_found` | no | Blocks. The diff is not shown to a model again |
 | `nondeterministic` | no | Blocks |
 | `timeout`, `resource_limit`, `budget_exceeded` | no | Blocks or follows adapter rules |
-| `ci_red` | not in M4 | After publication. Needs pushing to an existing PR. Blocks for now |
+| `ci_red` | yes (M4) | After publication. Feedback is the failing check names and, where the check API provides it, an output summary. Handled by section 16.3 |
 
 Rules:
 - A repair is a new attempt of the same task. It consumes one of the approved `max_attempts`. So repairs are at most `max_attempts - 1` and can never exceed what the owner approved.
@@ -542,6 +542,15 @@ Rules:
 - The `repairs` table links the failed attempt to its repair attempt with the failure class and feedback hash.
 - The same hard gates apply to every repair attempt. A repair cannot widen scope.
 - After the last attempt the task is BLOCKED with the class and the last feedback, and the owner is notified.
+
+### 16.3 Repair after publication (CI red)
+
+A repair of a red CI result stays on the same PR branch. No new branch or PR is created ([ADR-0012](06-DECISIONS.md)).
+1. The repair attempt starts from the verified tree currently at the branch head, goes through the same sandbox, verification and hard gates, and uses one of the approved attempts.
+2. Loopn commits the new verified tree on top of the current head (supervisor-built, same authorship rules) and pushes it as a fast-forward. It never force-pushes. A rejected push (the branch moved) is not retried blindly: the reconciler reads the branch head first.
+3. The operation key is `sha256(attempt_id, PUSH, tree_hash)`, as for the first push. After a crash the reconciler asks GitHub whether the branch head equals the expected new commit (confirm) or the previous head (retry once under the same key). Anything else blocks.
+4. CI binding moves to the new head SHA. Check runs on the old head no longer count. The publication record keeps the list of head SHAs, newest last.
+5. Auto-merge (section 17.3) considers only the newest head.
 
 ### 16.2 Automatic recovery
 
