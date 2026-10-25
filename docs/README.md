@@ -8,7 +8,7 @@ Loopn is a self-hosted control plane that runs coding-agent CLIs (Codex CLI, Cla
 
 | Order | File | Read it to learn |
 | --- | --- | --- |
-| 1 | [00-PLAN.md](00-PLAN.md) | What exists now, the milestones M0 to M7, spikes, demo plan |
+| 1 | [00-PLAN.md](00-PLAN.md) | What exists now, the milestones M0 to M9, spikes, demo plan |
 | 2 | [03-HLD.md](03-HLD.md) | The architecture: components, diagrams, one task end to end |
 | 3 | [05-TOOLS.md](05-TOOLS.md) | Every tool used, how it connects, official links |
 | 4 | [01-SPEC.md](01-SPEC.md) | Requirements with IDs and acceptance criteria |
@@ -32,7 +32,7 @@ Verified flags in the tools reference: ✔ page fetched on 2026-10-25, ○ canon
 
 ## Update rule
 
-A change that alters behaviour updates its doc section in the same change ([ADR-0010](06-DECISIONS.md)). Each task adds a note of at most five lines to LLD section 15. Real choices go into the decision log.
+A change that alters behaviour updates its doc section in the same change ([ADR-0010](06-DECISIONS.md)). Each task adds a note of at most five lines to LLD section 19. Real choices go into the decision log.
 
 ## Known gaps (2026-10-25)
 

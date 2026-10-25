@@ -16,7 +16,7 @@ Re-check a ✔ row when you upgrade the tool. CLI flags change.
 flowchart TB
     subgraph HOST["Host (laptop or server)"]
         PY["Python 3.11+ control plane"]
-        DB[("SQLite, or Postgres in M6")]
+        DB[("SQLite, or Postgres in M8")]
         BW["bubblewrap"]
         CG["cgroup v2"]
         subgraph SB["Sandbox"]
@@ -68,8 +68,8 @@ Reading it: Python is the control plane. It uses SQLite for state, git for trees
 | --- | --- | --- | --- | --- | --- |
 | SQLite | Default store, M1 onward | LLD 2, 3 | Single writer. `PRAGMA journal_mode=WAL`, `synchronous=FULL`. `BEGIN IMMEDIATE` for write transactions. Online backup API for consistent snapshots | [Backup API](https://www.sqlite.org/backup.html), [WAL](https://www.sqlite.org/wal.html) | ✔ backup (WAL read through a mirror of the same text; canonical link not fetched) |
 | Python `sqlite3` | Access from Python | store | `isolation_level=None` with explicit `BEGIN IMMEDIATE`, as in M1 | [sqlite3](https://docs.python.org/3/library/sqlite3.html) | ○ |
-| PostgreSQL | Store for M6 | LLD 8.3 | `SELECT ... FOR UPDATE SKIP LOCKED` to claim rows without blocking on rows other workers hold. Advisory locks for leader election are a candidate (not verified) | [SELECT: The Locking Clause](https://www.postgresql.org/docs/current/sql-select.html), [Advisory locks](https://www.postgresql.org/docs/current/explicit-locking.html#ADVISORY-LOCKS) | ✔ SELECT. ○ advisory locks |
-| psycopg | Postgres driver (M6) | store/postgres | Not selected yet | [psycopg 3 docs](https://www.psycopg.org/psycopg3/docs/) | ○ |
+| PostgreSQL | Store for M8 | LLD 8.3 | `SELECT ... FOR UPDATE SKIP LOCKED` to claim rows without blocking on rows other workers hold. Advisory locks for leader election are a candidate (not verified) | [SELECT: The Locking Clause](https://www.postgresql.org/docs/current/sql-select.html), [Advisory locks](https://www.postgresql.org/docs/current/explicit-locking.html#ADVISORY-LOCKS) | ✔ SELECT. ○ advisory locks |
+| psycopg | Postgres driver (M8) | store/postgres | Not selected yet | [psycopg 3 docs](https://www.psycopg.org/psycopg3/docs/) | ○ |
 
 ## 5. GitHub
 
@@ -88,11 +88,11 @@ Reading it: Python is the control plane. It uses SQLite for state, git for trees
 
 | Tool | Role | Used where | Key usage | Official docs | Verified |
 | --- | --- | --- | --- | --- | --- |
-| OpenTelemetry Python SDK and OTLP exporters | Traces and metrics export (M5) | LLD 10.2 | OTLP exporters over gRPC or HTTP. Endpoint is configuration | [Python exporters](https://opentelemetry.io/docs/languages/python/exporters/) | ✔ |
-| OpenTelemetry Collector | Receives OTLP and forwards | M5 demo | Optional component in the compose profile | [Collector](https://opentelemetry.io/docs/collector/) | ○ |
-| `prometheus_client` | `/metrics` endpoint (M5) | LLD 10.2 | Custom collector that reads the journal at scrape time | [client_python](https://github.com/prometheus/client_python) | ✔ (README via mirrors) |
-| Prometheus | Scrapes and stores metrics | M5 demo | Scrape config pointing at the local endpoint | [Prometheus docs](https://prometheus.io/docs/introduction/overview/) | ○ |
-| Grafana | Dashboards | M5 demo | Provisioned datasource and a dashboard JSON | [Grafana docs](https://grafana.com/docs/grafana/latest/) | ○ |
+| OpenTelemetry Python SDK and OTLP exporters | Traces and metrics export (M7) | LLD 10.2 | OTLP exporters over gRPC or HTTP. Endpoint is configuration | [Python exporters](https://opentelemetry.io/docs/languages/python/exporters/) | ✔ |
+| OpenTelemetry Collector | Receives OTLP and forwards | M7 demo | Optional component in the compose profile | [Collector](https://opentelemetry.io/docs/collector/) | ○ |
+| `prometheus_client` | `/metrics` endpoint (M7) | LLD 10.2 | Custom collector that reads the journal at scrape time | [client_python](https://github.com/prometheus/client_python) | ✔ (README via mirrors) |
+| Prometheus | Scrapes and stores metrics | M7 demo | Scrape config pointing at the local endpoint | [Prometheus docs](https://prometheus.io/docs/introduction/overview/) | ○ |
+| Grafana | Dashboards | M7 demo | Provisioned datasource and a dashboard JSON | [Grafana docs](https://grafana.com/docs/grafana/latest/) | ○ |
 
 ## 7. Access and UI
 
@@ -100,7 +100,7 @@ Reading it: Python is the control plane. It uses SQLite for state, git for trees
 | --- | --- | --- | --- | --- | --- |
 | Tailscale Serve | Expose the localhost UI to the tailnet only | HLD 13, T-11 | Serve proxies to a local port. Requests carry identity headers that the backend can read when it only listens on localhost | [Tailscale Serve](https://tailscale.com/kb/1312/serve) | ✔ |
 | Python standard library | `tomllib` (config), `sqlite3`, `hashlib`, `json`, `subprocess`, `fcntl` | throughout | `tomllib` is read-only, which fits config | [tomllib](https://docs.python.org/3/library/tomllib.html) | ○ |
-| Web framework | UI and API (M7) | LLD 1 | Not selected. Decide in M7 and record in the decision log | n/a | Open |
+| Web framework | UI and API (M9) | LLD 1 | Not selected. Decide in M9 and record in the decision log | n/a | Open |
 | Secret scanner | Diff scan for credentials (LLD 6 step 4) | verify/scan | Not selected. Candidates are an established open-source scanner or a small built-in pattern set. Decide in M2 | n/a | Open |
 
 ## 8. Development and CI tooling

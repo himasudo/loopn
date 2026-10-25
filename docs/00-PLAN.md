@@ -24,13 +24,14 @@ Status words used in all docs:
 | Agent | Codex only | Agent-neutral. Codex CLI, Claude Code CLI, API-key providers, and a mock adapter |
 | Supervisor | Planner-centric | Deterministic controller. A model is called only for planning or judgement |
 | Audit | Extensive retained evidence | One compact run journal. GitHub keeps GitHub-native evidence. See [ADR-0004](06-DECISIONS.md) |
-| Scheduling | One global active task | One active task per repository, N workers (M6). Routing per task |
-| Usage | Subscription only | Subscription CLIs by default, API-key adapters with budgets (M4) |
-| Observability | None | Event schema from M2. OpenTelemetry and Prometheus exports (M5), off by default |
-| Scale | Single laptop | Single laptop by default, Postgres plus worker pool as an option (M6) |
+| Scheduling | One global active task | One active task per repository, N workers (M8). Routing per task |
+| Usage | Subscription only | Subscription CLIs by default, API-key adapters with budgets (M6) |
+| Observability | None | Event schema from M2. OpenTelemetry and Prometheus exports (M7), off by default |
+| Scale | Single laptop | Single laptop by default, Postgres plus worker pool as an option (M8) |
+| Autonomy | Owner supplies every task and merges every PR | Planner proposes roadmaps, bounded repair, automatic safe recovery, autonomy levels, optional auto-merge (M4, M5) |
 | Docs | Notes per milestone | Spec, HLD, LLD, tools reference and decisions, updated in the same change as code ([ADR-0010](06-DECISIONS.md)) |
 
-Unchanged: human approval of an exact manifest hash, human merge in GitHub, fail-closed recovery, no automatic retry beyond the approved limit, verification outside the agent's control.
+Unchanged: human approval of an exact manifest hash (including generated plans), no automatic retry beyond the approved limit, verification outside the agent's control. Changed to defaults with optional relaxation: human merge in GitHub (auto-merge is an optional policy, off by default) and fail-closed recovery (automatic only where LLD section 16.2 marks it safe, off by default).
 
 ## 3. Milestones
 
@@ -43,12 +44,14 @@ Size is relative effort (S, M, L, XL). There are no dates. Each milestone ends w
 | M1.5 | Review of the open M2 PR chain | S | Each PR has a keep, port, rewrite or drop decision |
 | M2 | Thin end-to-end slice | XL | One task goes from approval to merged PR through one real adapter and through the mock adapter |
 | M3 | Routing, second adapter, adapter state, checkpoints | L | Tasks route across two adapters and survive quota or login expiry |
-| M4 | API-key adapters with budgets | M | A run reports spend and stops at the cap |
-| M5 | Observability exports | M | Dashboard shows runs, failures, latency and cost |
-| M6 | Scale-out | XL | N workers drain a queue with no duplicate PRs after crashes |
-| M7 | Mobile UI, hidden tests, hardening | L | Remaining spec items closed |
+| M4 | Autonomy core: goal-to-roadmap planning, bounded repair, automatic safe recovery | L | A goal produces an approved roadmap. A failing test triggers bounded repair. A crash before any external effect resumes without owner action |
+| M5 | Autonomy policy and memory-informed routing, optional auto-merge | M | Per-project autonomy levels are enforced. Routing uses journal statistics. Auto-merge works for pre-authorized task kinds and is off by default |
+| M6 | API-key adapters with budgets | M | A run reports spend and stops at the cap |
+| M7 | Observability exports | M | Dashboard shows runs, failures, latency and cost |
+| M8 | Scale-out | XL | N workers drain a queue with no duplicate PRs after crashes |
+| M9 | Mobile UI, hidden tests, hardening | L | Remaining spec items closed |
 
-Order is fixed up to M3. M4 and M5 can swap. M6 needs the store interface and leases from M2, which is why those are required from the start.
+Order is fixed up to M5. M6 and M7 can swap. M4 and M5 come before the infrastructure milestones because they reduce how often the owner must intervene (ADR-0015). M8 needs the store interface and leases from M2, which is why those are required from the start.
 
 ### M0. Docs and spikes
 
@@ -97,23 +100,43 @@ Acceptance criteria:
 Deliverables: Claude Code and Codex adapters both working. Rule-based router from `loopn.toml`. Adapter state machine (`ok`, `auth_expired`, `quota_exhausted`, `unavailable`). Resume at a Git checkpoint with a fresh run. Structured checkpoints with revision ids. Full run journal.
 Acceptance: a quota or login failure on one adapter pauses that adapter, routes eligible tasks to the other, and never retries the failed task beyond its approved attempts.
 
-### M4. API-key adapters with budgets
+### M4. Autonomy core
+
+Deliverables:
+1. **Planner.** An agent run in a read-only workspace that investigates the repository for an owner-supplied goal and outputs a draft manifest: tasks, dependencies, acceptance text, risk class per task. The existing manifest validator checks the output. The owner approves it like any manifest (ADR-0011, [LLD section 15](04-LLD.md)).
+2. **Bounded repair.** When verification fails with a fixable reason (failed tests, advisory findings above threshold), the task gets another attempt that receives the verifier's observed failure as feedback. Attempts stay within `max_attempts`. After the last attempt the task is BLOCKED and the owner is told why (ADR-0012, [LLD section 16](04-LLD.md)).
+3. **Automatic safe recovery.** After a restart, tasks whose attempt stopped before any external effect and whose operations are all CONFIRMED resume from the recorded stage or start a new attempt without owner action. Tasks with an UNKNOWN operation stay blocked until the reconciler confirms GitHub state ([LLD section 16](04-LLD.md)).
+4. Hard gates versus advisory findings in the verifier ([LLD section 6](04-LLD.md)).
+
+Acceptance: from a goal and a mock agent, the planner produces a roadmap that passes validation; a mock `flaky_fix` scenario fails once and passes on the repair attempt; SIGKILL before publication resumes without owner action; SIGKILL after an unconfirmed push still blocks and reconciles. REL-04 is amended accordingly (see SPEC).
+
+### M5. Autonomy policy and memory-informed routing
+
+Deliverables:
+1. **Autonomy levels** per project, enforced by the supervisor ([LLD section 17](04-LLD.md)): which actions may proceed without the owner (plan approval window, repair, recovery, merge) and which cannot.
+2. **Routing from journal statistics:** success rate and duration by adapter, task kind and verification-failure type, used by the router after the static rules ([LLD section 8](04-LLD.md)).
+3. **Project memory:** short revision-aware records of decisions and findings, linked to source commits and tasks, assembled into a bounded context package for a task ([LLD section 18](04-LLD.md)). No vector store.
+4. **Optional auto-merge** with a separate merge credential, per project and task kind, off by default ([ADR-0014](06-DECISIONS.md)).
+
+Acceptance: a project at the lowest level asks the owner for every gate; a project with auto-merge enabled merges a pre-authorized docs-only task after required checks and leaves a code task awaiting the owner; routing changes its choice after the journal shows an adapter failing a task kind; a context package contains only stored records with source links and stays under its size cap.
+
+### M6. API-key adapters with budgets
 
 Deliverables: adapters that drive an agent CLI against any Anthropic-compatible or OpenAI-compatible endpoint through configuration. Token and cost tracking per run. Budgets per task and per day.
 Acceptance: a run reports its spend. A run that reaches its cap is stopped and recorded as `budget_exceeded`.
 Default: no API-key adapter is enabled unless configured (SPEC CST-01).
 
-### M5. Observability exports
+### M7. Observability exports
 
 Deliverables: stable event schema with a version field, an OTLP exporter (spans and metrics), a Prometheus `/metrics` endpoint, a sample Grafana dashboard in a compose profile.
 Acceptance: dashboard shows runs, failures, latency and cost from a mock-adapter load run. Exporters are off by default and read only from the journal.
 
-### M6. Scale-out
+### M8. Scale-out
 
 Deliverables: Postgres store implementation, worker processes with leases and heartbeats, per-repository locks, resource-aware admission, leader election for the control plane.
 Acceptance: with the mock adapter, N workers drain a task queue of M tasks across several repositories with no duplicate PRs, including when workers are killed at random. Proposed targets are N = 10 and M = 500. Adjust after the first measurement, and record the measured numbers in the README.
 
-### M7. Mobile UI, hidden tests, hardening
+### M9. Mobile UI, hidden tests, hardening
 
 Deliverables: authenticated mobile-first UI over Tailscale, hidden-test support in the verifier, optional coverage-of-changed-lines check, remaining threat-model items.
 Acceptance: all SPEC requirements are verified or explicitly deferred with a recorded reason.
@@ -128,7 +151,7 @@ Each spike is a time-boxed experiment. Record the question, the method, the resu
 | S2 | What does each CLI emit on auth failure, quota exhaustion, timeout and crash? | M2 (Codex), M3 (Claude Code) | Claude Code documents error categories in its stream. Codex's error taxonomy was not found in the docs read |
 | S3 | Can subscription quota state be observed through a supported interface? | M3 | If not, the scheduler uses only observed failures |
 | S4 | Do unprivileged user namespaces work for bubblewrap on the target Ubuntu version, and what profile is needed? | M2 | Distribution policy may restrict them. Not verified |
-| S5 | Which GitHub credential can read check runs with least privilege? | M2 | The GitHub page read for this plan lists calling the Checks API as unsupported for fine-grained personal tokens. A GitHub App or a classic token may be needed |
+| S5 | Which GitHub credential can read check runs with least privilege? Extended for M5: which credential and permissions merge with least privilege, and can the merge call require the expected head SHA? | M2 (checks), M5 (merge) | The GitHub page read for this plan lists calling the Checks API as unsupported for fine-grained personal tokens. A GitHub App or a classic token may be needed |
 | S6 | What are the current provider terms for each adapter's authentication mode? | M3 | See SPEC section 8, open questions OQ-1 |
 
 ## 5. Demonstration plan (free or cheap)
@@ -156,8 +179,8 @@ Mechanical check (M2): CI fails when files under `loopn/` change and nothing und
 
 ## 7. Explicitly not planned
 
+- Auto-merge enabled by default. It is an optional policy (ADR-0014).
 - Multi-tenant hosting, shared subscription credentials or any pooling of subscription logins (SEC-10).
 - A custom MCP server that exposes the controller to agents ([ADR-0006](06-DECISIONS.md)).
 - Vector search or RAG, until a retrieval problem is observed ([ADR-0006](06-DECISIONS.md)).
-- Automatic merge.
 - A recursive or self-modifying harness. The run journal is designed so a later project can read it.

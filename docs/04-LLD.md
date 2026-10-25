@@ -4,7 +4,7 @@ Last updated: 2026-10-25. Type: LLD. Related: [HLD](03-HLD.md), [spec](01-SPEC.m
 
 Status words: **Implemented** (in `main`, 40 tests recorded 2026-10-17), **Open PR**, **Designed**. Everything in this file that is not marked Implemented is a design, not a description of code. Command lines come from official documentation; the verified flag in [05-TOOLS.md](05-TOOLS.md) says which pages were fetched.
 
-Contents: 1 Modules, 2 Data model, 3 State machines, 4 Adapters, 5 Sandbox, 6 Verifier, 7 Publisher and CI, 8 Scheduler, routing and leases, 9 Journal and events, 10 Exporters, 11 Config, 12 Mock adapter, 13 Failure matrix, 14 Tests, 15 Change notes.
+M Planner, 16 Bounded repair and automatic recovery, 17 Autonomy levels and merge policy, 18 Project memory, 19 Change notes.
 
 ## 1. Module layout
 
@@ -13,16 +13,19 @@ Current: one file, `loopn/store.py` (**Implemented**), holding validation, schem
 ```
 loopn/
   domain/        manifest validation, fingerprint/encode, state names, transition tables
-  store/         Store protocol, sqlite.py (default), postgres.py (M6), migrations
+  store/         Store protocol, sqlite.py (default), postgres.py (M8), migrations
   controller.py  approvals, claims, cancel, policy change, startup recovery
-  scheduler/     eligibility, router, admission, leases (M3, M6)
+  scheduler/     eligibility, router, admission, leases (M3, M8)
   adapters/      base.py (protocol), codex_cli.py, claude_cli.py, mock.py
   sandbox/       workspace.py, bwrap.py, cgroup.py, egress.py
   verify/        extract.py, scope.py, scan.py, run_tests.py, verdict.py
   publish/       commit.py, github.py, ci.py, merge.py
+  planner/       goal to draft manifest (M4)
+  autonomy/      levels, gates, repair and recovery decisions (M4, M5)
+  memory/        project memory records and context packages (M5)
   journal/       events.py (schema + writer), runs.py
-  obs/           otlp.py, prometheus.py (M5)
-  api/           HTTP handlers, auth (M7)
+  obs/           otlp.py, prometheus.py (M7)
+  api/           HTTP handlers, auth (M9)
   config.py      loopn.toml loader
   cli.py         command line entry
 ```
@@ -55,7 +58,7 @@ Operation states in use: `INTENT`, `UNKNOWN`, `CONFIRMED`. Approval states: `REQ
 | --- | --- | --- |
 | `attempts.stage` | Recovery needs to know which external effects may have happened | 2 |
 | `attempts.repo_id`, `attempts.adapter_id`, `attempts.lease_id` | Per-repository exclusivity and routing | 2 |
-| Replace `one_active_attempt` with a unique index on `repo_locks.repo_id` | Today the index forbids two running attempts anywhere. M6 needs one per repository | 2 (table), 6 (workers) |
+| Replace `one_active_attempt` with a unique index on `repo_locks.repo_id` | Today the index forbids two running attempts anywhere. M8 needs one per repository | 2 (table), 6 (workers) |
 | `runs` | One row per execution with termination reason, usage, cost, timings | 2 |
 | `checkpoints` | Structured handoff between attempts of one task | 3 |
 | `adapter_state` | `ok`, `auth_expired`, `quota_exhausted`, `unavailable`, with `retry_at` | 3 |
@@ -63,8 +66,12 @@ Operation states in use: `INTENT`, `UNKNOWN`, `CONFIRMED`. Approval states: `REQ
 | `usage`, `budgets` | Spend tracking and caps | 4 |
 | `verdicts` | Verifier output bound to base, tree, command and policy | 2 |
 | `publications` | Branch, PR number, head SHA, check results, merge info | 2 |
+| `plans` | Goal text, planner run, draft manifest hash, state (`DRAFT`, `SUBMITTED`, `APPROVED`, `REJECTED`) | 4 |
+| `repairs` | Link from a failed attempt to its repair attempt with the failure class and feedback hash | 4 |
+| `memory_records` | Kind, text, source task and commit, revision, superseded_by | 5 |
+| `route_stats` (view) | Success rate and duration per adapter, task kind and failure class, computed from `runs` and `verdicts` | 5 |
 
-Sketch of new tables (types are SQLite; Postgres equivalents in M6):
+Sketch of new tables (types are SQLite; Postgres equivalents in M8):
 
 ```sql
 CREATE TABLE runs(
@@ -130,9 +137,9 @@ Controller start: takes an exclusive file lock (a second controller gets `BusyCo
 
 ### 3.2 Planned (**Designed**)
 
-- Attempt `stage`: `PREPARING` → `AGENT` → `EXTRACTING` → `VERIFYING` → `PUBLISHING` → `AWAITING_CI`. Each change is a transaction that also writes an event.
+- Attempt `stage`: `PREPARING` → `AGENT` → `EXTRACTING` → `VERIFYING` → `PUBLISHING` → `AWAITING_CI` → `MERGING` (only when auto-merge applies). Each change is a transaction that also writes an event.
 - Task `AWAITING_MERGE` → `COMPLETED` when the publisher observes a merge. → `BLOCKED` when the PR is closed unmerged or CI is red.
-- Reconciliation exit: for a `BLOCKED_RECONCILIATION` task, the owner runs `reconcile`. The reconciler reads GitHub (branch, PR, check runs) and Loopn's operations, then proposes one of: mark operations `CONFIRMED` and continue from the recorded stage, mark task `QUEUED` for a new attempt (counts against `max_attempts`), or cancel. No transition happens without an owner action in M2.
+- Reconciliation exit: automatic when safe (section 16), otherwise the owner runs `reconcile` for a `BLOCKED_RECONCILIATION` task. The reconciler reads GitHub (branch, PR, check runs) and Loopn's operations, then proposes one of: mark operations `CONFIRMED` and continue from the recorded stage, mark task `QUEUED` for a new attempt (counts against `max_attempts`), or cancel. In M2 every exit needs an owner action. M4 makes the safe cases automatic (section 16).
 - `PAUSED_RECOVERY` exit: the owner re-requests approval for the same revision, which creates a new approval and a new `authorized_until`.
 
 ## 4. Adapters
@@ -186,7 +193,7 @@ Prompt: rendered from the task `acceptance` text, the manifest scope, and the ch
 | `auth` | Claude Code: authentication category in the stream. Codex: to be determined (S2) | `auth_expired` |
 | `quota` | Claude Code: rate-limit or usage-limit categories. Codex: to be determined (S2) | `quota_exhausted`, `retry_at` if reported |
 | `crash` | Non-zero exit with none of the above | `unavailable` after repeated crashes |
-| `budget_exceeded` | Usage over cap (M4) | None |
+| `budget_exceeded` | Usage over cap (M6) | None |
 | `cancelled` | Task `STOPPING` | None |
 
 Until S2 is answered, an unknown failure is `crash`. The router treats `crash` as consuming one attempt.
@@ -242,9 +249,12 @@ Algorithm:
 2. **Scope check.** Reject if any path is outside the manifest `scope`, matches a protected path (tests, CI workflows, build and lint config, lockfiles unless the scope allows them, agent config), is a symlink pointing outside the tree, is a special file, or changes a file mode to executable without scope permission. Reasons list the paths.
 3. **Fresh checkout.** Create a clean tree from the base SHA and apply the extracted changes.
 4. **Secret scan.** Run the scanner over added lines and new files. Any hit blocks publication.
-5. **Heuristic flags.** Deleted or skipped tests, loosened assertions, removed test files, constants matching test fixtures, new special-case branches keyed on test names or environment variables. Flags block in strict mode and annotate in advisory mode, per policy.
+5. **Findings, split into two classes.**
+   - **Hard gates** (always block): path outside scope, protected path touched, symlink or special file escaping the tree, executable-bit change without scope permission, secret found, required test failed, non-deterministic result, missing or mismatched evidence (verdict not bound to the tree being published).
+   - **Advisory findings** (never block by themselves): deleted or skipped tests, loosened assertions, constants that match test fixtures, branches keyed on test names or environment variables, broadened exception handling. Each is recorded with file and line. Policy sets `advisory_action`: `annotate` (record only, shown on the PR), `review` (run a second independent review agent on the diff and findings, and block only if that review reports a defect), or `block` (treat as hard). Default `annotate`. A legitimate test change that the manifest allows (for example a test file listed in scope) produces an advisory finding, not a block.
+   - Advisory findings above `repair_threshold` count make the attempt a repair candidate (section 16).
 6. **Test run.** Run the policy's test command in the verification sandbox using test config from the base tree. Run it `N` times (policy, default 2). Differing results mean `nondeterministic`.
-7. **Hidden tests (M7).** Run tests stored by the owner outside the repository and not visible to the agent.
+7. **Hidden tests (M9).** Run tests stored by the owner outside the repository and not visible to the agent.
 8. **Verdict.** Store `result`, `reasons`, `base_sha`, `tree_hash`, `command_hash`, `policy_hash`. The publisher refuses to publish unless the verdict matches the tree it is about to commit.
 
 What this does not do: it does not prove the change is correct. It prevents the agent from choosing what is tested and what is reported.
@@ -288,13 +298,13 @@ A task is eligible when all hold: task `QUEUED`; phase `APPROVED`, unexpired, pr
 
 ### 8.2 Router
 
-Rules are ordered in `loopn.toml` ([section 11](#11-config)). First rule whose `match` fits the task wins; candidates are the rule's adapters in order. An adapter is skipped when its `adapter_state` is not `ok` (or `retry_at` has passed and a probe is due), its budget is exhausted, or its `data_class` does not fit the project. No candidate: the task stays `QUEUED` with a recorded wait reason and next check time. Routing statistics (success rate and duration by adapter and task kind, from the journal) are available to later rules but M3 ships with static order.
+Rules are ordered in `loopn.toml` ([section 11](#11-config)). First rule whose `match` fits the task wins; candidates are the rule's adapters in order. An adapter is skipped when its `adapter_state` is not `ok` (or `retry_at` has passed and a probe is due), its budget is exhausted, or its `data_class` does not fit the project. No candidate: the task stays `QUEUED` with a recorded wait reason and next check time. M3 ships static order. From M5 the router reorders the candidates using `route_stats`: for an (adapter, task kind) pair with at least `min_samples` runs (default 5) in the last 30 days, candidates are ordered by success rate, then median duration, with static order as the tiebreaker. Pairs below `min_samples` keep their static position, so a new adapter still gets tried. The decision, the statistics used and the reason are journaled. Success counts verified results, not process exit codes.
 
 ### 8.3 Claiming and leases
 
 SQLite (single writer): `BEGIN IMMEDIATE`, check eligibility, insert attempt, lease and repo lock, update task, commit. This is the pattern `claim_fake` uses today.
 
-Postgres (M6): claim with `SELECT ... FOR UPDATE SKIP LOCKED` on the candidate task rows so concurrent workers pass over rows another worker holds, then insert the attempt, lease and repo lock in the same transaction. The repo lock's primary key makes a second claim on the same repository fail.
+Postgres (M8): claim with `SELECT ... FOR UPDATE SKIP LOCKED` on the candidate task rows so concurrent workers pass over rows another worker holds, then insert the attempt, lease and repo lock in the same transaction. The repo lock's primary key makes a second claim on the same repository fail.
 
 Lease fields: `worker_id`, `fence`, `expires`. The worker heartbeats every `lease_ttl / 3`. Every write by a worker for an attempt carries `(lease_id, fence)` and the store rejects a mismatch. Fence numbers come from a monotonic counter. The M1 `generation` check in `finish_fake` and `intent_fake` is the same rule for one process.
 
@@ -304,7 +314,7 @@ Expired lease: a sweeper marks the attempt `INTERRUPTED`, the task `BLOCKED_RECO
 
 Before starting an attempt, the worker reads `MemAvailable` from `/proc/meminfo`, pressure stall information from `/proc/pressure/memory`, and the parent cgroup's headroom. If free memory is below the attempt's `memory.max` plus a margin, or memory pressure over a threshold, the claim is released and retried later. Thresholds are config. Where `/proc/pressure` is unavailable, admission uses `MemAvailable` only.
 
-### 8.5 Leader election (M6)
+### 8.5 Leader election (M8)
 
 One control-plane instance runs the scheduler and reconciler. With Postgres, a session-level advisory lock is a candidate mechanism. This was not verified against documentation; confirm in the PostgreSQL docs before adopting. Workers do not need a leader: they claim directly.
 
@@ -327,7 +337,7 @@ The existing `events` table stores `at`, `entity`, `entity_id`, `action`, `detai
 | `trace_id`, `span_id` | One trace per task, one span per attempt stage |
 | `detail` | Action-specific JSON. No file contents, no prompts, no credentials |
 
-Stable `action` names (initial set): `phase.proposed`, `approval.requested`, `approval.granted`, `task.queued`, `attempt.claimed`, `attempt.stage`, `attempt.finished`, `run.started`, `run.finished`, `verify.finished`, `operation.intent`, `operation.confirmed`, `operation.unknown`, `ci.observed`, `merge.observed`, `adapter.state_changed`, `lease.expired`, `reconcile.decision`. Renames bump `schema`.
+Stable `action` names (initial set): `phase.proposed`, `approval.requested`, `approval.granted`, `task.queued`, `attempt.claimed`, `attempt.stage`, `attempt.finished`, `run.started`, `run.finished`, `verify.finished`, `operation.intent`, `operation.confirmed`, `operation.unknown`, `ci.observed`, `merge.observed`, `adapter.state_changed`, `lease.expired`, `reconcile.decision`, `plan.submitted`, `plan.rejected`, `repair.started`, `recovery.auto`, `merge.requested`, `merge.observed_auto`. Renames bump `schema`.
 
 ### 9.3 Retention
 
@@ -337,7 +347,7 @@ Events: kept, with size cap and pruning of old completed phases by age. Transcri
 
 Applied before any write to `detail`, `log_tail` or an export: known token formats, `Authorization` headers, values of environment variables named in the adapter's secret list, high-entropy strings above a length in key-value positions. Redaction is a safety net; the design keeps secrets out of the sandbox in the first place.
 
-## 10. Observability exporters (M5, **Designed**)
+## 10. Observability exporters (M7, **Designed**)
 
 Both read from the journal. They never write to the store and never block the control path. Default off.
 
@@ -420,6 +430,19 @@ test_command = ["python", "-m", "pytest", "-q"]
 test_repeats = 2
 protected_paths = [".github/**", "tests/**", "pyproject.toml"]
 agent_config = "strip"
+advisory_action = "annotate"        # annotate | review | block
+repair_threshold = 3                # advisory findings that make an attempt a repair candidate
+
+[projects.demo.autonomy]
+level = "supervised"                # supervised | assisted | autonomous (presets, section 17)
+auto_recover = "off"                # off | safe
+repair = true
+max_interruptions = 2
+[projects.demo.auto_merge]
+enabled = false
+kinds = ["code"]
+paths = ["docs/**"]                 # diff must be entirely inside these globs
+merge_credential_env = ""           # separate token, never given to a sandbox
 author_name = ""
 author_email = ""
 public = true
@@ -447,8 +470,12 @@ Runs in process, no sandbox required. Behaviour comes from a scenario named in t
 | `secret` | Adds a credential-shaped string |
 | `hang` | Never exits; hits the runtime limit |
 | `flaky` | Test outcome alternates between runs |
+| `flaky_fix` | First attempt fails a test in a fixable way. The repair attempt, given the failure feedback, passes |
+| `plan_ok` | Planner returns a valid manifest with dependencies and risk labels |
+| `plan_invalid` | Planner returns malformed JSON, a cycle, or limits above the policy ceiling |
+| `plan_scope_creep` | Planner proposes scope that includes protected paths |
 
-The same scenarios are the failure-mode demos and the load generator for M6: N workers, M tasks, random scenario mix, random worker kills.
+The same scenarios are the failure-mode demos and the load generator for M8: N workers, M tasks, random scenario mix, random worker kills.
 
 ## 13. Failure matrix (implementation view)
 
@@ -469,15 +496,129 @@ Rows in [HLD section 10](03-HLD.md) say what happens. This table says where each
 ## 14. Test strategy
 
 - **Unit**: pure logic (manifest validation, transitions, router, redaction, scope, CI decision). Fast, no I/O.
-- **Store contract tests**: one suite run against SQLite and, from M6, Postgres, through the `Store` protocol.
+- **Store contract tests**: one suite run against SQLite and, from M8, Postgres, through the `Store` protocol.
 - **Integration**: controller + worker + mock adapter + local bare Git remote + fake GitHub HTTP server. Runs in CI.
 - **Sandbox tests**: need Linux user namespaces and cgroup v2. Run in a CI job or locally; the result is reported, never silently skipped.
 - **Crash tests**: a harness kills the worker or controller at each stage marker.
-- **Load test (M6)**: mock adapter, N workers, M tasks, measured and recorded in the README with the date.
+- **Load test (M8)**: mock adapter, N workers, M tasks, measured and recorded in the README with the date.
 - **Real-agent smoke (manual)**: one task on a throwaway public repository per adapter. Not in CI.
 
-## 15. Change notes
+## 15. Planner (M4, **Designed**)
+
+Purpose: turn an owner goal into a draft manifest so the owner approves a plan instead of writing one ([ADR-0011](06-DECISIONS.md)).
+
+Flow:
+1. Owner submits `goal` text with optional limits (maximum tasks, directories in scope). A `plans` row is created in `DRAFT`.
+2. A planning run starts on the routed adapter with task kind `plan`. The workspace is mounted read-only. The prompt asks for one JSON document in the manifest format plus a `risk` label (`low`, `medium`, `high`) per task. Loopn reads the final message and extracts the JSON.
+3. Loopn validates it. The existing `validate_manifest` rules apply, extended for manifest version 2 (adds `risk` to the task fields; the approval hash covers it). Extra planner checks: scope globs may not include protected paths, `limits` may only be lower than or equal to the policy ceilings, task count is capped, acceptance text is capped at 2000 characters.
+4. Valid output moves the plan to `SUBMITTED` and creates a phase through the normal `phase()` and `request_approval()` path. The owner sees the roadmap with dependencies, scope and risk labels. Invalid output is returned to the planner once with the validation errors (counts as one planner attempt, maximum 2), then the plan is `REJECTED`.
+5. Only the owner approves. No autonomy level lets a plan approve itself (hard rule, section 17).
+
+The planner has no write access and no GitHub credential. Its output is untrusted input: it is bounded by validation, policy ceilings, and owner approval of the exact hash. Repository text can influence it, so the owner reads the manifest, not the goal.
+
+Re-planning: when tasks block or a phase completes, the owner (or a schedule they configure) can ask for a revised plan. It becomes a new revision that supersedes open ones through the existing `phase()` behaviour and needs approval.
+
+## 16. Bounded repair and automatic recovery (M4, **Designed**)
+
+### 16.1 Repair
+
+Failure classes after verification:
+
+| Class | Repairable | Note |
+| --- | --- | --- |
+| `tests_failed` | yes | Failing test names and output tail from the verification sandbox |
+| `build_failed` | yes | Same |
+| `advisory_threshold` | yes | Findings list |
+| `scope_violation` | once | Feedback lists paths and asks to revert them |
+| `secret_found` | no | Blocks. The diff is not shown to a model again |
+| `nondeterministic` | no | Blocks |
+| `timeout`, `resource_limit`, `budget_exceeded` | no | Blocks or follows adapter rules |
+| `ci_red` | not in M4 | After publication. Needs pushing to an existing PR. Blocks for now |
+
+Rules:
+- A repair is a new attempt of the same task. It consumes one of the approved `max_attempts`. So repairs are at most `max_attempts - 1` and can never exceed what the owner approved.
+- It starts from the base commit plus the previous candidate tree (a Git checkpoint, FR-12), not a copied workspace.
+- Feedback is built by Loopn from verifier output: failure class, failing test identifiers, an output tail redacted and capped at a fixed size, and the list of violating paths. Feedback is derived from code the agent influenced, so it is passed as a quoted data block and never as instructions from Loopn.
+- The `repairs` table links the failed attempt to its repair attempt with the failure class and feedback hash.
+- The same hard gates apply to every repair attempt. A repair cannot widen scope.
+- After the last attempt the task is BLOCKED with the class and the last feedback, and the owner is notified.
+
+### 16.2 Automatic recovery
+
+Controller start keeps its M1 behaviour unless the project sets `auto_recover = "safe"`. In that mode, after integrity checks pass and the exclusive lock is held, each interrupted attempt is classified by its `stage`:
+
+| Stage at crash | External effect possible | Automatic action when safe |
+| --- | --- | --- |
+| `PREPARING`, `AGENT`, `EXTRACTING`, `VERIFYING` | No (the agent holds no credential; only provider calls) | Kill any process left in the attempt cgroup. Mark the attempt `INTERRUPTED`. Return the task to `QUEUED`. The interruption does not consume an attempt but counts toward `max_interruptions` (default 2) to stop crash loops. Past the limit the task is `BLOCKED_RECONCILIATION` |
+| `PUBLISHING`, operation `INTENT` or `UNKNOWN` | Maybe | Reconciler asks GitHub (branch and PR by expected name and commit). If the answer is unambiguous, mark the operation `CONFIRMED` (it happened) or retry once under the same key (it did not). If GitHub is unreachable or the state is ambiguous (branch at another commit, several PRs), stay `BLOCKED_RECONCILIATION` |
+| `AWAITING_CI` | No new effect | Resume polling |
+| `MERGING`, operation `UNKNOWN` | Maybe | Reconcile from the PR state (`merged`, `merge_commit_sha`). Ambiguous means block |
+
+Preconditions for returning a phase from `PAUSED_RECOVERY` to `APPROVED`: the phase hash, version and project policy hash still match the approved record, and `authorized_until` has not passed. Otherwise the owner must approve again. An `UNKNOWN` operation is never assumed either way without GitHub evidence. REL-04 is amended in the spec to describe this.
+
+## 17. Autonomy levels and merge policy (M5, **Designed**)
+
+### 17.1 Rules that apply at every level
+
+1. The owner approves each manifest (including planner-generated ones) by exact hash.
+2. Approval expires (`authorized_until`).
+3. Hard gates in section 6 always block.
+4. An `UNKNOWN` operation is never resolved without GitHub evidence.
+5. The agent never holds the push or merge credential.
+6. Repairs stay within `max_attempts`.
+
+### 17.2 Levels
+
+Levels are presets of per-project settings. Each setting can be overridden.
+
+| Setting | `supervised` (default) | `assisted` | `autonomous` |
+| --- | --- | --- | --- |
+| `repair` | on | on | on |
+| `auto_recover` | off | safe | safe |
+| `advisory_action` | annotate | review | review |
+| merge | owner | owner | auto for allowed kinds and paths, otherwise owner |
+| owner notification | every gate | blocked tasks and merges awaiting | blocked tasks |
+
+### 17.3 Auto-merge
+
+Off unless the project sets `auto_merge.enabled = true` and level is `autonomous` ([ADR-0014](06-DECISIONS.md)). Loopn merges a PR only when all hold:
+- task kind is in `auto_merge.kinds`,
+- every changed path matches `auto_merge.paths` (the decision uses the diff, not any label an agent or planner assigned),
+- verdict is a pass and has no advisory findings,
+- every required check has concluded `success` on the exact head SHA (section 7.4),
+- the PR is mergeable and branch protection is satisfied,
+- the head SHA at merge time equals the verified head. The merge call passes the expected head SHA. Whether the GitHub merge endpoint supports this guard is to be confirmed in its documentation before M5 implementation.
+
+Credential: a separate token named by `merge_credential_env`, loaded only by `publish/merge.py`, never placed in a sandbox environment, scoped to one repository. Spike S5 is extended to determine the least-privilege credential type and the permissions needed to merge. The push and PR token does not gain merge rights ([ADR-0014](06-DECISIONS.md), SEC-08, SEC-13).
+
+The merge is an operation with an idempotency key like push and PR. After it, the merge-drift comparison in section 7.5 runs.
+
+## 18. Project memory (M5, **Designed**)
+
+Purpose: give a task a small, source-linked context package and feed routing, without a vector store ([ADR-0013](06-DECISIONS.md)).
+
+Records (`memory_records`):
+
+| Field | Meaning |
+| --- | --- |
+| `kind` | `decision`, `finding`, `outcome`, `constraint` |
+| `origin` | `owner` (written or confirmed by the owner), `loopn` (derived from the journal, such as "task T merged in PR 12, files X, Y"), `agent` (proposed by an agent, unverified) |
+| `text` | Short text, size-capped |
+| `source` | Task id, attempt id, commit SHA, PR number |
+| `paths` | Paths the record concerns |
+| `revision` | Counter. A newer record may set `supersedes` on an older one |
+
+Context package for a task, assembled by code and not by a model:
+1. Outcome records of the task's direct dependencies.
+2. Records whose `paths` overlap the task scope, newest first, excluding superseded and records whose source commit no longer matches the paths' current content hash (marked stale and listed separately).
+3. Owner decisions for the project.
+4. Capped by record count and total characters. Each entry carries its source link. Records with `origin = agent` are labelled unverified.
+
+Safety: stored text is rendered into the prompt as a quoted data block, never as instructions. Records pass redaction before storage. No raw transcripts are stored. Agent-origin records can be reviewed and promoted or deleted by the owner.
+
+## 19. Change notes
 
 Short entries added with each change (see the plan, section 6). Format: date, component, what changed and why, tool or API used, official link.
 
 - 2026-10-25, docs: initial plan, spec, threat model, HLD, LLD, tools and decisions written. No code changed.
+- 2026-10-25, docs: autonomy revision. Added milestones M4 (planner, bounded repair, safe recovery) and M5 (autonomy levels, memory, optional auto-merge), renumbered old M4 to M7 as M6 to M9. ADR-0011 to ADR-0015. No code changed.

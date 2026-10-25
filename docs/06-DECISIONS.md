@@ -18,13 +18,18 @@ Status values: **Accepted**, **Proposed** (needs a spike or review), **Supersede
 | 0008 | Mock adapter is part of the product | Accepted |
 | 0009 | Rule-based per-task routing | Accepted |
 | 0010 | Docs change in the same change as code | Accepted |
+| 0011 | Planner generates draft roadmaps. The owner approves them | Accepted |
+| 0012 | Bounded repair and automatic safe recovery | Accepted |
+| 0013 | Memory-informed routing from the journal, no vector store | Accepted |
+| 0014 | Autonomy levels and optional auto-merge with a separate credential | Accepted |
+| 0015 | Autonomy milestones come before infrastructure milestones | Accepted |
 
 ## ADR-0001. Deterministic supervisor, models only for judgement
 
 - **Context.** The original design had a planner-centric supervisor. Scheduling, state changes and recovery must be reproducible and testable, and a model call there would add cost, variance and an injection path into the control logic.
 - **Decision.** The controller, scheduler, reconciler, verifier and publisher are ordinary code. A model is used only inside an agent run, or later for optional planning or judgement outside the control path.
 - **Alternatives.** An LLM supervisor that decides what to run next (rejected: not testable, not fail-closed). A hybrid with LLM routing (deferred; the journal makes it possible later).
-- **Consequences.** Behaviour is covered by unit and crash tests. Task decomposition stays with the owner or a separate planning step that produces a manifest the owner approves.
+- **Consequences.** Behaviour is covered by unit and crash tests. Task decomposition comes from the owner or from the planner (ADR-0011), which produces a manifest the owner approves.
 
 ## ADR-0002. Agent CLIs as adapters, with an auth-mode policy
 
@@ -36,7 +41,7 @@ Status values: **Accepted**, **Proposed** (needs a spike or review), **Supersede
 ## ADR-0003. SQLite by default behind a store interface
 
 - **Context.** M1 uses SQLite with a single writer, WAL and full sync. It is simple and enough for one machine. Scale-out needs concurrent workers.
-- **Decision.** All persistence goes through a `Store` protocol. SQLite is the default implementation. Postgres is added in M6 behind the same protocol and the same contract tests.
+- **Decision.** All persistence goes through a `Store` protocol. SQLite is the default implementation. Postgres is added in M8 behind the same protocol and the same contract tests.
 - **Alternatives.** Postgres from the start (heavier for a laptop deployment). A queue system plus a database (more moving parts than needed).
 - **Consequences.** M2 includes the split of `store.py`. SQL that only works in one engine stays inside its implementation. The per-repository exclusivity moves from a unique partial index on attempts to a `repo_locks` table that works in both.
 
@@ -69,14 +74,14 @@ Status values: **Accepted**, **Proposed** (needs a spike or review), **Supersede
 ## ADR-0007. Observability exports are optional and read the journal
 
 - **Context.** Serving other users and bigger systems requires metrics and traces. A laptop deployment does not.
-- **Decision.** Exporters (OTLP, Prometheus) are separate modules that read the journal. Off by default. Events carry stable names, a schema version and trace ids from M2 so M5 adds no instrumentation inside the control path. Label values come from small fixed sets.
+- **Decision.** Exporters (OTLP, Prometheus) are separate modules that read the journal. Off by default. Events carry stable names, a schema version and trace ids from M2 so M7 adds no instrumentation inside the control path. Label values come from small fixed sets.
 - **Alternatives.** Instrument code directly (couples control path to exporters). Skip until needed (rejected by the owner: it must be in the plan).
-- **Consequences.** M5 is mostly an exporter and a dashboard. Cost and token data come from runs.
+- **Consequences.** M7 is mostly an exporter and a dashboard. Cost and token data come from runs.
 
 ## ADR-0008. Mock adapter is part of the product
 
 - **Context.** Scale, failure handling and observability must be demonstrable without spending model quota.
-- **Decision.** A deterministic mock adapter with named scenarios (LLD 12) ships from M2. It drives integration tests, failure demos and the M6 load test.
+- **Decision.** A deterministic mock adapter with named scenarios (LLD 12) ships from M2. It drives integration tests, failure demos and the M8 load test.
 - **Alternatives.** Test only against real agents (costly, non-deterministic).
 - **Consequences.** Scale claims come from mock runs and are labelled as such. Real-agent results are shown separately.
 
@@ -93,6 +98,46 @@ Status values: **Accepted**, **Proposed** (needs a spike or review), **Supersede
 - **Decision.** A change that alters behaviour updates the matching doc section in the same change. Each task ends with a summary of at most five lines (what, why, tool or API, official link) that goes into LLD "Change notes" and into this log when a choice was made. CI flags changes under `loopn/` with no change under `docs/` (M2).
 - **Alternatives.** Docs after the fact (go stale). Quizzes and generated docs (rejected by the owner as impractical).
 - **Consequences.** The check is coarse; it does not prove the doc is right. Review of doc diffs stays with the owner.
+
+## ADR-0011. Planner generates draft roadmaps. The owner approves them
+
+- **Context.** Requiring the owner to write every task keeps Loopn from making sustained progress on a goal. A review of the first design (2026-10-25) identified this as the largest autonomy gap.
+- **Decision.** A planner run (an agent in a read-only workspace) turns a goal into a draft manifest with dependencies and risk labels. Loopn validates it, bounds it by policy ceilings, and submits it through the normal approval path. Only the owner approves. No setting lets a plan approve itself.
+- **Alternatives.** Owner-written manifests only (the earlier design). Self-approving plans (removes the one gate that bounds everything after it).
+- **Consequences.** Planner output is untrusted input (SEC-14, T-22). The manifest format gains a `risk` field (version 2). Auto-merge never relies on that label (ADR-0014).
+
+## ADR-0012. Bounded repair and automatic safe recovery
+
+- **Context.** Stopping at every test failure or restart makes the owner a bottleneck. The original design blocked on both.
+- **Decision.**
+  1. A repairable verification failure gets another attempt that receives verifier-observed feedback, starting from the base plus the previous candidate tree. Repairs consume approved attempts, so the owner's bound holds. Hard-gate failures are not repaired.
+  2. With `auto_recover = safe`, an interrupted attempt resumes without the owner when no external effect can have happened, or when GitHub evidence resolves an uncertain operation unambiguously. Everything else stays blocked. Crash loops are bounded.
+- **Alternatives.** Unlimited repair (unbounded cost and gaming surface). Always manual recovery (the earlier design, kept as the default setting).
+- **Consequences.** REL-04 is amended. The `stage` column becomes required. Feedback is derived from agent-influenced output and is passed as quoted data (T-22, T-24).
+
+## ADR-0013. Memory-informed routing from the journal, no vector store
+
+- **Context.** Static routing cannot use what Loopn has already observed. The owner wants scheduling that is aware of history. ADR-0006 rules out RAG infrastructure.
+- **Decision.** Routing statistics (success and duration by adapter, task kind and failure class) computed from the journal reorder static candidates once enough samples exist. Separately, short source-linked memory records feed a size-capped context package assembled by code. No embeddings or vector search.
+- **Alternatives.** Static routing only. LLM-chosen routing. Vector memory (unproven need, extra data path).
+- **Consequences.** With a single owner there is little history early on, so `min_samples` keeps new adapters in rotation. Stored text is untrusted input (SEC-15). Revisit ADR-0006 only if the package fails to find relevant context in practice.
+
+## ADR-0014. Autonomy levels and optional auto-merge with a separate credential
+
+- **Context.** Mandatory manual merge limits autonomy and should be a policy choice. The owner wants auto-merge available for people who need it. The push and PR token deliberately cannot merge (SEC-08).
+- **Decision.**
+  1. Per-project autonomy levels (`supervised` default, `assisted`, `autonomous`) are presets of settings, with overrides. Always-on rules hold at every level (LLD 17.1).
+  2. Auto-merge is off by default and needs `auto_merge.enabled` plus the `autonomous` level. Eligibility is decided from task kind, diff paths against an allowlist, verdict, exact-head required checks and branch protection. It does not use agent- or planner-assigned labels.
+  3. It uses a separate merge credential, held only by the merge module and absent from sandboxes. The push and PR credential does not gain merge rights.
+- **Alternatives.** No auto-merge (the earlier design). One credential for push, PR and merge (one leak then allows merging). GitHub's own auto-merge feature (still needs a credential that may enable it, though GitHub then enforces the merge conditions; not excluded as an implementation of step 3).
+- **Consequences.** New threat T-21 and requirement SEC-13. Spike S5 is extended to find the least-privilege merge credential and whether the merge call can require the expected head SHA (OQ-9). Nothing changes for users who leave auto-merge off.
+
+## ADR-0015. Autonomy milestones come before infrastructure milestones
+
+- **Context.** The first roadmap put API-key adapters, observability and scale-out before anything that reduces owner intervention.
+- **Decision.** New M4 (planner, bounded repair, safe recovery) and M5 (autonomy levels, memory-informed routing, optional auto-merge) come right after M3. API-key adapters, observability, scale-out and the mobile UI become M6 to M9. They stay in the plan and in the spec with their acceptance criteria. Only their order changed.
+- **Alternatives.** Keep the original order. Drop the infrastructure milestones (rejected by the owner).
+- **Consequences.** Demonstrating scale and observability comes later but is still required. Milestone numbers M4 to M7 in earlier notes now read M6 to M9.
 
 ## Spike results
 

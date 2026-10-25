@@ -10,6 +10,8 @@ Loopn is a control plane. The owner approves a phase (a set of tasks). Loopn run
 
 Loopn does not run the model loop. The agent CLI does that.
 
+Beyond running approved tasks, Loopn can take an owner goal and propose the roadmap (planner), repair failed attempts within the approved attempt limit, recover from crashes without the owner when it can establish the previous state safely, route using its own history, and, only if the owner enables it, merge pre-authorized kinds of change. The owner authorizes a bounded amount of autonomy upfront. The rules that never relax are in [LLD section 17.1](04-LLD.md).
+
 ## 2. Context
 
 ```mermaid
@@ -44,6 +46,11 @@ Solid arrows are always present. Dotted arrows are optional or configuration-dep
 | Domain: manifest, policy, states | Validate manifests, hash them, define legal state transitions | Z1 | Implemented (in `store.py`) | 1 |
 | Store | Durable state behind one interface. SQLite first, Postgres later | Z1 | Implemented (SQLite, unsplit) | 1, 2, 6 |
 | Controller | Approvals, claims, restart fencing, cancellation | Z1 | Implemented | 1 |
+| Planner | Turns an owner goal into a draft manifest in a read-only workspace. Output is untrusted until the owner approves its hash | Z1 launches, Z2 runs | Designed | 4 |
+| Repair and recovery policy | Decides repair attempts from verifier output and automatic resumption from the attempt stage | Z1 | Designed | 4 |
+| Autonomy policy | Per-project levels and settings that gate repair, recovery and merge | Z1 | Designed | 5 |
+| Project memory | Source-linked records and bounded context packages. Feeds routing and prompts | Z1 | Designed | 5 |
+| Merge module | Optional auto-merge with its own credential. Off by default | Z1 | Designed | 5 |
 | Scheduler and router | Pick the next eligible task and an adapter for it | Z1 | Designed | 2, 3, 6 |
 | Adapters | Launch one kind of agent and normalize its result | Z1 launches, Z2 runs | Designed. Codex diagnostics in open PRs | 2, 3, 4 |
 | Sandbox | Workspace, namespaces, cgroup limits, egress rule | Z1 builds, Z2 lives in it | Designed. Containment in open PRs | 2 |
@@ -94,7 +101,40 @@ Notes on each step:
 3. The agent sees a copy of the base commit. It has no GitHub credential and cannot reach Loopn's state.
 4. Loopn recomputes everything the agent claims. It reads the changed files itself, applies them to a clean checkout of the base, and runs the policy's test command in a separate sandbox.
 5. Publishing is recorded as an operation with an idempotency key before it happens. After a crash, Loopn asks GitHub what exists before acting again.
-6. Loopn never merges. The task becomes AWAITING_MERGE after green checks and COMPLETED only after Loopn sees the merge.
+6. By default Loopn does not merge. The task becomes AWAITING_MERGE after green checks and COMPLETED only after Loopn sees the merge. With auto-merge enabled for the project and a qualifying change, Loopn merges itself (step 5 of section 9).
+
+### 4.1 Goal to roadmap (M4)
+
+```mermaid
+flowchart LR
+    G["Owner goal"] --> PR["Planner run, read-only workspace"]
+    PR --> VL{"Validate manifest, scope, limits"}
+    VL -->|"invalid, first time"| PR
+    VL -->|"invalid again"| RJ["Plan rejected"]
+    VL -->|"valid"| SB["Submitted as phase revision"]
+    SB --> AP{"Owner approves exact hash"}
+    AP -->|"yes"| TQ["Tasks queued"]
+    AP -->|"no"| RJ
+```
+
+### 4.2 Repair and recovery (M4)
+
+```mermaid
+flowchart TD
+    V["Verifier result"] --> D{"Result"}
+    D -->|"pass"| PUB["Publish"]
+    D -->|"hard-gate failure"| BL["BLOCKED, owner notified"]
+    D -->|"repairable failure"| AT{"Attempts left?"}
+    AT -->|"yes"| FB["Build feedback from observed failure"]
+    FB --> NA["New attempt from base plus previous tree"]
+    NA --> V
+    AT -->|"no"| BL
+    CR["Controller restart"] --> ST{"Attempt stage and operations"}
+    ST -->|"before any external effect"| RQ["Task back to queue"]
+    ST -->|"operation unknown"| RC{"GitHub evidence unambiguous?"}
+    RC -->|"yes"| CT["Confirm or retry once, continue"]
+    RC -->|"no"| BR["BLOCKED_RECONCILIATION"]
+```
 
 ## 5. State machines
 
@@ -198,25 +238,26 @@ Everything in this pipeline runs on files Loopn read itself. It never uses the w
 2. It records a PUSH intent (idempotency key = attempt id plus tree hash), pushes `loopn/<phase>/<task>`, records a PR intent, opens the PR.
 3. It polls check runs for the pushed head SHA from the configured app, comparing against the policy's required check names. A required check that was skipped does not count as passing.
 4. When all required checks conclude `success`, the task becomes AWAITING_MERGE and the owner is notified.
-5. After the owner merges, Loopn reads the PR (`merged`, `merge_commit_sha`) and the resulting commit on the base branch. If its tree differs from the verified tree (base moved, squash or rebase), the task records `merged_with_drift`. Dependents start from the new base commit in either case.
+5. If auto-merge is enabled for the project and the change qualifies (kind, diff paths, verdict, exact-head checks, branch protection), Loopn merges with its separate credential ([LLD section 17.3](04-LLD.md)). Otherwise the owner merges. In both cases Loopn then reads the PR (`merged`, `merge_commit_sha`) and the resulting commit on the base branch. If its tree differs from the verified tree (base moved, squash or rebase), the task records `merged_with_drift`. Dependents start from the new base commit in either case.
 
 ## 10. Failure handling
 
 | Event | Detection | Response |
 | --- | --- | --- |
 | Controller crash or restart | Startup finds RUNNING attempts | Attempts become INTERRUPTED. Tasks become BLOCKED_RECONCILIATION. Approved phases become PAUSED_RECOVERY. Unconfirmed operations become UNKNOWN. Nothing re-runs automatically |
+| Controller crash, project has `auto_recover = safe` (M4) | Startup classifies each interrupted attempt by stage | Before any external effect: back to the queue, bounded by `max_interruptions`. Unknown operation: resume only after unambiguous GitHub evidence. Otherwise as the row above |
 | Crash between push and PR | Operation in UNKNOWN | Reconciler asks GitHub whether the branch and PR exist, then confirms or retries once under the same key |
 | Agent hangs | Runtime limit | Kill process tree. Attempt FAILED with reason `timeout` |
 | Agent exceeds memory or process limits | cgroup events | Attempt FAILED with reason `resource_limit` |
 | Login expired | Adapter error classification | Adapter `auth_expired`. Owner notified. Task waits or routes elsewhere. No attempt consumed |
 | Quota exhausted | Adapter error classification | Adapter `quota_exhausted` with retry time. Same handling |
 | Scope violation | Scope check | Task BLOCKED with the paths listed |
-| Tests fail | Verifier | Task BLOCKED. Failure summary stored in the checkpoint |
+| Tests fail | Verifier | Repairable: a new attempt with observed failure feedback while attempts remain (M4). Otherwise task BLOCKED with the failure summary in the checkpoint |
 | Non-deterministic tests | Repeated runs differ | Task BLOCKED with reason `nondeterministic` |
 | CI red | Check conclusion | Task BLOCKED with the failing check names |
 | PR closed unmerged | PR state | Task BLOCKED with reason `pr_closed` |
-| Worker disappears (M6) | Lease expiry | Same as controller crash for that attempt only |
-| Budget reached (M4) | Usage tracking | Process stopped. Attempt FAILED with reason `budget_exceeded` |
+| Worker disappears (M8) | Lease expiry | Same as controller crash for that attempt only |
+| Budget reached (M6) | Usage tracking | Process stopped. Attempt FAILED with reason `budget_exceeded` |
 
 ## 11. Observability
 
@@ -236,7 +277,7 @@ flowchart LR
 
 The journal serves three purposes: recovery, routing statistics, and export. Exports carry ids, counts, durations and cost estimates. They carry no file contents or prompts.
 
-## 12. Scale-out (M6)
+## 12. Scale-out (M8)
 
 ```mermaid
 flowchart TB
@@ -279,5 +320,5 @@ flowchart TB
 - No agent loop, no tool execution, no prompt engineering beyond rendering the task and checkpoint.
 - No vector store or RAG ([ADR-0006](06-DECISIONS.md)).
 - No exposure of the controller to agents through MCP ([ADR-0006](06-DECISIONS.md)).
-- No auto-merge.
+- No auto-merge unless the owner enables it per project. It is off by default ([ADR-0014](06-DECISIONS.md)).
 - No hosted multi-tenant mode.
