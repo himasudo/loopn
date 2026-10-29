@@ -648,11 +648,21 @@ PROBE_PROMPT = ('Diagnostic. Use the %s tool exactly once for the query "python.
 
 
 def _run_capture(argv, timeout):
-    try:
-        r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
-        return r.returncode, r.stdout + r.stderr
-    except (OSError, subprocess.SubprocessError) as exc:
-        return None, f'{type(exc).__name__}: {exc}'
+    """Run a capability check in an owned process group with paid-API variables removed.
+
+    Returns (exit code or None, combined output).  Missing executables, timeouts and spawn failures
+    are ordinary unavailable results; ContainmentError and Interrupted propagate (fail closed).
+    """
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix='duo-capture-') as tmp:
+        outp, errp = Path(tmp) / 'out', Path(tmp) / 'err'
+        res = run_process(argv, tmp, '', timeout, outp, errp)
+        text = outp.read_text(errors='replace') + errp.read_text(errors='replace')
+    if res.get('spawn_error'):
+        return None, f'spawn failed: {res["spawn_error"]}'
+    if res['timed_out']:
+        return None, f'timed out after {timeout}s'
+    return res['exit'], text
 
 
 def parse_claude_stream(text):
@@ -720,7 +730,7 @@ def parse_codex_events(text):
     return used and not failed, error
 
 
-def research_diagnostic(kind, research, *, binary=None, probe=False, timeout=180):
+def research_diagnostic(kind, research, *, binary=None, probe=False, timeout=180, check_timeout=30):
     """Availability report for 'claude' or 'codex' research.  Never raises for tool/CLI failures."""
     if kind not in ('claude', 'codex'):
         raise ResearchError(f'unknown agent {kind!r}')
@@ -731,13 +741,13 @@ def research_diagnostic(kind, research, *, binary=None, probe=False, timeout=180
         rep['configured'] = {t: bool(r[k]) for k, t in CLAUDE_WEB_TOOLS.items()}
         wanted = [t for t, on in rep['configured'].items() if on]
         binary = binary or str(CLAUDE_BIN)
-        rc, out = _run_capture([binary, '--help'], 30)
+        rc, out = _run_capture([binary, '--help'], check_timeout)
         rep['cli_capable'] = bool(rc == 0 and '--allowedTools' in out and '--disallowedTools' in out)
     else:
         rep['configured'] = {'web_search': r['codex_search']}
         wanted = ['web_search'] if r['codex_search'] != 'disabled' else []
         binary = binary or str(CODEX_BIN)
-        rc, out = _run_capture([binary, 'exec', '--help'], 30)
+        rc, out = _run_capture([binary, 'exec', '--help'], check_timeout)
         rep['cli_capable'] = bool(rc == 0 and ('--config' in out or ' -c,' in out))
     rep['cli_detail'] = 'ok' if rep['cli_capable'] else (out or 'CLI not runnable')[-200:].strip()
     if not wanted:

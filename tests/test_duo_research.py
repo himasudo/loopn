@@ -326,6 +326,83 @@ class Diagnostic(unittest.TestCase):
         self.assertEqual(json.loads(buf.getvalue())[0]['status'], 'unverified')
 
 
+class CaptureIsolation(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = self.tmp.name
+        saved = dict(os.environ)
+        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(saved)))
+        for k in ag.PAID_API_ENV:
+            os.environ[k] = 'secret'
+        os.environ['DUO_ORDINARY'] = 'kept'
+
+    def fake(self, name, help_text, spawn_child=False, sleep=0):
+        pidfile = Path(self.dir) / 'child.pid'
+        body = ('import os, sys, time, subprocess\n'
+                f'leaked = [k for k in {list(ag.PAID_API_ENV)!r} if k in os.environ]\n'
+                'if leaked or os.environ.get("DUO_ORDINARY") != "kept":\n'
+                '    print("BADENV", leaked); sys.exit(3)\n'
+                f'if {spawn_child!r}:\n'
+                '    c = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])\n'
+                f'    open({str(pidfile)!r}, "w").write(str(c.pid))\n'
+                f'time.sleep({sleep!r})\n'
+                f'print({help_text!r})\n')
+        return script(self.dir, name, body), pidfile
+
+    def assert_gone(self, pidfile):
+        pid = int(pidfile.read_text())
+        try:
+            os.kill(pid, 0)
+            alive = Path(f'/proc/{pid}/stat').read_text().split()[2] != 'Z'
+        except (ProcessLookupError, FileNotFoundError):
+            alive = False
+        self.assertFalse(alive)
+
+    def test_no_paid_env_and_ordinary_env_kept(self):
+        b, _ = self.fake('claude', '--allowedTools --disallowedTools')
+        self.assertTrue(ag.research_diagnostic('claude', BOTH, binary=b)['cli_capable'])
+        b, _ = self.fake('codex', '-c, --config')
+        self.assertTrue(ag.research_diagnostic('codex', BOTH, binary=b)['cli_capable'])
+
+    def test_descendant_drained_on_normal_exit(self):
+        b, pf = self.fake('claude', '--allowedTools --disallowedTools', spawn_child=True)
+        self.assertTrue(ag.research_diagnostic('claude', BOTH, binary=b)['cli_capable'])
+        self.assert_gone(pf)
+
+    def test_descendant_drained_on_timeout(self):
+        for kind in ('claude', 'codex'):
+            b, pf = self.fake(kind, 'x', spawn_child=True, sleep=30)
+            r = ag.research_diagnostic(kind, BOTH, binary=b, check_timeout=1)
+            self.assertEqual((r['cli_capable'], r['status']), (False, 'unavailable'))
+            self.assertIn('timed out', r['cli_detail'])
+            self.assert_gone(pf)
+
+    def test_nonzero_exit_unavailable(self):
+        b = script(self.dir, 'claude', 'import sys\nprint("--allowedTools --disallowedTools")\nsys.exit(2)\n')
+        r = ag.research_diagnostic('claude', BOTH, binary=b)
+        self.assertEqual((r['cli_capable'], r['status']), (False, 'unavailable'))
+
+    def test_containment_failure_fails_closed(self):
+        b, _ = self.fake('claude', '--allowedTools --disallowedTools')
+        orig = ag.drain_group
+
+        def boom(*a, **k):
+            raise ag.ContainmentError('stuck')
+        ag.drain_group = boom
+        self.addCleanup(setattr, ag, 'drain_group', orig)
+        with self.assertRaises(ag.ContainmentError):
+            ag.research_diagnostic('claude', BOTH, binary=b)
+
+    def test_non_probe_runs_only_help(self):
+        log = Path(self.dir) / 'argv.log'
+        b = script(self.dir, 'claude', 'import sys\n'
+                   f'open({str(log)!r}, "a").write(" ".join(sys.argv[1:]) + "\\n")\n'
+                   'print("--allowedTools --disallowedTools")\n')
+        ag.research_diagnostic('claude', BOTH, binary=b)
+        self.assertEqual(log.read_text().splitlines(), ['--help'])
+
+
 class EvidenceValidation(unittest.TestCase):
     @staticmethod
     def _claude(*blocks):
