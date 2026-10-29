@@ -326,6 +326,42 @@ class Diagnostic(unittest.TestCase):
         self.assertEqual(json.loads(buf.getvalue())[0]['status'], 'unverified')
 
 
+class EvidenceValidation(unittest.TestCase):
+    @staticmethod
+    def _claude(*blocks):
+        return '\n'.join(json.dumps({'message': {'content': [b]}}) for b in blocks)
+
+    def test_claude_bad_ids_never_succeed(self):
+        use = {'type': 'tool_use', 'name': 'WebSearch'}
+        for uid in (None, '', 5, ['x'], {'a': 1}):
+            text = self._claude(dict(use, id=uid), {'type': 'tool_result', 'tool_use_id': uid})
+            self.assertEqual(ag.parse_claude_stream(text)[0], {})
+        text = self._claude(dict(use, id='a'), {'type': 'tool_result', 'tool_use_id': 'b'},
+                            {'type': 'tool_result'})
+        self.assertEqual(ag.parse_claude_stream(text)[0], {})
+
+    def test_claude_valid_and_failed(self):
+        use = {'type': 'tool_use', 'name': 'WebSearch', 'id': 'a'}
+        ok = {'type': 'tool_result', 'tool_use_id': 'a'}
+        self.assertEqual(ag.parse_claude_stream(self._claude(use, ok))[0], {'WebSearch': 'success'})
+        bad = dict(ok, is_error=True)
+        self.assertEqual(ag.parse_claude_stream(self._claude(use, bad, ok))[0], {'WebSearch': 'failed'})
+
+    def test_codex_events(self):
+        def ev(t='item.completed', **kw):
+            return json.dumps({'type': t, 'item': dict({'type': 'web_search'}, **kw)})
+        self.assertTrue(ag.parse_codex_events(ev())[0])
+        self.assertTrue(ag.parse_codex_events(ev(id='x', status='completed'))[0])
+        self.assertFalse(ag.parse_codex_events(ev(status='failed'))[0])
+        self.assertFalse(ag.parse_codex_events(ev(error={'message': 'boom'}))[0])
+        self.assertFalse(ag.parse_codex_events(ev('item.failed'))[0])
+        self.assertFalse(ag.parse_codex_events(ev(status=7))[0])
+        used, err = ag.parse_codex_events('\n'.join([ev(), ev(status='failed')]))
+        self.assertFalse(used)
+        self.assertTrue(err)
+        self.assertFalse(ag.parse_codex_events('')[0])
+
+
 class OfflineIsolation(unittest.TestCase):
     def test_paid_api_env_not_inherited_and_tests_have_no_network(self):
         self.assertIn('ANTHROPIC_API_KEY', ag.PAID_API_ENV)

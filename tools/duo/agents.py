@@ -673,8 +673,10 @@ def parse_claude_stream(text):
             if not isinstance(blk, dict):
                 continue
             if blk.get('type') == 'tool_use' and blk.get('name') in CLAUDE_WEB_TOOLS.values():
-                calls[blk.get('id')] = blk['name']
-            elif blk.get('type') == 'tool_result' and blk.get('tool_use_id') in calls:
+                if isinstance(blk.get('id'), str) and blk['id']:
+                    calls[blk['id']] = blk['name']
+            elif (blk.get('type') == 'tool_result' and isinstance(blk.get('tool_use_id'), str)
+                  and blk['tool_use_id'] in calls):
                 name = calls[blk['tool_use_id']]
                 ok = not blk.get('is_error')
                 if not ok:
@@ -687,10 +689,13 @@ def parse_claude_stream(text):
     return outcome, final_error
 
 
+_CODEX_OK_STATUS = ('completed', 'complete', 'success', 'succeeded', 'ok')
+
+
 def parse_codex_events(text):
     """(used, error) from a `codex exec --json` stream: a completed web_search item, and any
     explicit error / failed-turn event anywhere in the stream."""
-    used, error = False, None
+    used, failed, error = False, False, None
     for line in (text or '').splitlines():
         try:
             ev = json.loads(line)
@@ -699,11 +704,20 @@ def parse_codex_events(text):
         if not isinstance(ev, dict):
             continue
         item = ev.get('item') if isinstance(ev.get('item'), dict) else None
-        if item and item.get('type') == 'web_search' and ev.get('type') == 'item.completed':
-            used = True
+        if item and item.get('type') == 'web_search' and ev.get('type') in ('item.completed', 'item.failed'):
+            status = item.get('status')
+            bad = (ev.get('type') == 'item.failed' or item.get('error') not in (None, '', False, {}, [])
+                   or (status is not None and not (isinstance(status, str)
+                                                   and status.strip().lower() in _CODEX_OK_STATUS)))
+            if bad:
+                failed = True
+                error = error or 'web_search item failed: ' + json.dumps(
+                    item.get('error') or status or ev.get('type'))[:400]
+            else:
+                used = True
         if ev.get('type') in ('error', 'turn.failed'):
             error = json.dumps(ev.get('error', ev.get('message', '')))[:500] or 'error'
-    return used, error
+    return used and not failed, error
 
 
 def research_diagnostic(kind, research, *, binary=None, probe=False, timeout=180):

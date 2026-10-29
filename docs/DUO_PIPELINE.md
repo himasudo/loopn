@@ -126,6 +126,11 @@ agent is made, and the status is `available` only if a tool-result success (Clau
 completed `web_search` item (`codex exec --json`) was observed. Authentication failure, quota/rate limit,
 timeout, a missing CLI option, a tool error, or the model merely claiming to have searched all yield
 `unavailable` with a reason. Exit status is 0 only when every checked agent is `available` (otherwise 5).
+Evidence is validated, not assumed: a Claude `tool_result` counts only when its `tool_use_id` is a nonempty
+string matching a web `tool_use` with a nonempty string `id` (missing, malformed or unmatched IDs are ignored),
+and `is_error` makes the tool failed. A Codex `web_search` `item.completed` counts only without an `error` and
+with no `status` other than completed/success; a failed status, error evidence or `item.failed` is decisive even
+when other searches succeeded. Without `--probe` the status stays `unverified`; disabled research is `unavailable`.
 Do not use `--probe` as an acceptance test. The independent Codex review stays mandatory before integration.
 
 ## Tests
