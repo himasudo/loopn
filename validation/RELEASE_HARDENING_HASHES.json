@@ -1,0 +1,11 @@
+{
+  "tests/test_duo_release_hardening.py": "2cae1085d6346132b7a91dcbc09fadddd7a3ca1c9d4191307dc490c4f62bc8b3",
+  "tools/duo/sandbox.py": "b016afe6a78b8e0cb27a5f9af9ee5267f683e4aeb5a3abe642449dc7d4743378",
+  "tools/duo/supervisor.py": "92fe47c7455d0f914df095d9f852bf9cbd8bcbb801fe5395cddd01573231f871",
+  "validation/TRUSTED_VM_ACCEPTANCE_DESIGN.md": "36c4afeb6b31ff52bd58864ece4de360321e480c49e9cb89445ff8035c5a2b4f",
+  "validation/operator/README.md": "0f2cca29b7c3b544c0b0ee9b357f2869db264f200a685f39ed7ba2f856d81fdc",
+  "validation/operator/controller.py": "0183c1e764e57615371516f520709238ec543e61714587ac658dc2a5695c9330",
+  "validation/release-targeted-tests-attempt-1.log": "a2b9fe17d4f2d9e3ead34c2134756911747e438611c2c7cf78423035ee95ea12",
+  "validation/release-targeted-tests-attempt-2.log": "41cbb5dc1cdcf167a153d2a403a751380e13c615550b5ecf25cae9e7603bcbef",
+  "validation/release-targeted-tests-attempt-3.log": "950e0b45ac9bdea773585694f1c5ed5d1d8017e09999f7895fc5a955b2f7173c"
+}

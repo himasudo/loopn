@@ -1,0 +1,36 @@
+test_manifest_pins_modes_bytes_and_symlinks (tests.test_duo_release_hardening.OperatorCandidate.test_manifest_pins_modes_bytes_and_symlinks) ... ok
+test_missing_pins_and_host_connections_fail_closed (tests.test_duo_release_hardening.OperatorCandidate.test_missing_pins_and_host_connections_fail_closed) ... ok
+test_safe_plan_never_attests_acceptance (tests.test_duo_release_hardening.OperatorCandidate.test_safe_plan_never_attests_acceptance) ... ok
+test_claude_supervisor_blocks_before_credentials_or_process (tests.test_duo_release_hardening.SecretAndRoleContract.test_claude_supervisor_blocks_before_credentials_or_process) ... ERROR
+test_environment_secret_never_enters_launch_or_evidence (tests.test_duo_release_hardening.SecretAndRoleContract.test_environment_secret_never_enters_launch_or_evidence) ... ok
+test_reviewer_rejected_before_home_or_probe (tests.test_duo_release_hardening.SecretAndRoleContract.test_reviewer_rejected_before_home_or_probe) ... ok
+test_context_change_invalidates_probe (tests.test_duo_readiness.Readiness.test_context_change_invalidates_probe) ... ok
+test_early_gate_checks_both_roles_without_preparing_home (tests.test_duo_readiness.Readiness.test_early_gate_checks_both_roles_without_preparing_home) ... ok
+test_missing_facility_and_timeout_fail_closed (tests.test_duo_readiness.Readiness.test_missing_facility_and_timeout_fail_closed) ... ok
+test_network_and_credentials_are_separate (tests.test_duo_readiness.Readiness.test_network_and_credentials_are_separate) ... ok
+test_outer_loopback_requirement_is_read_only_and_fail_closed (tests.test_duo_readiness.Readiness.test_outer_loopback_requirement_is_read_only_and_fail_closed) ... ok
+test_privileged_or_replaceable_bwrap_is_refused_without_execution (tests.test_duo_readiness.Readiness.test_privileged_or_replaceable_bwrap_is_refused_without_execution) ... ok
+test_raw_evidence_and_role_denial (tests.test_duo_readiness.Readiness.test_raw_evidence_and_role_denial) ... ok
+test_ready_requires_role_identity_and_namespace_evidence (tests.test_duo_readiness.Readiness.test_ready_requires_role_identity_and_namespace_evidence) ... ok
+test_root_and_unsupported_role_never_execute (tests.test_duo_readiness.Readiness.test_root_and_unsupported_role_never_execute) ... ok
+test_root_directory_mode_is_fingerprinted (tests.test_duo_readiness.Readiness.test_root_directory_mode_is_fingerprinted) ... ok
+test_supervisor_records_gate_denial_as_security_block (tests.test_duo_readiness.Readiness.test_supervisor_records_gate_denial_as_security_block) ... ok
+test_test_role_never_shares_network (tests.test_duo_readiness.Readiness.test_test_role_never_shares_network) ... ok
+test_timeout_preserves_partial_raw_output (tests.test_duo_readiness.Readiness.test_timeout_preserves_partial_raw_output) ... ok
+test_wrap_denial_preserves_evidence_and_never_returns_launch (tests.test_duo_readiness.Readiness.test_wrap_denial_preserves_evidence_and_never_returns_launch) ... ok
+
+======================================================================
+ERROR: test_claude_supervisor_blocks_before_credentials_or_process (tests.test_duo_release_hardening.SecretAndRoleContract.test_claude_supervisor_blocks_before_credentials_or_process)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/home/loopnagent/loopn-development/.duo-security-and-validation-hardening-v1/tests/test_duo_release_hardening.py", line 39, in test_claude_supervisor_blocks_before_credentials_or_process
+    runner.call_agent(agent, 'implementer', 1, 'implement', 'prompt', d, 1)
+  File "/home/loopnagent/loopn-development/.duo-security-and-validation-hardening-v1/tools/duo/supervisor.py", line 788, in call_agent
+    'schema_path': self.job.root / 'review-schema.json'}
+                   ~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~
+TypeError: unsupported operand type(s) for /: 'Mock' and 'str'
+
+----------------------------------------------------------------------
+Ran 20 tests in 0.016s
+
+FAILED (errors=1)

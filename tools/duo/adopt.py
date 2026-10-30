@@ -78,7 +78,7 @@ def fingerprint(root):
     try:
         entries = [root] if not root.is_dir() or root.is_symlink() else None
         if entries is None:
-            entries = []
+            entries = [root]
             for dp, dn, fn in os.walk(root, followlinks=False):
                 dn.sort()
                 entries += [Path(dp) / n for n in sorted(dn + fn)]

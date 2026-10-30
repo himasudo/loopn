@@ -28,6 +28,7 @@ from pathlib import Path
 
 from . import agents as ag
 from . import integrity as ig
+from . import reviewer_service as rs
 from . import sandbox as sb
 
 SCHEMA = 'loopn.duo-job.v1'
@@ -248,17 +249,31 @@ def _source_files(src):
     return out
 
 
-def make_baseline(src, dest):
+def _exact_files(src):
+    """Every file under src, nothing skipped (an authoritative export has no ignore semantics)."""
+    out = []
+    for dp, dn, fn in os.walk(src):
+        out += [os.path.relpath(os.path.join(dp, f), src) for f in fn]
+        out += [os.path.relpath(os.path.join(dp, d), src) for d in dn if os.path.islink(os.path.join(dp, d))]
+    return sorted(out)
+
+
+def make_baseline(src, dest, exact=False):
     """Snapshot src's working tree (staged + unstaged + untracked, minus ignored) into a
-    private git repo at dest with tag duo-baseline.  The source is only read."""
+    private git repo at dest with tag duo-baseline.  The source is only read.
+
+    exact=True is for authoritative integration exports: every file is copied, whatever ignore rules
+    or cache-directory names say, and the baseline tree must contain exactly those files."""
     src, dest = Path(src), Path(dest)
     dest.mkdir(parents=True)
-    for rel in _source_files(src):
+    copied = set()
+    for rel in (_exact_files(src) if exact else _source_files(src)):
         s = src / rel
         if not (s.is_symlink() or s.is_file()):
             continue
         d = dest / rel
         d.parent.mkdir(parents=True, exist_ok=True)
+        copied.add(rel)
         if s.is_symlink():
             os.symlink(os.readlink(s), d)
         else:
@@ -267,16 +282,19 @@ def make_baseline(src, dest):
     gd.mkdir()
     (gd / PRIVATE_GITDIR_MARKER).write_text('supervisor-owned git dir for the sibling workspace\n')
     tree = init_repo(dest)                  # -> supervisor-private repo (see private_gitdir)
+    tracked = {p for p in git(dest, 'ls-files', '-z').stdout.decode(errors='surrogateescape').split('\0') if p}
+    if tracked != copied:                   # fail closed: the baseline must be exactly what was copied
+        raise JobError(f'baseline tree does not match the snapshot files: {sorted(tracked ^ copied)[:5]}')
     # The agent's own repository, for its convenience only (git diff/status inside the workspace).
     git(dest, 'init', '-q', private=False)
-    git(dest, 'add', '-A', private=False)
+    git(dest, 'add', '-A', '-f', private=False)
     git(dest, 'commit', '-q', '--allow-empty', '-m', 'baseline', private=False)
     return tree
 
 
 def init_repo(d):
     git(d, 'init', '-q')
-    git(d, 'add', '-A')
+    git(d, 'add', '-A', '-f')       # d holds exactly the snapshot; tracked files matched by ignore rules stay
     git(d, 'commit', '-q', '--allow-empty', '-m', 'duo baseline')
     git(d, 'tag', '-f', 'duo-baseline')
     return gtext(d, 'rev-parse', 'HEAD^{tree}')
@@ -521,18 +539,29 @@ def review_prompt(spec, n, patch_text, patch_path, stat, tests, prev):
 
 # ---------------------------------------------------------------- job creation
 
-def create_job(jobs_root, task, source, *, test_commands, max_rounds=3, max_minutes=45,
-               implement_minutes=20, review_minutes=10, test_timeout_s=600, retries=1,
-               retry_backoff_s=5, allow_no_tests=False, protect=None, guards=None, allow_generated=None,
-               implementer=None, reviewer=None, min_free_mb=1024, max_patch_bytes=2_000_000,
-               sandbox=True, sandbox_ro=None, sandbox_rw=None, privileged_test_commands=None,
-               privileged_authorization=None, research=None):
+def validate_submission(task, test_commands, *, allow_no_tests=False, max_rounds=3, max_minutes=45):
+    """Credential-free request checks.  The CLI runs these before its auth preflight so an invalid
+    request fails the same way on every host; create_job repeats them (it is also called directly)."""
     if not task or len(task.strip()) < 10:
         raise JobError('task text is too short')
     if not 1 <= max_rounds <= 10 or not 1 <= max_minutes <= 240:
         raise JobError('budget out of range (rounds 1-10, minutes 1-240)')
     if not test_commands and not allow_no_tests:
         raise JobError('at least one --test-cmd is required (or pass --allow-no-tests)')
+
+
+def create_job(jobs_root, task, source, *, test_commands, max_rounds=3, max_minutes=45,
+               implement_minutes=20, review_minutes=10, test_timeout_s=600, retries=1,
+               retry_backoff_s=5, allow_no_tests=False, protect=None, guards=None, allow_generated=None,
+               implementer=None, reviewer=None, min_free_mb=1024, max_patch_bytes=2_000_000,
+               sandbox=True, sandbox_ro=None, sandbox_rw=None, privileged_test_commands=None,
+               privileged_authorization=None, research=None, exact_source=False, publish=None):
+    """publish: a binding from publication.resolve_binding() (operator standing policy), or None.
+    It is re-validated against the policy file at publication time; it never grants authority itself."""
+    validate_submission(task, test_commands, allow_no_tests=allow_no_tests, max_rounds=max_rounds,
+                        max_minutes=max_minutes)
+    if publish is not None and not sandbox:
+        raise JobError('publication requires the OS sandbox')
     source = Path(source).resolve()
     if not source.is_dir():
         raise JobError(f'source is not a directory: {source}')
@@ -576,14 +605,22 @@ def create_job(jobs_root, task, source, *, test_commands, max_rounds=3, max_minu
             'privileged_authorization': (privileged_authorization or '').strip() or None,
             'implementer': implementer or {'kind': 'claude'},
             'reviewer': reviewer or {'kind': 'codex'}, 'research': research,
-            'min_free_mb': min_free_mb, 'max_patch_bytes': max_patch_bytes}
+            'min_free_mb': min_free_mb, 'max_patch_bytes': max_patch_bytes, 'publish': publish}
+    if publish is not None:
+        # Unsandboxed agent-written code could reach the operator's policy and token: never combine.
+        why = ('privileged test commands run agent-written code outside the sandbox' if privileged_test_commands
+               else 'publication binding was made for a different source' if publish.get('source') != str(source)
+               else None)
+        if why:
+            shutil.rmtree(job.root, ignore_errors=True)
+            raise JobError(f'publication refused: {why}')
     try:
         baseline_guards = fingerprints(guard_paths(spec))
     except ig.FingerprintError as exc:
         shutil.rmtree(job.root, ignore_errors=True)
         raise JobError(f'cannot establish a trusted baseline for protected locations: {exc}')
     atomic_write(job.spec_path, json.dumps(spec, indent=2) + '\n')
-    tree = make_baseline(source, job.impl)
+    tree = make_baseline(source, job.impl, exact=exact_source)
     commit = gtext(job.impl, 'rev-parse', 'HEAD')
     tar_bytes = git(job.impl, 'archive', '--format=tar', commit).stdout
     (job.root / 'baseline.tar').write_bytes(tar_bytes)
@@ -700,6 +737,9 @@ class Runner:
             self.finish(s.status, s.reason, s.kind)
         except ag.Interrupted:
             self.finish(INTERRUPTED, 'interrupted by signal; resume with `loopn-duo resume`')
+        except sb.SandboxError as exc:
+            job.event('sandbox_readiness_denied', evidence=exc.evidence, reason=str(exc))
+            self.finish(B_SECURITY, str(exc), 'sandbox_unavailable')
         except IntegrityError as exc:
             self.finish(B_SECURITY, f'integrity check failed: {exc}', 'integrity')
         except Exception as exc:  # supervisor bug or unexpected environment failure
@@ -766,26 +806,61 @@ class Runner:
             ctx = {'role': role, 'round': n, 'cwd': cwd, 'last_message': last,
                    'system_prompt': SYSTEM_PROMPT + (' ' + notice if notice else ''),
                    'schema_path': self.job.root / 'review-schema.json'}
-            sandboxed = bool(self.spec.get('sandbox')) and role == 'implementer'
-            if sandboxed and agent.kind == 'claude':
-                timeout = self.ensure_claude_token(timeout)
+            sandboxed = bool(self.spec.get('sandbox'))
+            if sandboxed and role == 'reviewer' and agent.kind == 'claude':
+                raise sb.SandboxError('Claude reviewer has no sandbox credential contract; launch refused')
+            service = None
+            if sandboxed and role == 'reviewer' and agent.kind == 'codex':
+                # Operator-provisioned dedicated reviewer identity (Codex's own command sandbox works there).
+                try:
+                    service = rs.load_config()
+                    if service is not None:
+                        rs.check_socket(service)      # provisioned socket contract, before any credential
+                except rs.ServiceError as exc:
+                    raise sb.SandboxError(f'reviewer service configuration refused: {exc}')
+            if sandboxed and service is None:
+                # Refuse before constructing agent code or fetching credentials.
+                sb.runtime_mounts({'claude': 'claude', 'codex': 'codex'}.get(agent.kind))
+                if agent.kind == 'claude':
+                    timeout = self.ensure_claude_token(timeout)
+                elif agent.kind == 'codex':
+                    timeout = self.ensure_codex_token(timeout)
             self.job.event('agent_start', role=role, round=n, attempt=attempt + 1, agent=agent.kind,
-                           sandboxed=sandboxed)
+                           sandboxed=sandboxed, **({'reviewer_service': service['socket']} if service else {}))
 
             argv, env = agent.argv(ctx), agent.env(ctx)
-            if sandboxed:
-                if agent.kind == 'command':      # scripted test agents: pass their DUO_MOCK_* settings through
-                    env.update({k: v for k, v in os.environ.items() if k.startswith('DUO_MOCK_')})
-                if agent.kind == 'claude':
-                    token, _ = sb.claude_access_token()
-                    if not token:
-                        raise Stop(B_AUTH, 'no Claude login found for the sandboxed implementer; log in and resume')
-                    env['CLAUDE_CODE_OAUTH_TOKEN'] = token     # access token only; never the refresh token
-                argv, env = sb.wrap(argv, role='implementer', cwd=cwd, sandbox_root=self.job.root / 'sandbox',
-                                    rw=[cwd, agent_out, *self.spec.get('sandbox_rw', [])],
-                                    ro=self.spec.get('sandbox_ro', []), env=env), {}
-            res = self.run_owned(argv, cwd, (notice + '\n\n' + prompt) if notice and agent.kind != 'claude' else prompt,
-                                 timeout, out, err, env,
+            stdin_text = (notice + '\n\n' + prompt) if notice and agent.kind != 'claude' else prompt
+            if service is not None:
+                if argv[0] != str(ag.CODEX_BIN):
+                    raise sb.SandboxError('custom codex executable forbidden for credential handoff')
+                # The service builds the read-only Codex argv itself; Duo sends only the pinned workspace,
+                # prompt, schema and search mode.  Its result is written to the private agent_out dir.
+                stdin_text = rs.review_request(cwd, stdin_text, ctx['schema_path'], timeout,
+                                               search=agent.research['codex_search'])
+                argv, env = rs.review_launch(service, last), {}
+            elif sandboxed:
+                if agent.kind == 'command' and os.environ.get('DUO_MOCK_PLAN'):
+                    env['DUO_MOCK_PLAN'] = os.environ['DUO_MOCK_PLAN']   # scripted fixtures only
+                fixed = {'claude': (ag.CLAUDE_BIN, sb.CLAUDE_RUNTIME), 'codex': (ag.CODEX_BIN, sb.CODEX_RUNTIME)}
+                if agent.kind in fixed:
+                    host_bin, runtime_bin = fixed[agent.kind]
+                    if argv[0] != str(host_bin):
+                        raise sb.SandboxError(f'custom {agent.kind} executable forbidden for credential handoff')
+                    argv[0] = runtime_bin
+                if role == 'implementer':
+                    argv = sb.wrap(argv, role='implementer', cwd=cwd, sandbox_root=self.job.root / 'sandbox',
+                                   rw=[cwd, agent_out, *self.spec.get('sandbox_rw', [])],
+                                   ro=self.spec.get('sandbox_ro', []), env=env,
+                                   claude_auth=agent.kind == 'claude')
+                else:
+                    # The reviewed workspace and schema are read-only; only its output dir is writable.
+                    schema = [str(ctx['schema_path'])] if Path(ctx['schema_path']).is_file() else []
+                    argv = sb.wrap(argv, role=sb.REVIEW_ROLE, cwd=cwd, sandbox_root=self.job.root / 'sandbox',
+                                   rw=[agent_out, *self.spec.get('sandbox_rw', [])],
+                                   ro=[cwd, *schema, *self.spec.get('sandbox_ro', [])], env=env,
+                                   network=agent.kind == 'codex', codex_auth=agent.kind == 'codex')
+                env = {}
+            res = self.run_owned(argv, cwd, stdin_text, timeout, out, err, env,
                                  role=role, round=n, label=label, attempt=attempt + 1)
             if res.get('drained'):
                 self.job.event('agent_descendants_killed', role=role, round=n, pids=res['drained'])
@@ -914,7 +989,9 @@ class Runner:
         """The sandboxed implementer receives only the Claude ACCESS token (no refresh token), so it
         cannot refresh it.  If the token would expire during the attempt, either shorten the attempt to
         fit, or wait for expiry and refresh OUTSIDE the sandbox with a fixed, tool-less request run under
-        normal process ownership and the job budget.  Returns the (possibly reduced) attempt timeout."""
+        normal process ownership and the job budget.  No agent or workspace code is involved: the trusted
+        CLI runs in an empty private directory with every tool and MCP server disabled.
+        Returns the (possibly reduced) attempt timeout."""
         def remaining():
             return sb.claude_access_token()[1]
         rem = remaining()
@@ -940,6 +1017,19 @@ class Runner:
         if rem is None or rem < 600:
             raise Stop(B_AUTH, 'Claude access token could not be refreshed outside the sandbox; log in and resume')
         return min(timeout, rem - 360, self.step_timeout(timeout / 60))
+
+    def ensure_codex_token(self, timeout):
+        """Codex reviewer analogue: shorten the attempt to the access token's lifetime or stop for
+        operator login.  No automatic refresh: the refresh token never leaves the operator's file."""
+        rem = sb.codex_auth_document()[1]
+        if rem is None:
+            raise Stop(B_AUTH, 'no usable Codex ChatGPT login for the sandboxed reviewer; run `codex login` and resume')
+        if rem > timeout + 360:
+            return timeout
+        if rem - 360 >= 300:
+            self.job.event('codex_token_short', remaining_s=int(rem), timeout_s=int(rem - 360))
+            return rem - 360
+        raise Stop(B_AUTH, 'Codex access token near expiry; run any `codex` command or `codex login` and resume')
 
     def do_tests(self, n, rd):
         job, spec = self.job, self.spec
@@ -1104,11 +1194,37 @@ def run_job(job, *, log=print):
             st['active_agent'] = None
             job.save_state(st)
             job.event('agent_record_stale', reason=why, agent=rec)
-        return Runner(job, log).run()
+        status = Runner(job, log).run()
+        if status == READY and job.spec.get('publish'):
+            # Automatic trigger: tests passed and the independent review approved this exact tree.
+            publish_ready_job(job, log=log, locked=True)
+        return status
     finally:
         for s, h in old.items():
             signal.signal(s, h)
         os.close(fd)
+
+
+PUBLISH_TRANSPORT = None    # test hook: an in-memory publisher.Transport; None = real GitHub transport
+
+
+def publish_ready_job(job, *, log=print, locked=False):
+    """Automatic (on READY) or recovery publication of a policy-bound job.  Never merges."""
+    from . import publication
+    fd = None if locked else acquire_lock(job)
+    try:
+        rec = publication.publish_job(job, transport=PUBLISH_TRANSPORT)
+        if rec is None:
+            raise JobError('job was not bound to a publishing policy when it was created')
+        st = job.load_state()
+        write_report(job, st, job.spec)
+        log(f'{job.root.name}: publication {rec["status"]}' +
+            (f': PR #{rec["pr_number"]} {rec.get("branch")}' if rec.get('pr_number') else '') +
+            (f' ({rec["error"]})' if rec.get('error') else ''))
+        return rec
+    finally:
+        if fd is not None:
+            os.close(fd)
 
 
 def resume_job(job, *, add_rounds=0, add_minutes=0, log=print):
@@ -1196,6 +1312,7 @@ def job_status(job):
                        'outcome': r.get('outcome')})
     safe, why = ag.check_prior_agent(st.get('active_agent'))
     out = {'job': job.root.name, 'path': str(job.root), 'status': status, 'live': live,
+           'publication': st.get('publication'),
            'stop_reason': st['stop_reason'], 'block_kind': st.get('block_kind'), 'next': st['next'],
            'budget': st['budget'], 'active_minutes': round(st['active_seconds'] / 60, 1),
            'rounds': rounds, 'report': str(job.report_md) if job.report_md.exists() else None,
@@ -1231,16 +1348,19 @@ CAVEATS = [
     'Generated files tolerated in the test workspace: cache dirs (__pycache__, .pytest_cache, '
     '.mypy_cache, .ruff_cache), *.pyc, repo-ignored files and operator --allow-generated globs; '
     'never protected paths. Modified or deleted tracked files and other new files fail verification.',
-    'OS sandbox (when enabled): the implementer and every test command run under bubblewrap with the '
-    'filesystem read-only except their workspace/output dir, a job-private $HOME (real home, other jobs, '
-    'Loopn source, receipts and credential files not visible; only the short-lived Claude access token), private /tmp and /run, a PID '
-    'namespace (all descendants die with the sandbox), no_new_privs (sudo cannot elevate), and network '
-    'limited to TCP 443/53 (implementer) or none (tests). The Codex reviewer runs under Codex\'s own '
-    'read-only, no-network sandbox (it can READ host files). All agents still share the loopnagent UID '
-    'outside these mechanisms; this is not a VM-level boundary.',
+    'OS sandbox (when enabled): implementer, reviewer and every test command run under bubblewrap '
+    'on a read-only root built from an operator image or from system-owned /usr plus an /etc '
+    'allowlist; host /, $HOME, ~/.local, /opt, /var and host sockets are not mounted. Private home, '
+    '/tmp and /run, PID namespace, no_new_privs, no capabilities. Network: implementer and Codex '
+    'reviewer TCP 443/53 only (UDP unrestricted), tests none. The reviewer sees its workspace '
+    'read-only. Claude/Codex receive only a short-lived ACCESS token over owned stdin after the '
+    'network gate; no credential file or refresh token is mounted. The token is visible to the CLI '
+    'and its own tool processes. The Codex reviewer may create one nested user namespace for its own '
+    'read-only command sandbox. All agents share the loopnagent UID; this is not a VM boundary.',
     "Claude Code's allow/deny tool rules are guard rails, not an isolation boundary. External-path "
     'fingerprints and the patch audit remain as detection layers behind the sandbox.',
-    'The patch has NOT been applied to the source repository; no commit, push or merge was made.',
+    'The patch has NOT been applied to the source repository. Duo never merges; a branch/PR is published '
+    'only for a job bound to the operator publishing policy at creation (see "GitHub publication").',
 ]
 
 
@@ -1291,7 +1411,12 @@ def write_report(job, st, spec):
             'integration_gates': gates, 'guard_acceptances': accepts,
             'guard_baseline_original': st.get('guard_baseline_original'),
             'prior_agents': st.get('prior_agents', []), 'artifact_hashes': [{'path': p, 'sha256': h} for p, h in arts],
-            'caveats': CAVEATS}
+            'publication': st.get('publication'), 'caveats': CAVEATS}
+    pub = st.get('publication')
+    if pub and pub.get('status') == 'PR_OPEN':
+        gates = ['Human review and merge of the published PR (Duo never merges)'] + gates[1:]
+    elif pub:
+        blockers.append(f'PUBLICATION {pub.get("status")}: {pub.get("error")} (retry: loopn-duo publish {st["job_id"]})')
     atomic_write(job.report_json, json.dumps(data, indent=2) + '\n')
     md = [f'# Duo development report: {st["job_id"]}', '',
           f'- **Status:** `{st["status"]}`', f'- **Reason:** {st["stop_reason"]}',
@@ -1315,6 +1440,12 @@ def write_report(job, st, spec):
            'Files: ' + ', '.join(f'`{f}`' for f in final['files']), '',
            'To apply after human review (NOT done by the supervisor):', '',
            f'    git -C {spec["source"]} apply --check {final["path"]}', ''] if final else ['No patch produced.', '']
+    if pub:
+        md += ['## GitHub publication', '', f'- **Status:** `{pub.get("status")}`',
+               f'- **Repository:** `{pub.get("repo")}` base `{pub.get("base")}`',
+               f'- **Branch:** `{pub.get("branch") or "-"}` at `{pub.get("candidate") or "-"}`',
+               f'- **Pull request:** {("#" + str(pub["pr_number"])) if pub.get("pr_number") else "-"} '
+               '(never merged by Duo)', f'- **Error:** {pub.get("error") or "none"}', '']
     if accepts:
         md += ['## Protected-location drift accepted by operator', '']
         md += [f'- {a["at"]}: {a["reason"]} (paths: {", ".join(a["drift_paths"])})' for a in accepts] + ['']

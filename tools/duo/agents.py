@@ -305,10 +305,11 @@ def drain_group(pgid, sid, min_start, rounds=20):
 
 # Subscription-only operation: an inherited API key would silently switch Claude Code or Codex to paid
 # API billing (and would bypass quota exhaustion, which must pause the pipeline instead).  These are
-# never inherited by any agent or test process; an explicit `env` argument is unaffected.
+# never inherited by any agent or test process. Ambient Claude OAuth is also stripped;
+# only the owned sandbox handoff supplies it. An explicit unsandboxed `env` argument is unaffected.
 PAID_API_ENV = ('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'CLAUDE_CODE_USE_BEDROCK',
                 'CLAUDE_CODE_USE_VERTEX', 'OPENAI_API_KEY', 'OPENAI_BASE_URL', 'CODEX_API_KEY',
-                'AZURE_OPENAI_API_KEY')
+                'AZURE_OPENAI_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN')
 
 
 def run_process(argv, cwd, stdin_text, timeout, out_path, err_path, env=None, on_spawn=None):
@@ -320,21 +321,68 @@ def run_process(argv, cwd, stdin_text, timeout, out_path, err_path, env=None, on
     ContainmentError is raised and callers must keep the ownership record.  A termination request
     (INTERRUPT) is honoured only after cleanup completed, as Interrupted.
     """
-    full_env = {k: v for k, v in os.environ.items() if k not in PAID_API_ENV}
+    from . import sandbox as sb
+    launch = argv if isinstance(argv, sb.Launch) else None
+    if launch:
+        if launch.service_review:
+            from . import reviewer_service as rs
+            # Only the fixed client, which forwards the frame to the configured reviewer account.
+            if (not launch.codex_auth or launch.claude_auth or len(launch.argv) != 7 or
+                    tuple(launch.argv[:4]) != (sys.executable, '-I', rs.CLIENT, 'client')):
+                raise sb.SandboxError('reviewer service launch must be the fixed client')
+        elif not launch.argv or launch.argv[0] != sb.BWRAP:
+            raise sb.SandboxError('credential launcher must enter bubblewrap')
+        argv = list(launch.argv)
+    # No operator environment enters the gate or bwrap on sandboxed launches.
+    sandboxed = bool(launch) or (bool(argv) and argv[0] == sb.BWRAP)
+    full_env = {} if sandboxed else {k: v for k, v in os.environ.items() if k not in PAID_API_ENV}
+    if sandboxed and env:
+        raise sb.SandboxError('outer sandbox environment must be empty')
+    pending = (stdin_text or '').encode()
+    if launch and launch.claude_auth and launch.codex_auth:
+        raise sb.SandboxError('a launch carries at most one credential handoff')
+    if launch and launch.codex_auth:
+        try:
+            doc, lifetime = sb.codex_auth_document()
+        except Exception:
+            raise sb.SandboxError('Codex credential acquisition failed') from None
+        if (type(doc) is not bytes or not doc or len(doc) > 32768 or any(b < 32 or b > 126 for b in doc) or
+                type(lifetime) not in (int, float) or not 0 < lifetime - 360 < float('inf')):
+            raise sb.SandboxError('Codex access token missing, invalid or near expiry; operator login required')
+        timeout = min(timeout, lifetime - 360)
+        pending = len(doc).to_bytes(2, 'big') + doc + pending
+        del doc
+    if launch and launch.claude_auth:
+        try:
+            token, lifetime = sb.claude_access_token()
+        except Exception:
+            raise sb.SandboxError('Claude credential acquisition failed') from None
+        if (type(token) is not str or not token or len(token) > 4096 or
+                any(ord(c) < 33 or ord(c) > 126 for c in token) or
+                type(lifetime) not in (int, float) or not 0 < lifetime - 360 < float('inf')):
+            raise sb.SandboxError('Claude access token missing, invalid or near expiry; operator login required')
+        timeout = min(timeout, lifetime - 360)
+        raw = token.encode('ascii')
+        pending = len(raw).to_bytes(2, 'big') + raw + pending
+        del token, raw
+
     full_env.update(env or {})
     start = time.monotonic()
     timed_out = interrupted = False
-    rfd, wfd = os.pipe()
     ident = None
     drained = []
     with open(out_path, 'wb') as out, open(err_path, 'wb') as err:
+        rfd, wfd = os.pipe()
         try:
             p = subprocess.Popen([sys.executable, '-I', '-c', _GATE, str(rfd), str(os.getpid()), *argv],
                                  cwd=cwd, stdin=subprocess.PIPE, stdout=out, stderr=err,
                                  start_new_session=True, env=full_env, pass_fds=(rfd,))
-        except OSError as exc:
+        except BaseException as exc:
+            pending = None
             os.close(rfd)
             os.close(wfd)
+            if not isinstance(exc, OSError):
+                raise
             err.write(f'spawn failed: {exc}\n'.encode())
             return {'exit': 127, 'timed_out': False, 'duration_s': 0.0, 'spawn_error': str(exc), 'drained': []}
         os.close(rfd)
@@ -349,7 +397,6 @@ def run_process(argv, cwd, stdin_text, timeout, out_path, err_path, env=None, on
             os.close(wfd)
             wfd = -1
             deadline = start + max(1, timeout)
-            pending = (stdin_text or '').encode()
             while True:
                 if INTERRUPT.is_set():
                     interrupted = True
@@ -364,8 +411,17 @@ def run_process(argv, cwd, stdin_text, timeout, out_path, err_path, env=None, on
                 except subprocess.TimeoutExpired:
                     pending = None
         finally:
+            pending = None
+            p._input = None  # communicate may retain the token frame across timeout retries
+            if p.stdin is not None:
+                try:
+                    p.stdin.close()
+                except OSError:
+                    pass  # a broken pipe must not bypass process-tree cleanup
             if wfd >= 0:
                 os.close(wfd)
+            if ident is None:
+                _terminate(p)  # gate never released; no target code could have run
             if ident:
                 try:
                     drained = _cleanup(p, ident)

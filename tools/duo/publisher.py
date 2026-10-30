@@ -232,6 +232,8 @@ class Publisher:
                  kind='feature', merge_method='squash'):
         if kind not in ('feature', 'milestone'):
             raise ValueError('kind must be feature or milestone')
+        if merge_method not in ('squash', 'merge', 'rebase'):
+            raise ValueError('merge_method must be squash, merge or rebase')
         self.t, self.state = transport, State(state_path)
         self.repo, self.base, self.identity, self.auth = repo, base, identity, authorization
         self.kind, self.merge_method = kind, merge_method
@@ -412,7 +414,8 @@ class Publisher:
         """Complete rule/check inspection; returns only if merging is permitted."""
         rules = self._call(self.t.get_rules, self.repo, self.base)
         if not rules.get('complete'):
-            raise Blocked('rules-incomplete', 'branch protection/ruleset data could not be fully read')
+            why = rules.get('unsupported') or 'data could not be fully read'
+            raise Blocked('rules-incomplete', f'branch protection/ruleset not fully supported or observable: {why}')
         need = list(rules.get('required_checks', []))
         if need:
             checks = self._call(self.t.get_checks, self.repo, commit)
@@ -438,7 +441,13 @@ class Publisher:
         current = self._call(self.t.get_branch, self.repo, self.base)
         if current != base_sha:
             raise StaleBaseline(f'{self.base} moved to {current}; verified base was {base_sha}')
-        self.inspect(pr, commit)
+        live = self._find_pr(branch, commit)  # re-read: head/approvals may have changed since discovery
+        if live is None or live['number'] != pr['number']:
+            raise CandidateChanged(f'PR #{pr["number"]} for {branch}@{commit} is no longer present')
+        if live['state'] == 'merged' or live.get('merged'):
+            self.state.save(phase='merged')
+            return
+        self.inspect(live, commit)
         try:
             merge_sha = self.t.merge_pr(self.repo, pr['number'], commit, base_sha, self.merge_method)
         except Exception as e:  # outcome unknown: reconcile real state, never blindly retry

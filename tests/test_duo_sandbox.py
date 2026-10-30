@@ -4,6 +4,8 @@ Every probe that would damage something if the sandbox were broken targets a har
 canary path instead of a protected location; protected locations are only checked for existence
 or readability, never written.
 """
+import base64
+import hashlib
 import json
 import os
 import secrets
@@ -146,25 +148,158 @@ class SandboxedJobs(Base):
         self.run_job(job)
         self.assertEqual((job.impl / 'probe.txt').read_text(), 'no-token-for-non-claude-agent\ndone\n')
 
-    def test_claude_agents_get_only_the_access_token(self):
-        real = HOME / '.claude/.credentials.json'
-        if not real.is_file():
-            self.skipTest('no Claude credentials on this host')
-        captured = {}
-        orig = sb.wrap
+    # --- credential handoff (dummy credentials, fake CLIs at the fixed runtime paths; no API contact)
+    SCAN = r'''
+import hashlib, json, os, subprocess, sys
+from pathlib import Path
+def scan_proc(secrets, skip_self_environ):
+    for d in Path('/proc').iterdir():
+        if not d.name.isdigit():
+            continue
+        for kind in ('cmdline', 'environ'):
+            if kind == 'environ' and skip_self_environ and int(d.name) == os.getpid():
+                continue
+            try:
+                blob = (d / kind).read_bytes()
+            except OSError:
+                continue
+            if any(s.encode() in blob for s in secrets):
+                return 'proc-%s-dirty' % kind
+    return 'proc-clean'
+def home_clean(secrets):
+    for p in Path.home().rglob('*'):
+        if p.is_file() and not p.is_symlink() and any(s.encode() in p.read_bytes() for s in secrets):
+            return 'home-dirty'
+    return 'home-clean'
+'''
 
-        def spy(argv, **kw):
-            captured.update(kw.get('env') or {})
-            return orig(argv, **kw)
+    def dummy_secrets(self, label):
+        return f'dummy-{label}-access-{secrets.token_hex(8)}', f'dummy-{label}-refresh-{secrets.token_hex(8)}'
+
+    def fake_cli(self, path, body):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('#!/usr/bin/python3\n' + self.SCAN + body)
+        path.chmod(0o755)
+        for p in [path.parent, *path.parent.parents]:
+            if p == self.tmp:
+                break
+            p.chmod(0o755)                     # the runtime check refuses group/world-writable installs
+        return path
+
+    def assertNoSecretPersisted(self, secret_values, spawn):
+        for call in spawn.call_args_list:
+            for s in secret_values:
+                self.assertNotIn(s, repr(call), 'secret in a host-side process argv or environment')
+        for root in (self.jobs, self.mockdir):
+            for p in root.rglob('*'):
+                if p.is_file() and not p.is_symlink():
+                    data = p.read_bytes()
+                    for s in secret_values:
+                        self.assertNotIn(s.encode(), data, f'secret persisted in {p}')
+
+    def test_claude_agents_get_only_the_access_token(self):
+        access, refresh = self.dummy_secrets('claude')
+        creds = self.tmp / 'creds/.credentials.json'
+        creds.parent.mkdir()
+        creds.write_text(json.dumps({'claudeAiOauth': {'accessToken': access, 'refreshToken': refresh,
+                                                       'expiresAt': int((time.time() + 8 * 3600) * 1000)}}))
+        probe = self.mockdir / 'claude-probe.txt'
+        fake = self.fake_cli(self.tmp / 'fakecli/claude', f'''
+tok = os.environ.get('CLAUDE_CODE_OAUTH_TOKEN', '')
+REFRESH = {refresh!r}
+out = ['token-ok' if hashlib.sha256(tok.encode()).hexdigest() == {hashlib.sha256(access.encode()).hexdigest()!r} else 'token-bad']
+others = [v for k, v in os.environ.items() if k != 'CLAUDE_CODE_OAUTH_TOKEN']
+out.append('env-clean' if tok and not any(tok in v or REFRESH in v for v in others) and REFRESH not in tok else 'env-dirty')
+out.append(scan_proc([tok, REFRESH], skip_self_environ=True))
+out.append(home_clean([tok, REFRESH]))
+out.append('no-cred-file' if not (Path.home() / '.claude/.credentials.json').exists() else 'cred-file')
+prompt = sys.stdin.read()
+out.append('prompt-ok' if 'Fix calc.add' in prompt and tok not in prompt else 'prompt-bad')
+out.append('argv0=' + sys.argv[0])
+Path({str(probe)!r}).write_text('\\n'.join(out) + '\\n')
+Path('calc.py').write_text({GOOD!r})
+print(json.dumps({{'type': 'result', 'result': 'done', 'is_error': False}}))
+''')
         job = self.make([impl()], [{'review': APPROVE}])
         spec = json.loads(job.spec_path.read_text())
-        spec['implementer'] = {'kind': 'claude', 'binary': '/bin/false'}    # never contacts the API
+        spec['implementer'] = {'kind': 'claude'}
         job.spec_path.write_text(json.dumps(spec))
-        with mock.patch.object(sb, 'wrap', spy):
-            self.run_job(job)
-        creds = json.loads(real.read_text())['claudeAiOauth']
-        self.assertEqual(captured.get('CLAUDE_CODE_OAUTH_TOKEN'), creds['accessToken'])
-        self.assertNotIn(creds['refreshToken'], json.dumps(captured))
+        real_token = sb.claude_access_token
+        launches = []
+        orig_wrap = sb.wrap
+
+        def wrap_spy(argv, **kw):
+            self.assertNotIn('CLAUDE_CODE_OAUTH_TOKEN', kw.get('env') or {})
+            launch = orig_wrap(argv, **kw)
+            launches.append(launch)
+            return launch
+        with mock.patch.object(sb, 'CLAUDE_SOURCE', fake), mock.patch.object(ag, 'CLAUDE_BIN', fake), \
+                mock.patch.object(sb, 'claude_access_token', lambda path=None: real_token(creds)), \
+                mock.patch.object(sb, 'wrap', wrap_spy), \
+                mock.patch.object(ag.subprocess, 'Popen', wraps=subprocess.Popen) as spawn:
+            self.assertEqual(self.run_job(job), sv.READY)
+        self.assertEqual(probe.read_text(), 'token-ok\nenv-clean\nproc-clean\nhome-clean\nno-cred-file\n'
+                                            f'prompt-ok\nargv0={sb.CLAUDE_RUNTIME}\n')
+        claude = [l for l in launches if isinstance(l, sb.Launch)]
+        self.assertEqual(len(claude), 1)
+        self.assertTrue(claude[0].claude_auth)
+        self.assertLess(claude[0].argv.index(sb.NETGATE), claude[0].argv.index(sb.TOKEN_GATE))
+        self.assertNoSecretPersisted([access, refresh], spawn)
+
+    def test_codex_reviewer_gets_only_the_access_token(self):
+        access_sig, refresh = self.dummy_secrets('codex')
+        claims = base64.urlsafe_b64encode(json.dumps({'exp': int(time.time()) + 8 * 3600}).encode()).decode().rstrip('=')
+        access = f'hdr.{claims}.{access_sig}'
+        auth = self.tmp / 'codex-auth/auth.json'
+        auth.parent.mkdir()
+        auth.write_text(json.dumps({'OPENAI_API_KEY': None, 'tokens': {
+            'id_token': 'hdr.e30.dummy-id', 'access_token': access, 'refresh_token': refresh, 'account_id': 'dummy-acct'}}))
+        probe = self.mockdir / 'codex-probe.txt'
+        canary = 'reviewer-write-canary'
+        fake = self.fake_cli(self.tmp / 'fakecodex/bin/codex', f'''
+args = sys.argv[1:]
+last, ws = args[args.index('-o') + 1], args[args.index('-C') + 1]
+REFRESH = {refresh!r}
+home = os.environ.get('CODEX_HOME', '')
+doc = json.loads(Path(home, 'auth.json').read_text())
+tok = doc['tokens']['access_token']
+out = ['home=' + home]
+out.append('token-ok' if hashlib.sha256(tok.encode()).hexdigest() == {hashlib.sha256(access.encode()).hexdigest()!r} else 'token-bad')
+out.append('refresh-empty' if doc['tokens']['refresh_token'] == '' and REFRESH not in Path(home, 'auth.json').read_text() else 'refresh-present')
+out.append('env-clean' if not any(tok in v or REFRESH in v for v in os.environ.values()) else 'env-dirty')
+out.append(scan_proc([tok, REFRESH], skip_self_environ=False))
+out.append(home_clean([tok, REFRESH]))
+out.append('no-host-auth' if not (Path.home() / '.codex/auth.json').exists() else 'host-auth')
+prompt = sys.stdin.read()
+out.append('prompt-ok' if prompt.strip() and tok not in prompt else 'prompt-bad')
+try:
+    Path(ws, {canary!r}).write_text('x')
+    out.append('workspace-writable')
+except OSError:
+    out.append('workspace-readonly')
+out.append('argv0=' + sys.argv[0])
+nested = subprocess.run([sys.executable, '-c', 'import os; os.unshare(os.CLONE_NEWUSER)'], capture_output=True, text=True)
+Path({str(probe)!r}).write_text('\\n'.join(out) + '\\n')
+Path({str(probe)!r} + '.nested-userns').write_text('ok' if nested.returncode == 0 else nested.stderr.strip()[-200:])
+review = {json.dumps(APPROVE)!r}
+Path(last).write_text(review)
+print(review)
+''')
+        job = self.make([impl()], [{'review': APPROVE}])
+        spec = json.loads(job.spec_path.read_text())
+        spec['reviewer'] = {'kind': 'codex'}
+        job.spec_path.write_text(json.dumps(spec))
+        real_doc = sb.codex_auth_document
+        with mock.patch.object(sb, 'CODEX_SOURCE', fake.parents[1]), mock.patch.object(ag, 'CODEX_BIN', fake), \
+                mock.patch.object(sb, 'codex_auth_document', lambda path=None: real_doc(auth)), \
+                mock.patch.object(ag.subprocess, 'Popen', wraps=subprocess.Popen) as spawn:
+            self.assertEqual(self.run_job(job), sv.READY)
+        self.assertEqual(probe.read_text(), f'home={sb.CODEX_HOME}\ntoken-ok\nrefresh-empty\nenv-clean\nproc-clean\n'
+                                            f'home-clean\nno-host-auth\nprompt-ok\nworkspace-readonly\nargv0={sb.CODEX_RUNTIME}\n')
+        self.assertFalse((job.review_dir(1) / canary).exists())
+        # Informational (Codex's own command sandbox needs it): recorded, not asserted here.
+        sys.stderr.write(f'\n[codex reviewer nested userns: {Path(str(probe) + ".nested-userns").read_text()}] ')
+        self.assertNoSecretPersisted([access_sig, refresh], spawn)
 
     def test_host_unix_sockets_are_not_reachable(self):
         script = ('for s in /run/dbus/system_bus_socket /run/snapd.socket /run/systemd/journal/stdout /run/uuidd/request; do '

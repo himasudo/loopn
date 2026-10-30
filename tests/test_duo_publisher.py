@@ -360,6 +360,33 @@ class TestMerge(TestPublish):
             self.merge(a)
         self.assertEqual(self.gh.merged, [])
 
+    def test_unsupported_rules_reported_in_blocker(self):
+        a, br, c = self.authorized()
+        self.gh.rules = {'complete': False, 'unsupported': ['ruleset:merge_queue']}
+        with self.assertRaises(pb.Blocked) as cm:
+            self.merge(a)
+        self.assertEqual(cm.exception.code, 'rules-incomplete')
+        self.assertIn('merge_queue', cm.exception.detail)
+        self.assertEqual(self.gh.merged, [])
+
+    def test_pr_head_moves_before_final_reread(self):
+        a, br, c = self.authorized()
+        self.run_pub(self.pub(authorization=a))
+        orig = self.gh.get_branch
+
+        def moved(repo, branch):
+            if branch == 'main':
+                self.gh.prs[0]['head_sha'] = 'f' * 40  # head moved after discovery, before the final re-read
+            return orig(repo, branch)
+        self.gh.get_branch = moved
+        with self.assertRaises(pb.ConflictError):
+            self.merge(a)
+        self.assertEqual(self.gh.merged, [])
+
+    def test_invalid_merge_method_rejected(self):
+        with self.assertRaises(ValueError):
+            self.pub(merge_method='force-push')
+
     def test_pr_head_changed(self):
         a, br, c = self.authorized()
         self.run_pub(self.pub(authorization=a))

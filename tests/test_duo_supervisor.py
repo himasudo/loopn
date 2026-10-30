@@ -448,6 +448,34 @@ class Cli(Base):
         self.assertEqual(run('submit', '--task', 'x' * 20, '--source', str(self.src)).returncode, 1)  # no tests
         self.assertSourceUntouched()
 
+    def submit(self, *extra):
+        return cli.main(['submit', '--task', 'Fix calc.add so it adds', '--source', str(self.src),
+                         '--jobs-root', str(self.jobs), '--backoff', '0', *extra])
+
+    def test_invalid_submission_fails_before_and_without_any_login(self):
+        from unittest import mock
+        with mock.patch.object(ag, 'preflight_claude') as claude, mock.patch.object(ag, 'preflight_codex') as codex, \
+                mock.patch.object(sv, 'create_job') as create:
+            self.assertEqual(self.submit(), 1)                                 # no --test-cmd
+            self.assertEqual(self.submit('--test-cmd', 'true', '--rounds', '99'), 1)
+            claude.assert_not_called(); codex.assert_not_called(); create.assert_not_called()
+        self.assertFalse(self.jobs.exists())
+
+    def test_missing_login_blocks_before_job_creation_or_agent_execution(self):
+        from unittest import mock
+        logged_out = mock.Mock(return_value=(False, 'not logged in'))
+        ok = mock.Mock(return_value=(True, 'ok'))
+        mock_cmd = f'{sys.executable} {MOCK}'
+        for patches, extra in [({'preflight_claude': logged_out, 'preflight_codex': ok}, ()),
+                               ({'preflight_claude': ok, 'preflight_codex': logged_out}, ('--implementer-cmd', mock_cmd)),
+                               ({'preflight_claude': logged_out, 'preflight_codex': ok}, ('--reviewer-cmd', mock_cmd))]:
+            with self.subTest(extra=extra), mock.patch.multiple(ag, **patches), \
+                    mock.patch.object(sv, 'create_job') as create, mock.patch.object(sv, 'run_job') as run, \
+                    mock.patch.object(ag, 'run_process') as spawn:
+                self.assertEqual(self.submit('--test-cmd', 'true', *extra), 4)    # BLOCKED_AUTH
+                create.assert_not_called(); run.assert_not_called(); spawn.assert_not_called()
+        self.assertFalse(self.jobs.exists())
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,0 +1,50 @@
+{
+  "independent_validation": false,
+  "baseline_commit": "d7fed9e7064f1d2fa330eb3081d1b4e235152043",
+  "baseline_tree": "5f098c82bbcd6995933b14bc1aa3178fef36200e",
+  "sources": [
+    {
+      "path": "tools/duo/readiness.py",
+      "mode": "0o600",
+      "sha256": "941acc93c298f4137d9e537ca3823dd14d3dadc06934e669c48e7069d1c00712"
+    },
+    {
+      "path": "tools/duo/sandbox.py",
+      "mode": "0o600",
+      "sha256": "a03836c524e0615cac2d84653b7a59d77373da869164ec33043aacf1089e3241"
+    },
+    {
+      "path": "tools/duo/adopt.py",
+      "mode": "0o600",
+      "sha256": "760f304f817fcb43023e15b5f4f9e388f6d8c9191238692da9c8ce004e3b034d"
+    },
+    {
+      "path": "tools/duo/supervisor.py",
+      "mode": "0o644",
+      "sha256": "93e9f24be7cbfd84be1968cdb6482b8965dae7df038d8bdbf1176f6c715cd977"
+    },
+    {
+      "path": "tests/test_duo_readiness.py",
+      "mode": "0o600",
+      "sha256": "ddb49f11be468797e7492da73ca043ff40c0442aa798d8505faf145d3519445e"
+    },
+    {
+      "path": "tests/test_duo_pipeline.py",
+      "mode": "0o644",
+      "sha256": "073bf381461da1f93a7fc87cb5ff7c362ff6e4f11d8cd3ca68668b8197aa384d"
+    }
+  ],
+  "unchanged_tracked_bytecode": [
+    "tests/__pycache__/test_duo_publisher.cpython-312.pyc",
+    "tests/__pycache__/test_duo_research.cpython-312.pyc",
+    "tools/__pycache__/__init__.cpython-312.pyc",
+    "tools/duo/__pycache__/__init__.cpython-312.pyc",
+    "tools/duo/__pycache__/agents.cpython-312.pyc",
+    "tools/duo/__pycache__/cli.cpython-312.pyc",
+    "tools/duo/__pycache__/integrity.cpython-312.pyc",
+    "tools/duo/__pycache__/pipeline.cpython-312.pyc",
+    "tools/duo/__pycache__/publisher.cpython-312.pyc",
+    "tools/duo/__pycache__/sandbox.cpython-312.pyc",
+    "tools/duo/__pycache__/supervisor.cpython-312.pyc"
+  ]
+}

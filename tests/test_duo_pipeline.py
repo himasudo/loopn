@@ -777,13 +777,126 @@ class IntegrationTreeIdentity(Base):
         self.assertFalse((out / '__pycache__').exists())
         self.assertEqual([(x['tests_run'], x['tests_skipped']) for x in t['integration']['tests']], [(1, 0)])
 
-    def test_gitignore_cannot_silently_drop_tracked_files_in_clean_apply_mode(self):
+    def test_tracked_ignored_file_survives_clean_apply_mode(self):
         other = self.tmp / 'other'
         shutil.copytree(self.src, other, ignore=shutil.ignore_patterns('.git'))
         (other / 'extra.txt').write_text('different baseline\n')
         files = {**module_files('imp'), '.gitignore': 'README.md\n'}
         g, _, before, status = self.integrate(files, job_source=other, allow_clean_apply=True)
+        self.assertEqual(status, pl.COMPLETE)
+        t = g.load_state()['tasks'][0]
+        self.assertIn('README.md', g.repo.text('ls-tree', '-r', '--name-only', t['commit']).split())
+
+    def test_patch_adding_ignored_file_cannot_be_silently_dropped(self):
+        other = self.tmp / 'other'
+        shutil.copytree(self.src, other, ignore=shutil.ignore_patterns('.git'))
+        (other / 'extra.txt').write_text('different baseline\n')
+        (self.src / '.gitignore').write_text('imp.py\n')        # only the integration head ignores imp.py
+        g, _, before, status = self.integrate(module_files('imp'), job_source=other, allow_clean_apply=True)
         self.assertBlockedUnmoved(g, before, status, 'tree_identity')
+
+    def identity_source(self):
+        src = self.tmp / 'idsrc'
+        src.mkdir()
+        (src / '.gitignore').write_text('*.log\nbuild/\n')
+        (src / 'keep.txt').write_text('tracked\n')
+        (src / 'gone.txt').write_text('will be deleted\n')
+        (src / 'tool.sh').write_text('#!/bin/sh\n')
+        (src / 'tool.sh').chmod(0o755)
+        os.symlink('keep.txt', src / 'link')
+        (src / 'tracked.log').write_text('tracked but ignored\n')
+        (src / 'build').mkdir()
+        (src / 'build' / 'out.bin').write_text('tracked but ignored dir\n')
+        git(src, 'init', '-q')
+        git(src, 'add', '-A', '-f')
+        git(src, 'commit', '-q', '-m', 'init')
+        (src / 'gone.txt').unlink()                       # deleted tracked
+        (src / 'new.txt').write_text('untracked\n')
+        (src / 'other.log').write_text('untracked ignored\n')
+        return src
+
+    def listing(self, d):
+        out = {}
+        for p in sorted(Path(d).rglob('*')):
+            if p.is_symlink():
+                out[str(p.relative_to(d))] = ('link', os.readlink(p))
+            elif p.is_file():
+                out[str(p.relative_to(d))] = ('file', os.access(p, os.X_OK))
+        return out
+
+    def test_authoritative_export_gives_child_job_the_identical_tree(self):
+        src = self.identity_source()
+        self.script([DONE_PLAN], [impl('alpha')])
+        cmd = {'kind': 'command', 'argv': [sys.executable, str(MOCK)]}
+        g = pl.create_goal(self.jobs, 'Build modules alpha, beta and gamma for the demo goal.', src,
+                           baseline_ref='HEAD', sandbox=False, implementer=cmd, reviewer=cmd, planner=cmd)
+        head_tree = git(src, 'rev-parse', 'HEAD^{tree}').strip()
+        self.assertEqual(g.spec['baseline_tree'], head_tree)
+        exported = g.repo.export(g.load_state()['branch_head'], self.tmp / 'exp')
+        self.assertEqual(sorted(self.listing(exported)), ['.gitignore', 'build/out.bin', 'gone.txt', 'keep.txt',
+                                                          'link', 'tool.sh', 'tracked.log'])
+        job = sv.create_job(self.tmp / 'child', 'Child job from an integration export.', exported,
+                            test_commands=[['true']], guards=[], sandbox=False, exact_source=True)
+        self.assertEqual(job.load_state()['baseline_tree'], head_tree)
+        names = {k for k in self.listing(job.impl) if not k.startswith('.git/')}
+        self.assertEqual(names, set(self.listing(exported)))
+        self.assertEqual(self.listing(job.impl)['tool.sh'], ('file', True))
+        self.assertEqual(self.listing(job.impl)['link'], ('link', 'keep.txt'))
+        (self.tmp / 'empty.patch').write_bytes(b'')
+        # the same tree through the tarball used for every later workspace
+        self.assertEqual(sv.tree_of(job, sv.build_workspace(job, job.load_state(), 'test', self.tmp / 'ws',
+                                                            self.tmp / 'empty.patch', sv.sha256_bytes(b''),
+                                                            head_tree)[0]), head_tree)
+
+    def test_ordinary_snapshot_excludes_ignored_untracked_but_keeps_tracked_ignored(self):
+        src = self.identity_source()
+        self.script([DONE_PLAN], [impl('alpha')])
+        cmd = {'kind': 'command', 'argv': [sys.executable, str(MOCK)]}
+        g = pl.create_goal(self.jobs, 'Build modules alpha, beta and gamma for the demo goal.', src,
+                           sandbox=False, implementer=cmd, reviewer=cmd, planner=cmd)
+        files = g.repo.text('ls-tree', '-r', '--name-only', g.load_state()['branch_head']).split()
+        self.assertEqual(sorted(files), ['.gitignore', 'build/out.bin', 'keep.txt', 'link', 'new.txt',
+                                         'tool.sh', 'tracked.log'])
+        self.assertNotIn('other.log', files)               # untracked + ignored: excluded
+        self.assertNotIn('gone.txt', files)                # deleted tracked: absent
+        modes = g.repo.text('ls-tree', g.load_state()['branch_head'], 'tool.sh', 'link')
+        self.assertIn('100755', modes)
+        self.assertIn('120000', modes)
+
+    def test_authoritative_snapshot_preserves_historical_bytecode(self):
+        src = self.identity_source()
+        cache = src / '__pycache__'
+        cache.mkdir()
+        payload = b'historical bytecode identity\x00\xff'
+        (cache / 'tracked.pyc').write_bytes(payload)
+        git(src, 'add', '-f', '__pycache__/tracked.pyc')
+        git(src, 'commit', '-q', '-m', 'historical cache')
+        # Export the exact commit: working-copy deletions/untracked files are irrelevant.
+        export = self.tmp / 'bytecode-export'
+        export.mkdir()
+        archive = subprocess.run(['git', '-C', str(src), 'archive', 'HEAD'],
+                                 capture_output=True, check=True).stdout
+        import io
+        import tarfile
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tf:
+            tf.extractall(export, filter='data')
+        dest = self.tmp / 'bytecode-child'
+        tree = sv.make_baseline(export, dest, exact=True)
+        self.assertEqual(tree, git(src, 'rev-parse', 'HEAD^{tree}').strip())
+        self.assertEqual((dest / '__pycache__/tracked.pyc').read_bytes(), payload)
+
+    def test_baseline_that_differs_from_the_snapshot_fails_closed(self):
+        src = self.tmp / 'm'
+        src.mkdir()
+        (src / 'a.txt').write_text('a\n')
+        real = sv.init_repo
+
+        def sneaky(d):
+            (Path(d) / 'extra.txt').write_text('not in the snapshot\n')
+            return real(d)
+        with mock.patch.object(sv, 'init_repo', sneaky):
+            with self.assertRaises(sv.JobError):
+                sv.make_baseline(src, self.tmp / 'ws2', exact=True)
 
     def forge_after_crash(self, point, tree_of):
         """Crash at `point`, then move the branch to a commit carrying the task's trailers."""
@@ -1061,6 +1174,7 @@ class Adoption(unittest.TestCase):
         d = self.tmp / 'fp'
         d.mkdir()
         (d / 'f').write_text('a')
+        (d / 'f').chmod(0o644)  # explicit transition under restrictive umask
         (d / 'l').symlink_to('f')
         base = self.adopt.fingerprint(d)
         for change in (lambda: (d / 'f').write_text('b'), lambda: (d / 'f').chmod(0o600),

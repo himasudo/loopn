@@ -25,6 +25,15 @@ def add_common(p):
     p.add_argument('--jobs-root', help='default: $LOOPN_DUO_JOBS or ~/loopn-development/duo-jobs')
 
 
+def add_publish_args(p):
+    g = p.add_mutually_exclusive_group()
+    g.add_argument('--publish', metavar='OWNER/REPO',
+                   help='open a branch + PR on completion; must be covered by the operator publishing policy '
+                        '($LOOPN_DUO_PUBLISH_POLICY or ~/.config/loopn-duo/publish-policy.json). Entries with '
+                        '"auto": true apply without this flag. Duo never merges.')
+    g.add_argument('--no-publish', action='store_true', help='do not publish even if the policy says auto')
+
+
 def add_research_args(p):
     g = p.add_argument_group('web research (default: all off; ordinary local changes need none)')
     g.add_argument('--claude-web-search', action='store_true', help='allow the Claude implementer to use WebSearch')
@@ -68,6 +77,12 @@ def cmd_submit(a):
     task = a.task or Path(a.task_file).read_text()
     impl = {'kind': 'command', 'argv': shlex.split(a.implementer_cmd)} if a.implementer_cmd else {'kind': 'claude'}
     rev = {'kind': 'command', 'argv': shlex.split(a.reviewer_cmd)} if a.reviewer_cmd else {'kind': 'codex'}
+    tests = [shlex.split(t) for t in a.test_cmd]
+    # Invalid requests fail identically with or without a login; authentication is still checked
+    # below, before any job is created or agent runs.
+    sv.validate_submission(task, tests, allow_no_tests=a.allow_no_tests, max_rounds=a.rounds,
+                           max_minutes=a.minutes)
+    binding = publish_binding(a, a.source, [*a.sandbox_ro, *a.sandbox_rw])
     if impl['kind'] == 'claude':
         ok, msg = ag.preflight_claude()
         if not ok:
@@ -78,7 +93,6 @@ def cmd_submit(a):
         if not ok:
             print(f'BLOCKED_AUTH: {msg}', file=sys.stderr)
             return 4
-    tests = [shlex.split(t) for t in a.test_cmd]
     research = research_from_args(a)
     job = sv.create_job(jobs_root(a), task, a.source, test_commands=tests, max_rounds=a.rounds,
                         max_minutes=a.minutes, implement_minutes=a.implement_minutes,
@@ -87,14 +101,84 @@ def cmd_submit(a):
                         protect=a.protect, allow_generated=a.allow_generated, implementer=impl, reviewer=rev,
                         sandbox_ro=a.sandbox_ro, sandbox_rw=a.sandbox_rw,
                         privileged_test_commands=[shlex.split(c) for c in a.privileged_test_cmd],
-                        privileged_authorization=a.authorize_privileged, research=research)
+                        privileged_authorization=a.authorize_privileged, research=research, publish=binding)
     print(f'job: {job.root.name}\npath: {job.root}\nreport: {job.report_md}')
+    if binding:
+        print(f'publication: bound to {binding["repo"]} (base {binding["base"]}) by the standing policy; '
+              'a branch and PR are opened automatically once tests pass and review approves (never merged)')
     if a.detach:
         detach(job)
         return 0
     status = sv.run_job(job, log=lambda m: print(m, flush=True))
     print(f'report: {job.report_md}')
+    return job_exit(job, status)
+
+
+def publish_binding(a, source, grants=()):
+    """Standing-policy binding for new work (None when publication is not configured)."""
+    from . import publication
+    return publication.resolve_binding(Path(source).resolve(), requested=a.publish, disable=a.no_publish,
+                                       sandbox=True, grants=[str(Path(g).resolve()) for g in grants],
+                                       jobs_root=jobs_root(a))
+
+
+def job_exit(job, status):
+    pub = job.load_state().get('publication')
+    if status == sv.READY and job.spec.get('publish') and (pub or {}).get('status') != 'PR_OPEN':
+        return 4 if (pub or {}).get('status') == 'REFUSED' else 7
     return sv.EXIT_CODES.get(status, 3)
+
+
+def cmd_publish(a):
+    """Recovery: (re)run the idempotent publication of a READY, policy-bound job."""
+    job = sv.find_job(jobs_root(a), a.job)
+    rec = sv.publish_ready_job(job, log=lambda m: print(m, flush=True))
+    print(json.dumps(rec, indent=2))
+    return 0 if rec['status'] == 'PR_OPEN' else 4 if rec['status'] == 'REFUSED' else 7
+
+
+def cmd_reviewer_service(a):
+    """check: validate the operator config; selftest: model-free, credential-free Codex sandbox probe
+    executed by the dedicated reviewer identity through the real service path."""
+    import grp
+    from . import reviewer_service as rs
+    if a.action == 'render':
+        if not a.out:
+            raise rs.ServiceError('render requires --out DIR (a fresh directory)')
+        info = rs.render_install(a.out, operator_group=a.operator_group or grp.getgrgid(os.getgid()).gr_name)
+        print(json.dumps(info, indent=2))
+        print('These digests identify the rendered bytes; they are not independent approval.\n'
+              'Review source, runtime and units, record approved digests separately, then copy to private\n'
+              'root-owned staging and verify the installer before executing it.\n'
+              'See docs/DUO_REVIEWER_SERVICE.md for the exact provisioning and verification steps.')
+        return 0
+    cfg = rs.load_config()
+    if cfg is None:
+        print(f'reviewer service not configured ({rs.config_path()}); Codex reviews run prompt-only')
+        return 1
+    print(f'reviewer service: socket {cfg["socket"]}, reviewer uid {cfg["reviewer_uid"]}')
+    rs.check_socket(cfg)
+    if a.action == 'check':
+        print('socket contract: ok (peer identity is verified on connect)')
+        return 0
+    result = rs.selftest(cfg)
+    print(json.dumps(result, indent=2))
+    return 0 if result['passed'] else 4
+
+
+def cmd_publish_policy(a):
+    from . import publication
+    policy, digest = publication.load_policy(a.policy)
+    print(f'policy: {a.policy or publication.policy_path()}  sha256 {digest}')
+    for e in policy['repositories']:
+        try:
+            publication._owner_only_chain(e['token_file'], 'GitHub token file', secret=True)
+            token = 'token file ok'
+        except publication.PolicyError as exc:
+            token = f'TOKEN FILE PROBLEM: {exc}'
+        print(f'  {e["repo"]} <- {e["source"]}  base {e["base"]}  kind {e.get("kind", "feature")}  '
+              f'{"automatic" if e.get("auto") else "on --publish only"}  merge: never  ({token})')
+    return 0
 
 
 def cmd_run(a):
@@ -111,6 +195,11 @@ def cmd_status(a):
     print(f'{s["job"]}  {s["status"]}' + ('  [live]' if s['live'] else ''))
     if s['stop_reason']:
         print(f'  reason: {s["stop_reason"]}')
+    pub = s.get('publication')
+    if pub:
+        print(f'  publication: {pub.get("status")} {pub.get("repo")} {pub.get("branch") or ""}'
+              + (f' PR #{pub["pr_number"]}' if pub.get('pr_number') else '')
+              + (f' ({pub["error"]})' if pub.get('error') else ''))
     print(f'  next: round {s["next"]["round"]} step {s["next"]["step"]}   '
           f'budget: {len(s["rounds"])}/{s["budget"]["max_rounds"]} rounds, '
           f'{s["active_minutes"]}/{s["budget"]["max_minutes"]} min')
@@ -208,13 +297,18 @@ def cmd_goal_start(a):
             if not ok:
                 print(f'BLOCKED_AUTH: {msg}', file=sys.stderr)
                 return 4
+    binding = publish_binding(a, a.source, [*a.sandbox_ro, *a.sandbox_rw])
     goal = pl.create_goal(jobs_root(a), text, a.source, baseline_ref=a.baseline_ref,
                           expect_baseline_tree=a.expect_baseline_tree, regression_commands=a.regression_cmd,
                           imports=a.import_job, max_plans=a.max_plans, max_tasks=a.max_tasks, retries=a.retries,
                           retry_backoff_s=a.backoff, implementer=impl, reviewer=rev, planner=pln,
                           allow_clean_apply=a.allow_clean_apply, task_max_rounds=a.task_max_rounds,
-                          task_max_minutes=a.task_max_minutes, research=research_from_args(a))
+                          task_max_minutes=a.task_max_minutes, research=research_from_args(a), publish=binding,
+                          sandbox_ro=a.sandbox_ro, sandbox_rw=a.sandbox_rw)
     print(f'goal: {goal.root.name}\npath: {goal.root}\nbranch: {goal.load_state()["branch"]}')
+    if binding:
+        print(f'publication: bound to {binding["repo"]} (base {binding["base"]}); a PR is opened automatically '
+              'when the goal completes (never merged)')
     if a.detach:
         detach_goal(goal)
         return 0
@@ -255,6 +349,11 @@ def cmd_goal_status(a):
         print(f'  reason: {s["stop_reason"]}')
     if s['paused_provider']:
         print(f'  PAUSED_QUOTA: {s["paused_provider"]} subscription exhausted')
+    pub = s.get('publication')
+    if pub:
+        print(f'  publication: {pub.get("status")} {pub.get("repo")} {pub.get("branch") or ""}'
+              + (f' PR #{pub["pr_number"]}' if pub.get('pr_number') else '')
+              + (f' ({pub["error"]})' if pub.get('error') else ''))
     print(f'  branch: {s["branch"]} @ {s["branch_head"][:12]}   plans {s["plans"]}/{s["max_plans"]}   '
           f'tasks {len(s["tasks"])}/{s["max_tasks"]}   per-task cap {s["task_limits"]["max_rounds"]} rounds, '
           f'{s["task_limits"]["max_minutes"]} min')
@@ -345,7 +444,12 @@ def add_goal_commands(sub):
     s.add_argument('--retries', type=int, default=1), s.add_argument('--backoff', type=float, default=5)
     s.add_argument('--implementer-cmd', help='test hook'), s.add_argument('--reviewer-cmd', help='test hook')
     s.add_argument('--planner-cmd', help='test hook')
+    s.add_argument('--sandbox-ro', action='append', default=[], metavar='PATH',
+                   help='extra host path visible READ-ONLY to every sandboxed goal agent and test')
+    s.add_argument('--sandbox-rw', action='append', default=[], metavar='PATH',
+                   help='extra host path WRITABLE in every sandboxed goal agent (recorded; avoid)')
     s.add_argument('--detach', action='store_true')
+    add_publish_args(s)
     add_research_args(s)
     s.set_defaults(fn=cmd_goal_start)
     r = gs.add_parser('run', help=argparse.SUPPRESS)
@@ -404,8 +508,22 @@ def main(argv=None):
     s.add_argument('--implementer-cmd', help='test hook: replace Claude with this command')
     s.add_argument('--reviewer-cmd', help='test hook: replace Codex with this command')
     s.add_argument('--detach', action='store_true')
+    add_publish_args(s)
     add_research_args(s)
     s.set_defaults(fn=cmd_submit)
+    pj = sub.add_parser('publish', help='retry/recover the automatic branch+PR publication of a READY, '
+                                        'policy-bound job (idempotent; never merges). Goals: `goal resume`.')
+    add_common(pj), pj.add_argument('job', nargs='?', default='latest')
+    pj.set_defaults(fn=cmd_publish)
+    pp = sub.add_parser('publish-policy', help='validate the operator publishing policy (prints no secrets)')
+    pp.add_argument('--policy', help='default: $LOOPN_DUO_PUBLISH_POLICY or ~/.config/loopn-duo/publish-policy.json')
+    pp.set_defaults(fn=cmd_publish_policy)
+    rv = sub.add_parser('reviewer-service', help='dedicated Codex reviewer identity: check config | selftest '
+                                                 '(model-free; see docs/DUO_REVIEWER_SERVICE.md)')
+    rv.add_argument('action', choices=('render', 'check', 'selftest'))
+    rv.add_argument('--out', help='render: fresh directory for the digest-pinned install bundle')
+    rv.add_argument('--operator-group', help='render: group allowed to connect (default: your primary group)')
+    rv.set_defaults(fn=cmd_reviewer_service)
     r = sub.add_parser('run', help=argparse.SUPPRESS)
     add_common(r), r.add_argument('job')
     r.set_defaults(fn=cmd_run)
@@ -443,9 +561,13 @@ def main(argv=None):
     add_research_args(rc)
     rc.set_defaults(fn=cmd_research_check)
     a = ap.parse_args(argv)
+    from . import publication
+    from . import reviewer_service
+    except_types = (sv.JobError, pl.GoalError, ag.ResearchError, publication.PolicyError,
+                    reviewer_service.ServiceError)
     try:
         return a.fn(a)
-    except (sv.JobError, pl.GoalError, ag.ResearchError) as exc:
+    except except_types as exc:
         print(f'error: {exc}', file=sys.stderr)
         return 1
     except OSError as exc:                      # e.g. unreadable --task-file
