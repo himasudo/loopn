@@ -27,6 +27,7 @@ import traceback
 from pathlib import Path
 
 from . import agents as ag
+from . import execution as ex
 from . import integrity as ig
 from . import reviewer_service as rs
 from . import sandbox as sb
@@ -475,6 +476,15 @@ SYSTEM_PROMPT = (
     'python3 -m unittest. An independent reviewer and the supervisor will verify your work; '
     'your own statement of success is not evidence.')
 
+DIRECT_SYSTEM_PROMPT = (
+    'UNSANDBOXED / TRUSTED DEVELOPMENT on the operator VM as a normal non-root user. '
+    'Use filesystem, shell, network and development tools as needed for the task. '
+    'Read AGENTS.md first. Make the deliverable in the assigned workspace; leave the source, '
+    'Duo state, policy, credentials and original receipts intact. Do not use sudo or change host services. '
+    'The supervisor owns checkpoints, exact tree verification, branch push and PR creation under '
+    'the operator policy; never merge. An independent reviewer and supervisor-run tests verify '
+    'your work; your own success claim is not evidence.')
+
 RESPONSE_FORMAT = (
     'End your final message with one fenced ```json block of the form '
     '{"summary": "<what you changed>", "responses": [{"finding_id": "<id>", '
@@ -533,6 +543,10 @@ def review_prompt(spec, n, patch_text, patch_path, stat, tests, prev):
                      'Your earlier findings:\n<<<PREV\n' + json.dumps(prev['review_data']['findings'], indent=2) +
                      '\nPREV>>>\nThe implementer CLAIMS the following (unverified; may be false):\n<<<CLAIMS\n' +
                      json.dumps(prev.get('claims', {}), indent=2)[:6000] + '\nCLAIMS>>>')
+    if spec.get('execution_mode') == 'direct':
+        parts.insert(0, ex.DIRECT_LABEL + '. Shell and network tools are available for independent '
+                     'inspection and testing. Preserve the reviewed source exactly; use '
+                     'PYTHONDONTWRITEBYTECODE=1 for Python and put temporary outputs outside this tree.')
     parts.append('Respond with ONLY a JSON object matching the provided output schema.')
     return '\n\n'.join(parts)
 
@@ -554,14 +568,23 @@ def create_job(jobs_root, task, source, *, test_commands, max_rounds=3, max_minu
                implement_minutes=20, review_minutes=10, test_timeout_s=600, retries=1,
                retry_backoff_s=5, allow_no_tests=False, protect=None, guards=None, allow_generated=None,
                implementer=None, reviewer=None, min_free_mb=1024, max_patch_bytes=2_000_000,
-               sandbox=True, sandbox_ro=None, sandbox_rw=None, privileged_test_commands=None,
-               privileged_authorization=None, research=None, exact_source=False, publish=None):
+               sandbox=None, sandbox_ro=None, sandbox_rw=None, privileged_test_commands=None,
+               privileged_authorization=None, research=None, exact_source=False, publish=None,
+               execution_mode=None):
     """publish: a binding from publication.resolve_binding() (operator standing policy), or None.
     It is re-validated against the policy file at publication time; it never grants authority itself."""
     validate_submission(task, test_commands, allow_no_tests=allow_no_tests, max_rounds=max_rounds,
                         max_minutes=max_minutes)
-    if publish is not None and not sandbox:
-        raise JobError('publication requires the OS sandbox')
+    from . import publication
+    try:
+        sandbox = ex.select(sandbox, execution_mode)
+        if execution_mode == 'direct' and (sandbox_ro or sandbox_rw or privileged_test_commands):
+            raise ValueError('direct mode uses ordinary user permissions; sandbox grants and privileged tests '
+                             'are only available in sandboxed mode')
+        if publish is not None:
+            publication.check_creation(publish, source, sandbox, execution_mode)
+    except (ValueError, publication.PolicyError) as exc:
+        raise JobError(str(exc)) from exc
     source = Path(source).resolve()
     if not source.is_dir():
         raise JobError(f'source is not a directory: {source}')
@@ -606,8 +629,10 @@ def create_job(jobs_root, task, source, *, test_commands, max_rounds=3, max_minu
             'implementer': implementer or {'kind': 'claude'},
             'reviewer': reviewer or {'kind': 'codex'}, 'research': research,
             'min_free_mb': min_free_mb, 'max_patch_bytes': max_patch_bytes, 'publish': publish}
+    if execution_mode is not None:
+        spec['execution_mode'] = execution_mode
     if publish is not None:
-        # Unsandboxed agent-written code could reach the operator's policy and token: never combine.
+        # Privileged tests are a separate authorization path and cannot share publishing consent.
         why = ('privileged test commands run agent-written code outside the sandbox' if privileged_test_commands
                else 'publication binding was made for a different source' if publish.get('source') != str(source)
                else None)
@@ -634,8 +659,11 @@ def create_job(jobs_root, task, source, *, test_commands, max_rounds=3, max_minu
           'active_agent': None, 'prior_agents': [], 'block_kind': None,
           'next': {'round': 1, 'step': 'implement'}, 'rounds': [], 'segments': [],
           'independent_validation': False}
+    if execution_mode is not None:
+        st['execution_mode'] = execution_mode
     job.save_state(st)
-    job.event('created', job_id=job_id, baseline_tree=tree)
+    job.event('created', job_id=job_id, baseline_tree=tree,
+              execution_mode=ex.mode(spec), execution_label=ex.label(spec))
     return job
 
 
@@ -723,7 +751,10 @@ class Runner:
         self.st.update(status=RUNNING, stop_reason=None, block_kind=None, quota=None)
         self.st['segments'].append({'started_at': now(), 'pid': os.getpid()})
         self.save()
-        job.event('segment_start', pid=os.getpid(), next=self.st['next'])
+        if self.spec.get('execution_mode') == 'direct':
+            self.log(f'execution: {ex.label(self.spec)}')
+        job.event('segment_start', pid=os.getpid(), next=self.st['next'],
+                  execution_mode=ex.mode(self.spec), execution_label=ex.label(self.spec))
         try:
             # Anything that changed since the trusted baseline (including while the job was
             # stopped or interrupted) blocks the job before any agent is started.
@@ -803,8 +834,10 @@ class Runner:
             agent_out.mkdir(exist_ok=True)
             last = agent_out / 'last-message'
             notice = agent.research_notice()
+            system_prompt = DIRECT_SYSTEM_PROMPT if self.spec.get('execution_mode') == 'direct' else SYSTEM_PROMPT
             ctx = {'role': role, 'round': n, 'cwd': cwd, 'last_message': last,
-                   'system_prompt': SYSTEM_PROMPT + (' ' + notice if notice else ''),
+                   'execution_mode': self.spec.get('execution_mode'),
+                   'system_prompt': system_prompt + (' ' + notice if notice else ''),
                    'schema_path': self.job.root / 'review-schema.json'}
             sandboxed = bool(self.spec.get('sandbox'))
             if sandboxed and role == 'reviewer' and agent.kind == 'claude':
@@ -826,7 +859,8 @@ class Runner:
                 elif agent.kind == 'codex':
                     timeout = self.ensure_codex_token(timeout)
             self.job.event('agent_start', role=role, round=n, attempt=attempt + 1, agent=agent.kind,
-                           sandboxed=sandboxed, **({'reviewer_service': service['socket']} if service else {}))
+                           sandboxed=sandboxed, execution_label=ex.label(self.spec),
+                           **({'reviewer_service': service['socket']} if service else {}))
 
             argv, env = agent.argv(ctx), agent.env(ctx)
             stdin_text = (notice + '\n\n' + prompt) if notice and agent.kind != 'claude' else prompt
@@ -876,6 +910,11 @@ class Runner:
             text = ''
             if failed:
                 ftxt = agent.failure_text(ctx, out, err)
+                if self.spec.get('execution_mode') == 'direct' and agent.kind == 'claude':
+                    refusal = ex.claude_bypass_refusal(ftxt)
+                    if refusal:
+                        self.job.event('claude_bypass_refused', diagnosis=refusal)
+                        raise Stop(B_AUTH, refusal)
                 kind = ag.classify_failure(ftxt)
                 rec['failure_class'] = kind
                 problem = 'timeout' if res['timed_out'] else f'exit {res["exit"]}'
@@ -1177,6 +1216,10 @@ def run_job(job, *, log=print):
     old = {s: signal.signal(s, handler) for s in (signal.SIGTERM, signal.SIGINT)}
     try:
         st = job.load_state()
+        try:
+            ex.check(job.spec, st)
+        except ValueError as exc:
+            raise JobError(str(exc)) from exc
         if st['status'] in (READY, B_SECURITY, NO_PROGRESS):
             raise JobError(f'job is {st["status"]}; not resumable' + (
                 '; for guard drift see `loopn-duo accept-guard-drift`' if st.get('block_kind') in
@@ -1320,6 +1363,7 @@ def job_status(job):
            'resume_blocked_by_agent': (None if safe else why),
            'guard_acceptances': len(st.get('guard_acceptances', [])),
            'independent_validation': False, 'sandbox': bool(job.spec.get('sandbox'))}
+    out.update(execution_mode=ex.mode(job.spec), execution_label=ex.label(job.spec))
     if st['status'] == B_SECURITY and st.get('block_kind') in ('guard_drift', 'guard_unverifiable') and not live:
         try:
             _, drift, token = guard_drift_report(job)
@@ -1411,7 +1455,9 @@ def write_report(job, st, spec):
             'integration_gates': gates, 'guard_acceptances': accepts,
             'guard_baseline_original': st.get('guard_baseline_original'),
             'prior_agents': st.get('prior_agents', []), 'artifact_hashes': [{'path': p, 'sha256': h} for p, h in arts],
-            'publication': st.get('publication'), 'caveats': CAVEATS}
+            'publication': st.get('publication'),
+            'execution_mode': ex.mode(spec), 'execution_label': ex.label(spec),
+            'caveats': ([ex.DIRECT_CAVEAT] if spec.get('execution_mode') == 'direct' else []) + CAVEATS}
     pub = st.get('publication')
     if pub and pub.get('status') == 'PR_OPEN':
         gates = ['Human review and merge of the published PR (Duo never merges)'] + gates[1:]
@@ -1419,11 +1465,12 @@ def write_report(job, st, spec):
         blockers.append(f'PUBLICATION {pub.get("status")}: {pub.get("error")} (retry: loopn-duo publish {st["job_id"]})')
     atomic_write(job.report_json, json.dumps(data, indent=2) + '\n')
     md = [f'# Duo development report: {st["job_id"]}', '',
+          f'- **Execution:** {ex.label(spec)}',
           f'- **Status:** `{st["status"]}`', f'- **Reason:** {st["stop_reason"]}',
           f'- **Independent validation:** NO (development result only)',
           f'- **Budget:** {len(st["rounds"])}/{st["budget"]["max_rounds"]} rounds, '
           f'{data["active_minutes"]}/{st["budget"]["max_minutes"]} min active',
-          f'- **Source:** `{spec["source"]}` (baseline tree `{st["baseline_tree"][:12]}`, read-only)',
+          f'- **Source:** `{spec["source"]}` (baseline tree `{st["baseline_tree"][:12]}`, preserved by orchestration)',
           f'- **Implementer:** {spec["implementer"].get("kind")}  **Reviewer:** {spec["reviewer"].get("kind")}',
           '', '## Task', '', spec['task'].strip(), '',
           '## Rounds', '', '| Round | Patch | Supervisor tests | Review | Findings | Outcome |',
@@ -1452,6 +1499,6 @@ def write_report(job, st, spec):
     md += ['## Unresolved findings', '']
     md += [f'- **{f["severity"]}** {f["file"]}:{f["line"]} {f["title"]} ({f["id"]})' for f in unresolved] or ['None.']
     md += ['', '## Remaining blockers / integration gates', ''] + \
-          [f'- {b}' for b in blockers + gates] + ['', '## Caveats', ''] + [f'- {c}' for c in CAVEATS] + \
+          [f'- {b}' for b in blockers + gates] + ['', '## Caveats', ''] + [f'- {c}' for c in data['caveats']] + \
           ['', '## Artifact hashes', ''] + [f'- `{h}` {p}' for p, h in arts] + ['']
     atomic_write(job.report_md, '\n'.join(md))

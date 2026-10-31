@@ -4,6 +4,10 @@ Development-guest tooling. Extends the existing one-shot Codex runner idea (`~/d
 `autonomous-supervisor-v1/v2`, which are untouched) into a bounded two-agent loop. Output is
 **development evidence only**; `independent_validation` is always `false`.
 
+Explicit trusted VM execution is available via `submit --execution-mode direct`; see
+[Duo direct development](DUO_DIRECT_DEVELOPMENT.md) for unrestricted agent invocation,
+non-root launch, resume semantics and automatic push/PR policy consent. The default is `sandboxed`.
+
 ## Commands
 
     bin/loopn-duo submit --task-file TASK.md --test-cmd "python3 -m unittest -q tests.test_x" [--detach]
@@ -73,10 +77,10 @@ The supervisor never runs git through the agent-owned `impl/.git`. It uses `impl
 workspace, invisible in the sandbox), with no global/system git config, so agent-planted filters, hooks or
 fsmonitor commands are never executed by the supervisor.
 
-The Codex reviewer is not wrapped in this sandbox. Codex's own bwrap sandbox cannot nest under
-`no_new_privs`, and running it without that sandbox would give the model's commands network access. It
-therefore runs under Codex's own read-only sandbox, which was verified to deny writes, network and sudo
-but allows READING host files.
+The sandboxed Codex reviewer uses the read-only reviewer wrapper and credential handoff, or the
+operator-provisioned dedicated reviewer service when configured. Its nested Codex sandbox can be
+blocked by the host AppArmor/namespace stack; these remain sandboxed-profile prerequisites and
+diagnostics. Direct mode uses neither path and makes no credential-isolation claim.
 
 **Loopn test compatibility (measured):** 23 non-duo Loopn test modules were run unsandboxed and inside the
 test sandbox. 19 behave identically; several of those fail to import or fail unsandboxed as well, which

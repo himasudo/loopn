@@ -26,6 +26,7 @@ from pathlib import Path
 from . import agents as ag
 from . import integrity as ig
 from . import sandbox as sb
+from . import execution as ex
 from . import supervisor as sv
 
 SCHEMA = 'loopn.duo-goal.v1'
@@ -441,10 +442,10 @@ def _sha(b):
 
 def create_goal(jobs_root, goal_text, source, *, baseline_ref=None, expect_baseline_tree=None,
                 regression_commands=None, imports=(), max_plans=8, max_tasks=12, retries=1,
-                retry_backoff_s=5, transient_failures=2, sandbox=True, implementer=None, reviewer=None,
+                retry_backoff_s=5, transient_failures=2, sandbox=None, implementer=None, reviewer=None,
                 planner=None, test_timeout_s=600, implement_minutes=20, review_minutes=10,
                 allow_clean_apply=False, guards=None, task_max_rounds=None, task_max_minutes=None, research=None,
-                publish=None, sandbox_ro=None, sandbox_rw=None):
+                publish=None, sandbox_ro=None, sandbox_rw=None, execution_mode=None):
     """Create a goal: the approved goal text, an integration repository whose first commit is the
     exact baseline, and any pre-existing READY jobs to import.  The source is only read.
 
@@ -453,6 +454,12 @@ def create_goal(jobs_root, goal_text, source, *, baseline_ref=None, expect_basel
     what any single planned task may request."""
     if not goal_text or len(goal_text.strip()) < 10:
         raise GoalError('goal text is too short')
+    try:
+        sandbox = ex.select(sandbox, execution_mode)
+        if execution_mode == 'direct' and (sandbox_ro or sandbox_rw):
+            raise ValueError('sandbox grants are only available in sandboxed mode')
+    except ValueError as exc:
+        raise GoalError(str(exc)) from exc
     check_goal_budget(max_plans, max_tasks)
     limits = check_task_limits({'max_rounds': task_max_rounds or DEFAULT_TASK_LIMITS['max_rounds'],
                                 'max_minutes': task_max_minutes or DEFAULT_TASK_LIMITS['max_minutes']})
@@ -467,8 +474,11 @@ def create_goal(jobs_root, goal_text, source, *, baseline_ref=None, expect_basel
     if not source.is_dir():
         raise GoalError(f'source is not a directory: {source}')
     if publish is not None:
-        if not sandbox:
-            raise GoalError('publication requires the OS sandbox')
+        from . import publication
+        try:
+            publication.check_creation(publish, source, sandbox, execution_mode)
+        except (ValueError, publication.PolicyError) as exc:
+            raise GoalError(str(exc)) from exc
         if publish.get('source') != str(source):
             raise GoalError('publication binding was made for a different source')
         if baseline_ref or allow_clean_apply or imports:
@@ -491,7 +501,10 @@ def create_goal(jobs_root, goal_text, source, *, baseline_ref=None, expect_basel
     for name, status in list_goals(jobs_root):                       # duplicate-start prevention
         g = Goal(jobs_root / name)
         try:
-            if g.spec.get('goal_key') == goal_key and status != COMPLETE:
+            old_spec = g.spec
+            requested_mode = execution_mode or ('sandboxed' if sandbox else 'legacy-unsandboxed')
+            if (old_spec.get('goal_key') == goal_key and status != COMPLETE
+                    and ex.mode(old_spec) == requested_mode):
                 raise GoalError(f'an unfinished goal with the same text and source already exists: {name} '
                                 f'({status}); use `loopn-duo goal resume {name}`')
         except OSError:
@@ -549,6 +562,8 @@ def create_goal(jobs_root, goal_text, source, *, baseline_ref=None, expect_basel
                 'implement_minutes': implement_minutes, 'review_minutes': review_minutes,
                 'allow_clean_apply': bool(allow_clean_apply), 'guards': list(guards or []),
                 'publish': publish, 'sandbox_ro': grants_ro, 'sandbox_rw': grants_rw}
+        if execution_mode is not None:
+            spec['execution_mode'] = execution_mode
         sv.atomic_write(g.spec_path, json.dumps(spec, indent=2) + '\n')
         sv.atomic_write(g.root / 'plan-schema.json', json.dumps(PLAN_SCHEMA, indent=2) + '\n')
         st = {'schema': SCHEMA, 'goal_id': goal_id, 'status': CREATED, 'stop_reason': None,
@@ -556,8 +571,11 @@ def create_goal(jobs_root, goal_text, source, *, baseline_ref=None, expect_basel
               'max_plans': max_plans, 'max_tasks': max_tasks, 'task_limits': limits, 'tasks': [], 'plans': [],
               'planner_says_complete': False, 'pauses': [], 'quota': None, 'active_agent': None,
               'prior_agents': [], 'resumes': 0, 'segments': [], 'independent_validation': False}
+        if execution_mode is not None:
+            st['execution_mode'] = execution_mode
         g.save_state(st)
-        g.event('created', goal_id=goal_id, baseline_tree=tree, baseline_commit=commit)
+        g.event('created', goal_id=goal_id, baseline_tree=tree, baseline_commit=commit,
+                execution_mode=ex.mode(spec), execution_label=ex.label(spec))
         prev = []
         for j in imports:
             tid = import_job(g, st, j, depends_on=prev)
@@ -670,7 +688,9 @@ class Pipeline:
         st.update(status=RUNNING, stop_reason=None)
         st['segments'].append({'started_at': now(), 'pid': os.getpid()})
         self.save()
-        g.event('segment_start', pid=os.getpid())
+        if self.spec.get('execution_mode') == 'direct':
+            self.log(f'execution: {ex.label(self.spec)}')
+        g.event('segment_start', pid=os.getpid(), execution_mode=ex.mode(self.spec), execution_label=ex.label(self.spec))
         try:
             self.loop()
         except GStop as s:
@@ -781,9 +801,14 @@ class Pipeline:
 
     def plan_prompt(self, n):
         lim, left = self.task_limits(), min(MAX_PLAN_TASKS, self.tasks_left())
+        access = (
+            'UNSANDBOXED / TRUSTED DEVELOPMENT. You can inspect code and run local shell/network '
+            'commands as the normal non-root user. Preserve the exported source and Duo state. '
+            if self.spec.get('execution_mode') == 'direct' else
+            'You cannot run or change anything; the current directory is a read-only export '
+            'of the integration branch head. ')
         return (
-            'You are the PLANNER for an autonomous Loopn engineering pipeline. You cannot run or change anything; '
-            'the current directory is a read-only export of the integration branch head. Inspect it, then choose the '
+            'You are the PLANNER for an autonomous Loopn engineering pipeline. ' + access + 'Inspect it, then choose the '
             'next useful, UNBLOCKED engineering task(s) toward the approved goal.\n'
             'Rules: do not repeat work already in the queue or already present in the code (set duplicate_of to the '
             'existing task id instead). Every task needs a clear scope (relative file paths), dependencies on other '
@@ -801,6 +826,7 @@ class Pipeline:
     def planner_launch(self, ctx, tree, agent_out, pdir):
         """(argv, env) for the planner.  In sandboxed goals it runs in the read-only reviewer sandbox:
         it must never be a host process able to read operator files such as the publishing token."""
+        ctx = {**ctx, 'execution_mode': self.spec.get('execution_mode')}
         argv, env = self.planner.argv(ctx), self.planner.env(ctx)
         if not self.spec['sandbox']:
             return argv, env
@@ -845,7 +871,8 @@ class Pipeline:
             last = agent_out / 'last-message'
             ctx = {'role': 'planner', 'round': n, 'cwd': tree, 'last_message': last,
                    'schema_path': g.root / 'plan-schema.json', 'system_prompt': ''}
-            g.event('plan_start', n=n, attempt=attempt + 1, sandboxed=bool(spec['sandbox']))
+            g.event('plan_start', n=n, attempt=attempt + 1, sandboxed=bool(spec['sandbox']),
+                    execution_label=ex.label(spec))
             notice = self.planner.research_notice()
             prompt = (notice + '\n\n' if notice else '') + self.plan_prompt(n)
             argv, env = self.planner_launch(ctx, tree, agent_out, pdir)
@@ -959,6 +986,7 @@ class Pipeline:
         for p in sorted(g.jobs.glob('duo-*')):          # crash between create_job and checkpoint: adopt, never duplicate
             try:
                 if f'duo-task-key: {key}' in json.loads((p / 'job.json').read_text())['task']:
+                    self.check_child_profile(sv.Job(p))
                     return sv.Job(p), attempt
             except (OSError, ValueError, KeyError):
                 continue
@@ -977,8 +1005,17 @@ class Pipeline:
                             retry_backoff_s=spec['retry_backoff_s'], implementer=spec['implementer'],
                             reviewer=spec['reviewer'], sandbox=spec['sandbox'], guards=spec.get('guards'),
                             research=spec.get('research'), sandbox_ro=spec.get('sandbox_ro'),
-                            sandbox_rw=spec.get('sandbox_rw'))
+                            sandbox_rw=spec.get('sandbox_rw'), execution_mode=spec.get('execution_mode'))
         return job, attempt
+
+    def check_child_profile(self, job):
+        child_spec = job.spec
+        try:
+            ex.check(child_spec, job.load_state())
+        except ValueError as exc:
+            raise GoalError(str(exc)) from exc
+        if ex.mode(child_spec) != ex.mode(self.spec) or child_spec.get('sandbox') != self.spec.get('sandbox'):
+            raise GoalError(f'child job {job.root.name} execution mode differs from the goal; refusing adoption/resume')
 
     def do_job(self, t):
         spec = self.spec
@@ -999,6 +1036,7 @@ class Pipeline:
                     return self.block(t, 'baseline_mismatch',
                                       f'job snapshot tree {tree} != integration head tree {head_tree}')
             job = sv.Job(t['job']['path'])
+            self.check_child_profile(job)
             jst = job.load_state()
             status = jst['status']
             if status == sv.READY:
@@ -1252,6 +1290,10 @@ def run_goal(goal, *, log=print, add_plans=0, add_tasks=0):
     handler_set = {}
     try:
         st = goal.load_state()
+        try:
+            ex.check(goal.spec, st)
+        except ValueError as exc:
+            raise GoalError(str(exc)) from exc
         if st['status'] == COMPLETE:
             raise GoalError('goal is already complete')
         if st['status'] == BLOCKED_SECURITY:
@@ -1317,6 +1359,7 @@ def goal_status(goal):
             'tasks': tasks, 'plans': len(st['plans']), 'max_plans': st['max_plans'], 'max_tasks': st['max_tasks'],
             'task_limits': st.get('task_limits') or DEFAULT_TASK_LIMITS,
             'pauses': st['pauses'], 'resumes': st['resumes'], 'independent_validation': False,
+            'execution_mode': ex.mode(goal.spec), 'execution_label': ex.label(goal.spec),
             'publication': st.get('publication'),
             'report': str(goal.report_md) if goal.report_md.exists() else None}
 
@@ -1356,6 +1399,8 @@ def goal_report_data(goal):
                              for a in p['attempts']]} for p in st['plans']],
             'provider_pauses': st['pauses'], 'resumes': st['resumes'], 'recoveries': st.get('recoveries', []),
             'independent_validation': False, 'publication': pub,
+            'execution_mode': ex.mode(spec), 'execution_label': ex.label(spec),
+            'execution_caveats': [ex.DIRECT_CAVEAT] if spec.get('execution_mode') == 'direct' else [],
             'integration_gates': ['Independent human review of the integration branch',
                                   'Validation-VM acceptance (not performed)', remote_gate]}
 
@@ -1364,8 +1409,9 @@ def write_goal_report(goal):
     d = goal_report_data(goal)
     sv.atomic_write(goal.report_json, json.dumps(d, indent=2) + '\n')
     md = [f'# Duo goal report: {d["goal"]}', '', f'- **Status:** `{d["status"]}`', f'- **Reason:** {d["stop_reason"]}',
+          f'- **Execution:** {d["execution_label"]}',
           '- **Independent validation:** NO (development result only)',
-          f'- **Source:** `{d["source"]["path"]}` (read-only; baseline tree `{d["baseline_tree"][:12]}`)',
+          f'- **Source:** `{d["source"]["path"]}` (preserved by orchestration; baseline tree `{d["baseline_tree"][:12]}`)',
           f'- **Local integration branch:** `{d["branch"]}` @ `{d["branch_head"][:12]}` in `{d["integration_repository"]}`',
           f'- **Resumes:** {d["resumes"]}', '', '## Goal', '', d['goal_text'], '', '## Tasks', '',
           '| Task | Status | Commit | Job | Review/test rounds | Waiting on |', '|---|---|---|---|---|---|']
@@ -1386,6 +1432,7 @@ def write_goal_report(goal):
     md += [f'- plan {p["n"]}: {p["status"]} {p.get("tasks_added", "")} duplicates={len(p.get("duplicates", []))}'
            for p in d['plans']] or ['None.']
     md += ['', '## Remaining gates', ''] + [f'- {g}' for g in d['integration_gates']]
+    md += ['', *d['execution_caveats']]
     if d['publication']:
         p = d['publication']
         md += ['', '## GitHub publication', '', f'- **Status:** `{p.get("status")}`',

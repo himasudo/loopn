@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 from . import agents as ag
+from . import execution as ex
 from . import pipeline as pl
 from . import sandbox as sb
 from . import supervisor as sv
@@ -32,6 +33,13 @@ def add_publish_args(p):
                         '($LOOPN_DUO_PUBLISH_POLICY or ~/.config/loopn-duo/publish-policy.json). Entries with '
                         '"auto": true apply without this flag. Duo never merges.')
     g.add_argument('--no-publish', action='store_true', help='do not publish even if the policy says auto')
+
+
+def add_execution_args(p):
+    p.add_argument('--execution-mode', choices=ex.MODES, default='sandboxed',
+                   help='sandboxed (default), or direct: UNSANDBOXED / TRUSTED DEVELOPMENT, '
+                        'normal non-root VM user, unrestricted tools, shell, filesystem and network; '
+                        'agents can access same-UID credentials. Bound at creation; resume preserves it.')
 
 
 def add_research_args(p):
@@ -64,11 +72,12 @@ def cmd_research_check(a):
 
 
 def detach(job):
-    log = open(job.root / 'supervisor.log', 'ab')
-    p = subprocess.Popen([sys.executable, '-I', str(REPO / 'bin/loopn-duo'), 'run', str(job.root)],
-                         stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
-                         cwd=str(job.root))
+    with open(job.root / 'supervisor.log', 'ab') as log:
+        p = subprocess.Popen([sys.executable, '-I', '-B', str(REPO / 'bin/loopn-duo'), 'run', str(job.root)],
+                             stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
+                             cwd=str(job.root))
     print(f'detached pid {p.pid}; follow with: loopn-duo status {job.root.name}')
+    return p
 
 
 def cmd_submit(a):
@@ -101,8 +110,10 @@ def cmd_submit(a):
                         protect=a.protect, allow_generated=a.allow_generated, implementer=impl, reviewer=rev,
                         sandbox_ro=a.sandbox_ro, sandbox_rw=a.sandbox_rw,
                         privileged_test_commands=[shlex.split(c) for c in a.privileged_test_cmd],
-                        privileged_authorization=a.authorize_privileged, research=research, publish=binding)
+                        privileged_authorization=a.authorize_privileged, research=research, publish=binding,
+                        execution_mode=a.execution_mode)
     print(f'job: {job.root.name}\npath: {job.root}\nreport: {job.report_md}')
+    print(f'execution: {ex.label(job.spec)}')
     if binding:
         print(f'publication: bound to {binding["repo"]} (base {binding["base"]}) by the standing policy; '
               'a branch and PR are opened automatically once tests pass and review approves (never merged)')
@@ -118,7 +129,8 @@ def publish_binding(a, source, grants=()):
     """Standing-policy binding for new work (None when publication is not configured)."""
     from . import publication
     return publication.resolve_binding(Path(source).resolve(), requested=a.publish, disable=a.no_publish,
-                                       sandbox=True, grants=[str(Path(g).resolve()) for g in grants],
+                                       execution_mode=a.execution_mode,
+                                       grants=[str(Path(g).resolve()) for g in grants],
                                        jobs_root=jobs_root(a))
 
 
@@ -177,7 +189,8 @@ def cmd_publish_policy(a):
         except publication.PolicyError as exc:
             token = f'TOKEN FILE PROBLEM: {exc}'
         print(f'  {e["repo"]} <- {e["source"]}  base {e["base"]}  kind {e.get("kind", "feature")}  '
-              f'{"automatic" if e.get("auto") else "on --publish only"}  merge: never  ({token})')
+              f'{"automatic" if e.get("auto") else "on --publish only"}  merge: never  ({token})  '
+              f'direct development: {"allowed" if e.get("allow_direct_development") else "denied (default)"}')
     return 0
 
 
@@ -206,6 +219,7 @@ def cmd_status(a):
     for r in s['rounds']:
         print(f'  round {r["round"]}: tests={r["tests"]} review={r["review"]} '
               f'findings={r["findings"]} outcome={r["outcome"]}')
+    print(f'  execution: {s["execution_label"]}')
     print(f'  sandbox: {"OS sandbox (bwrap+landlock) for implementer and tests" if s.get("sandbox") else "OFF"}')
     if s['block_kind']:
         print(f'  block kind: {s["block_kind"]}')
@@ -269,15 +283,16 @@ def cmd_list(a):
 
 
 def detach_goal(goal, add_plans=0, add_tasks=0):
-    log = open(goal.root / 'pipeline.log', 'ab')
-    argv = [sys.executable, '-I', str(REPO / 'bin/loopn-duo'), 'goal', 'run', str(goal.root)]
+    argv = [sys.executable, '-I', '-B', str(REPO / 'bin/loopn-duo'), 'goal', 'run', str(goal.root)]
     if add_plans:
         argv += ['--add-plans', str(add_plans)]
     if add_tasks:
         argv += ['--add-tasks', str(add_tasks)]
-    p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
-                         cwd=str(goal.root))
+    with open(goal.root / 'pipeline.log', 'ab') as log:
+        p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
+                             cwd=str(goal.root))
     print(f'detached pid {p.pid}; follow with: loopn-duo goal status {goal.root.name}')
+    return p
 
 
 def agent_spec(cmd, kind):
@@ -304,8 +319,9 @@ def cmd_goal_start(a):
                           retry_backoff_s=a.backoff, implementer=impl, reviewer=rev, planner=pln,
                           allow_clean_apply=a.allow_clean_apply, task_max_rounds=a.task_max_rounds,
                           task_max_minutes=a.task_max_minutes, research=research_from_args(a), publish=binding,
-                          sandbox_ro=a.sandbox_ro, sandbox_rw=a.sandbox_rw)
+                          sandbox_ro=a.sandbox_ro, sandbox_rw=a.sandbox_rw, execution_mode=a.execution_mode)
     print(f'goal: {goal.root.name}\npath: {goal.root}\nbranch: {goal.load_state()["branch"]}')
+    print(f'execution: {ex.label(goal.spec)}')
     if binding:
         print(f'publication: bound to {binding["repo"]} (base {binding["base"]}); a PR is opened automatically '
               'when the goal completes (never merged)')
@@ -345,6 +361,7 @@ def cmd_goal_status(a):
         print(json.dumps(s, indent=2))
         return 0
     print(f'{s["goal"]}  {s["status"]}' + ('  [live]' if s['live'] else ''))
+    print(f'  execution: {s["execution_label"]}')
     if s['stop_reason']:
         print(f'  reason: {s["stop_reason"]}')
     if s['paused_provider']:
@@ -425,6 +442,7 @@ def add_goal_commands(sub):
     gs = gp.add_subparsers(dest='goal_cmd', required=True)
     s = gs.add_parser('start', help='create a goal and run plan -> implement -> review -> integrate')
     add_common(s)
+    add_execution_args(s)
     s.add_argument('--goal'), s.add_argument('--goal-file')
     s.add_argument('--source', default=str(REPO), help='baseline directory/repo (only read)')
     s.add_argument('--baseline-ref', help='use this git ref of --source instead of its working tree')
@@ -479,6 +497,7 @@ def main(argv=None):
     add_goal_commands(sub)
     s = sub.add_parser('submit', help='create a job and run it (foreground, or --detach)')
     add_common(s)
+    add_execution_args(s)
     s.add_argument('--task'), s.add_argument('--task-file')
     s.add_argument('--source', default=str(REPO), help='working copy to snapshot (read-only)')
     s.add_argument('--test-cmd', action='append', default=[], help='repeatable; run without a shell')

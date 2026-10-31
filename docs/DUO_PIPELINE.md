@@ -1,5 +1,10 @@
 # Duo goal pipeline (Codex-planned, multi-task)
 
+For trusted VM execution, `goal start --execution-mode direct` binds the planner and every
+child job to **UNSANDBOXED / TRUSTED DEVELOPMENT**; the default remains `sandboxed`. See
+[Duo direct development](DUO_DIRECT_DEVELOPMENT.md) for launch commands, non-root logins,
+automatic push/PR consent and the deliberate loss of same-UID credential isolation.
+
 Extends `bin/loopn-duo` (no new supervisor). Development evidence only; `independent_validation` is always false.
 
 ## Roles

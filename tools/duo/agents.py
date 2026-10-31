@@ -15,6 +15,8 @@ import threading
 import time
 from pathlib import Path
 
+from . import execution as ex
+
 HOME = Path.home()
 CLAUDE_BIN = HOME / '.local/bin/claude'
 CODEX_BIN = HOME / '.local/share/loopn-codex/node_modules/.bin/codex'
@@ -579,8 +581,12 @@ class Agent:
         return ''
 
     def env(self, ctx):
-        return {'DUO_LAST_MESSAGE': str(ctx['last_message']), 'DUO_ROLE': ctx['role'],
-                'DUO_ROUND': str(ctx['round']), 'DUO_WORKSPACE': str(ctx['cwd'])}
+        env = {'DUO_LAST_MESSAGE': str(ctx['last_message']), 'DUO_ROLE': ctx['role'],
+               'DUO_ROUND': str(ctx['round']), 'DUO_WORKSPACE': str(ctx['cwd'])}
+        if ctx.get('execution_mode') == 'direct':
+            # Review/planning can execute Python checks without polluting the pinned source tree.
+            env['PYTHONDONTWRITEBYTECODE'] = '1'
+        return env
 
     def result_text(self, ctx, out_path):
         """Text that carries the agent's final answer."""
@@ -604,6 +610,12 @@ class ClaudeImplementer(Agent):
         binary = self.spec.get('binary') or str(CLAUDE_BIN)
         extra = self.spec.get('extra_args', [])
         check_extra_args('claude', extra)
+        if ctx.get('execution_mode') == 'direct':
+            ex.require_non_root()
+            return [binary, '-p', '--output-format', 'json',
+                    '--model', self.spec.get('model', CLAUDE_MODEL),
+                    '--permission-mode', 'bypassPermissions', '--no-session-persistence',
+                    '--append-system-prompt', ctx['system_prompt'], *extra]
         allowed, denied = claude_tool_lists(self.research)
         return [binary, '-p', '--output-format', 'json',
                 '--model', self.spec.get('model', CLAUDE_MODEL),
@@ -651,7 +663,11 @@ class CodexReviewer(Agent):
         binary = self.spec.get('binary') or str(CODEX_BIN)
         extra = self.spec.get('extra_args', [])
         check_extra_args('codex', extra)
-        return [binary, 'exec', '-s', 'read-only', *codex_search_args(self.research),
+        policy = ['-s', 'read-only']
+        if ctx.get('execution_mode') == 'direct':
+            ex.require_non_root()
+            policy = ['-s', 'danger-full-access', '-c', 'approval_policy="never"']
+        return [binary, 'exec', *policy, *codex_search_args(self.research),
                 '--ephemeral', '--skip-git-repo-check',
                 '-C', str(ctx['cwd']), '--output-schema', str(ctx['schema_path']),
                 '-o', str(ctx['last_message']), *extra, '-']

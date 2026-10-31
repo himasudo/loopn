@@ -619,7 +619,9 @@ class CliProcess(Base):
               'from tools.duo import cli, supervisor as sv, pipeline as pl\n'
               'sv.MANDATORY_GUARDS = ()\n'
               'orig = pl.create_goal\n'
-              'pl.create_goal = lambda *a, **k: orig(*a, **{**k, "sandbox": False})\n'
+              # Keep this legacy model-free harness unsandboxed without contradicting the new
+              # explicit CLI default. Direct selection/inheritance is covered by test_duo_direct.
+              'pl.create_goal = lambda *a, **k: orig(*a, **{**k, "sandbox": False, "execution_mode": None})\n'
               'raise SystemExit(cli.main(sys.argv[2:]))\n')
 
     def cli(self, *args, wait=True, **kw):
