@@ -178,6 +178,37 @@ def cmd_reviewer_service(a):
     return 0 if result['passed'] else 4
 
 
+def cmd_serve(a):
+    """Read-only JSON status service; runs until SIGINT/SIGTERM."""
+    import signal
+    import threading
+    from . import status_api
+    if not 0 <= a.port <= 65535:
+        print('loopn-duo serve: --port must be 0-65535', file=sys.stderr)
+        return 2
+    try:
+        server = status_api.make_server(jobs_root(a), a.host, a.port)
+    except OSError as exc:
+        print(f'loopn-duo serve: cannot bind {a.host}:{a.port}: {exc.strerror or "error"}', file=sys.stderr)
+        return 1
+    host, port = server.server_address[:2]
+    stop = threading.Event()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda *_: stop.set())
+    t = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.1}, daemon=True)
+    t.start()
+    if host not in ('127.0.0.1', '::1'):
+        print('warning: listening on a non-loopback address; the API is unauthenticated', file=sys.stderr)
+    print(f'serving read-only status on http://{host}:{port}/ (jobs root {jobs_root(a)})', flush=True)
+    try:
+        stop.wait()
+    finally:
+        server.shutdown()
+        server.server_close()
+        t.join()
+    return 0
+
+
 def cmd_publish_policy(a):
     from . import publication
     policy, digest = publication.load_policy(a.policy)
@@ -543,6 +574,11 @@ def main(argv=None):
     rv.add_argument('--out', help='render: fresh directory for the digest-pinned install bundle')
     rv.add_argument('--operator-group', help='render: group allowed to connect (default: your primary group)')
     rv.set_defaults(fn=cmd_reviewer_service)
+    sv_ = sub.add_parser('serve', help='read-only JSON status HTTP service (docs/DUO_STATUS_API.md)')
+    add_common(sv_)
+    sv_.add_argument('--host', default='127.0.0.1', help='bind address (default: 127.0.0.1; loopback only)')
+    sv_.add_argument('--port', type=int, default=8765, help='TCP port (default: 8765; 0 = ephemeral)')
+    sv_.set_defaults(fn=cmd_serve)
     r = sub.add_parser('run', help=argparse.SUPPRESS)
     add_common(r), r.add_argument('job')
     r.set_defaults(fn=cmd_run)
