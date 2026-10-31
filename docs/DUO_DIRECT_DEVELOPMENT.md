@@ -180,3 +180,9 @@ passed 102 tests (exit 0). The full run with sandbox availability required ran 5
 549 passed, the above existing service test failed, and installed-service acceptance was
 skipped because operator provisioning was not requested (exit 1; no errors). No live GitHub
 push/PR or independent validation-VM acceptance was performed.
+
+## Monitoring over HTTP
+
+`loopn-duo serve --jobs-root DIR` (default `127.0.0.1:8765`) serves read-only JSON status for jobs and goals,
+including direct ones. It performs no lifecycle or publishing action and does not expose the execution
+environment or credentials. See `docs/DUO_STATUS_API.md`.
