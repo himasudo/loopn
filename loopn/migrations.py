@@ -116,11 +116,35 @@ CREATE TABLE IF NOT EXISTS m2_verdicts(
  reasons TEXT NOT NULL CHECK(length(reasons)<=4096), evidence_hash TEXT NOT NULL);
 """
 
+# Optional extension: revised repository-scoped leases. Never created implicitly;
+# only ensure_lease_schema activates it. Activation drops the legacy global
+# one_active_attempt index (the repository lock enforces exclusivity per repository).
+M2_LEASE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS m2_workers(
+ id TEXT PRIMARY KEY, registered REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS m2_fences(
+ repository_id INTEGER PRIMARY KEY, fence INTEGER NOT NULL CHECK(fence>=0));
+CREATE TABLE IF NOT EXISTS m2_leases(
+ attempt_id TEXT PRIMARY KEY REFERENCES attempts(id),
+ worker_id TEXT NOT NULL REFERENCES m2_workers(id),
+ repository_id INTEGER NOT NULL, fence INTEGER NOT NULL CHECK(fence>0),
+ acquired REAL NOT NULL, heartbeat REAL NOT NULL, expires REAL NOT NULL,
+ state TEXT NOT NULL CHECK(state IN ('ACTIVE','RELEASED')),
+ UNIQUE(repository_id,fence));
+CREATE UNIQUE INDEX IF NOT EXISTS m2_one_active_lease ON m2_leases(repository_id) WHERE state='ACTIVE';
+CREATE TABLE IF NOT EXISTS m2_repository_locks(
+ repository_id INTEGER PRIMARY KEY,
+ attempt_id TEXT NOT NULL UNIQUE REFERENCES m2_leases(attempt_id),
+ fence INTEGER NOT NULL CHECK(fence>0));
+"""
+
 VERSION_KEY = "schema_version"
 JOURNAL_KEY = "m2_journal_schema"
 JOURNAL_VERSION = 1
 VERDICT_KEY = "m2_verdict_schema"
 VERDICT_VERSION = 1
+LEASE_KEY = "m2_lease_schema"
+LEASE_VERSION = 1
 BASELINE_VERSION = 1
 
 # Ordered (target_version, callable(cursor)) pairs for versions after the
@@ -198,11 +222,15 @@ def _signature(db):
     return sig
 
 
-def _reference(journal, verdict=False):
+def _reference(journal, verdict=False, lease=False):
     ref = sqlite3.connect(":memory:", isolation_level=None)
     try:
         cursor = ref.cursor()
         _baseline(cursor)
+        if lease:
+            cursor.execute("DROP INDEX one_active_attempt")
+            for statement in split_statements(M2_LEASE_SCHEMA):
+                cursor.execute(statement)
         if journal:
             for statement in split_statements(M2_JOURNAL_SCHEMA):
                 cursor.execute(statement)
@@ -221,7 +249,8 @@ def _is_baseline(db):
 def _is_baseline_or_journal(db):
     """Baseline, or baseline plus exactly the recognized M2 journal objects."""
     sig = _signature(db)
-    return sig == _reference(False) or sig == _reference(True) or sig == _reference(True, True)
+    return any(sig == _reference(j, v, lease) for lease in (False, True)
+               for j, v in ((False, False), (True, False), (True, True)))
 
 
 def ensure_journal_schema(db, _before_commit=None):
@@ -248,6 +277,7 @@ def ensure_journal_schema(db, _before_commit=None):
             if marker is not None and marker[0] != str(JOURNAL_VERSION):
                 raise MigrationError("unsupported M2 journal schema version")
             have = present & own
+            _check_lease_marker(db, present)
             _check_verdict_marker(db, present)
             if version == BASELINE_VERSION and not _is_baseline_or_journal(db):
                 raise MigrationError("version 1 schema does not match baseline")
@@ -331,12 +361,14 @@ def _prepare(db, cursor):
         if not _is_baseline(db):
             raise MigrationError("incompatible unversioned schema: does not match baseline")
         _check_journal_marker(db)
+        _check_lease_marker(db)
         cursor.execute("INSERT INTO settings(k,v) VALUES(?,?)", (VERSION_KEY, str(BASELINE_VERSION)))
         return BASELINE_VERSION
     version = parse_version(row[0])
     if version == BASELINE_VERSION and not _is_baseline_or_journal(db):
         raise MigrationError("version 1 schema does not match baseline")
     _check_journal_marker(db)
+    _check_lease_marker(db)
     return version
 
 
@@ -404,6 +436,7 @@ def ensure_verdict_schema(db, _before_commit=None):
                 raise MigrationError("verdicts require the M2 journal schema")
             present = {(k, n) for k, n in db.execute(
                 "SELECT type,name FROM sqlite_master WHERE name NOT GLOB 'sqlite_*'")}
+            _check_lease_marker(db, present)
             own = _verdict_own()
             marker = db.execute("SELECT v FROM settings WHERE k=?", (VERDICT_KEY,)).fetchone()
             if marker is None and not (present & own):
@@ -423,5 +456,103 @@ def ensure_verdict_schema(db, _before_commit=None):
             if isinstance(exc, (MigrationError, KeyboardInterrupt, SystemExit)):
                 raise
             raise MigrationError(f"verdict schema failed: {exc}") from exc
+    finally:
+        cursor.close()
+
+
+def _lease_own():
+    return {key for key in _reference(False, False, True) if key not in _reference(False)}
+
+
+def _check_lease_marker(db, present=None):
+    """The lease extension is all-or-nothing, and its marker means the global index is gone."""
+    if present is None:
+        present = {(k, n) for k, n in db.execute(
+            "SELECT type,name FROM sqlite_master WHERE name NOT GLOB 'sqlite_*'")}
+    marker = db.execute("SELECT v FROM settings WHERE k=?", (LEASE_KEY,)).fetchone()
+    own = _lease_own()
+    have = present & own
+    legacy_index = ("index", "one_active_attempt") in present
+    if marker is None:
+        if have:
+            raise MigrationError("lease objects present without lease marker")
+        return
+    if marker[0] != str(LEASE_VERSION):
+        raise MigrationError("unsupported lease schema version")
+    if have != own:
+        raise MigrationError("lease marker present but lease schema missing")
+    if legacy_index:
+        raise MigrationError("lease marker present but global attempt index remains")
+    ref = _reference(False, False, True)
+    actual = _signature(db)
+    if any(actual[k] != ref[k] for k in own):
+        raise MigrationError("malformed lease schema")
+
+
+def _unresolved_legacy_state(db):
+    """Describe unresolved legacy execution state that revised leases must not adopt, or None."""
+    tables = {n for (n,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    checks = [
+        ("running attempt", "SELECT 1 FROM attempts WHERE state='RUNNING'"),
+        ("active task", "SELECT 1 FROM tasks WHERE state IN "
+                        "('ACTIVE','STOPPING','AWAITING_MERGE','AWAITING_DECISION','BLOCKED_RECONCILIATION')"),
+        ("unconfirmed operation", "SELECT 1 FROM operations WHERE state NOT IN ('CONFIRMED','NOT_SENT')"),
+    ]
+    if "m2_slot" in tables:
+        checks.append(("global slot", "SELECT 1 FROM m2_slot"))
+    if "m2_jobs" in tables:
+        checks.append(("open job", "SELECT 1 FROM m2_jobs WHERE state!='CLOSED'"))
+    for name, sql in checks:
+        if db.execute(sql).fetchone() is not None:
+            return name
+    return None
+
+
+def ensure_lease_schema(db, _before_commit=None):
+    """Explicitly activate (or re-validate) revised repository leases, or raise MigrationError.
+
+    Requires a versioned database whose structure is a recognized one. Activation is refused
+    while unresolved legacy execution state exists; it then drops the global one-active-attempt
+    index in the same transaction that creates the lease objects and marker.
+    """
+    cursor = db.cursor()
+    try:
+        cursor.execute("BEGIN IMMEDIATE")
+        try:
+            row = db.execute("SELECT v FROM settings WHERE k=?", (VERSION_KEY,)).fetchone()
+            if row is None:
+                raise MigrationError("leases require a versioned controller database")
+            version = parse_version(row[0])
+            if version > BASELINE_VERSION + len(MIGRATIONS):
+                raise MigrationError("unsupported database schema version")
+            if version == BASELINE_VERSION and not _is_baseline_or_journal(db):
+                raise MigrationError("version 1 schema does not match baseline")
+            present = {(k, n) for k, n in db.execute(
+                "SELECT type,name FROM sqlite_master WHERE name NOT GLOB 'sqlite_*'")}
+            marker = db.execute("SELECT v FROM settings WHERE k=?", (LEASE_KEY,)).fetchone()
+            if marker is None and not (present & _lease_own()):
+                if ("index", "one_active_attempt") not in present:
+                    raise MigrationError("global attempt index missing before lease activation")
+                _check_journal_marker(db)
+                unresolved = _unresolved_legacy_state(db)
+                if unresolved is not None:
+                    raise MigrationError(f"unresolved legacy execution state ({unresolved}); refusing adoption")
+                cursor.execute("DROP INDEX one_active_attempt")
+                for statement in split_statements(M2_LEASE_SCHEMA):
+                    cursor.execute(statement)
+                cursor.execute("INSERT INTO settings(k,v) VALUES(?,?)", (LEASE_KEY, str(LEASE_VERSION)))
+                present = {(k, n) for k, n in db.execute(
+                    "SELECT type,name FROM sqlite_master WHERE name NOT GLOB 'sqlite_*'")}
+            _check_lease_marker(db, present)
+            if not _is_baseline_or_journal(db):
+                raise MigrationError("unrecognized schema objects")
+            if _before_commit is not None:
+                _before_commit(cursor)
+            cursor.execute("COMMIT")
+        except BaseException as exc:
+            cursor.execute("ROLLBACK")
+            if isinstance(exc, (MigrationError, KeyboardInterrupt, SystemExit)):
+                raise
+            raise MigrationError(f"lease schema failed: {exc}") from exc
     finally:
         cursor.close()

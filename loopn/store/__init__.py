@@ -8,10 +8,10 @@ import os  # noqa: F401  (``loopn.store.os`` is patched by existing tests)
 
 from ..domain import InvalidManifest, encode, fingerprint, validate_manifest
 from ..migrations import BASELINE_SCHEMA, MigrationError, migrate
-from .base import BusyController, Conflict, Store
+from .base import BusyController, Conflict, LeaseStore, Store
 from .sqlite import SCHEMA, SQLiteStore
 
-__all__ = ["Store", "SQLiteStore", "Conflict", "BusyController", "InvalidManifest",
+__all__ = ["Store", "LeaseStore", "SQLiteStore", "Conflict", "BusyController", "InvalidManifest",
            "encode", "fingerprint", "validate_manifest", "SCHEMA", "BASELINE_SCHEMA",
            "MigrationError", "migrate"]
 

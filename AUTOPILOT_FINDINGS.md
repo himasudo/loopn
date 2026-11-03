@@ -476,3 +476,22 @@ Status: ready_for_review (human review only; not native or production acceptance
 ## Round 10: unresolved regression errors (pre-existing, unrelated)
 - `python3 -m unittest -q tests.test_verify_verdict tests.test_verify_run_tests tests.test_advisory_policy tests.test_verify_advisory tests.test_verify_scan tests.test_source_policy tests.test_domain`: 153 tests, 3 errors (all `tests.test_source_policy.WorkerPathTests`, `BoundaryError: runtime directory ownership or permissions are unsafe` in `loopn/engineering/runtime.py` `_trusted`).
 - With my tracked changes stashed, `tests.test_source_policy` alone gives 26 tests, 3 errors, so the failures are independent of this task. They come from the checkout/temp-directory ownership or permissions on this VM. Not weakened or modified. These tests are outside the task's acceptance list.
+
+## m2-repository-lease-store (round 1 continuation)
+- Changes: `loopn/migrations.py` (lease schema adoption/validation), `loopn/store/leases.py` (new `LeaseMixin`: activate_leases, register_worker, claim, heartbeat, release), `loopn/store/{base,sqlite,__init__}.py`, `docs/04-LLD.md`, tests `tests/test_repository_leases.py` and `tests/test_m2_schema_migrations.py`. No existing tests were edited.
+- `python3 -m unittest -q tests.test_repository_leases tests.test_m2_schema_migrations` -> Ran 30, OK.
+- `python3 -m unittest -q tests.test_verdict_schema tests.test_store tests.test_store_migrations tests.test_journal_migrations` -> Ran 103, OK.
+- Remaining gaps: worker ids are unauthenticated labels; no lease expiry reaping/takeover (an expired lease keeps its lock until reconciled); revised storage is not wired into the controller/worker runtime; frozen v2 recovery ZIP and r3 source archive are absent from this harness and were not synthesized. Independent review is still pending. The 3 `test_source_policy` environmental errors recorded earlier are unrelated.
+
+## m2-repository-lease-store — round 2 review fixes
+- R1: `claim` now refuses while a legacy `m2_slot` row or open `m2_jobs` row exists, or an unresolved operation belongs to a non-leased attempt.
+- R2: `release` checks unresolved operations (not CONFIRMED/NOT_SENT) for any attempt state/generation; interrupted ownership keeps the lock.
+- R3: `release(outcome="passed")` is rejected once the lease has expired (cleanup with failed/cancelled still allowed).
+- R4: adoption treats `NOT_SENT` as resolved, like `CONFIRMED`.
+- Tests: `tests.test_repository_leases tests.test_m2_schema_migrations` 34 tests OK; `tests.test_verdict_schema tests.test_store tests.test_store_migrations tests.test_journal_migrations` 103 tests OK.
+- Remaining gaps: expired leases are never reclaimed automatically (lock stays until owner releases with failed/cancelled); legacy-retained state is checked globally, not per repository; worker ids are unauthenticated labels.
+
+## m2-repository-lease-store — round 3 review fixes
+- R5 fixed: `claim_fake` (controller.py) and `EngineeringJournal._reserve` (journal/runs.py) now refuse admission when a retained repository lock exists (`LeaseMixin.repository_locked`; no-op on non-activated databases). Test: `test_legacy_admission_respects_retained_repository_lock_after_restart` (claim_fake path; the journal path shares the helper but has no dedicated test).
+- R6 fixed: `finish_fake` rejects leased attempts (`LeaseMixin.attempt_leased`); they finish only via `release`. Test: `test_legacy_finish_cannot_bypass_lease_expiration`.
+- Counts: tests.test_repository_leases + tests.test_m2_schema_migrations = 36 OK; legacy acceptance set = 103 OK. Remaining gap: journal reserve lock check lacks a direct regression test.

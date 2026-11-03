@@ -143,6 +143,9 @@ class Controller(SQLiteStore):
                 raise Conflict("policy changed")
             if cursor.execute("SELECT 1 FROM attempts WHERE state='RUNNING'").fetchone():
                 raise BusyController("one active task globally")
+            repository = cursor.execute("SELECT repository_id FROM projects WHERE id=?", (task["project_id"],)).fetchone()
+            if self.repository_locked(cursor, repository["repository_id"]):
+                raise Conflict("repository is locked by a retained lease")
             for predecessor in json.loads(task["dependencies"]):
                 row = cursor.execute("SELECT state FROM tasks WHERE phase_id=? AND local_id=?",
                                      (task["phase_id"], predecessor)).fetchone()
@@ -163,6 +166,8 @@ class Controller(SQLiteStore):
                 FROM attempts a JOIN tasks t ON t.id=a.task_id WHERE a.id=?""", (attempt_id,)).fetchone()
             if row is None or row["state"] != "RUNNING" or row["generation"] != self.generation:
                 raise Conflict("stale or inactive attempt")
+            if self.attempt_leased(cursor, attempt_id):
+                raise Conflict("leased attempts finish through lease release")
             if cursor.execute("SELECT 1 FROM operations WHERE attempt_id=? AND state!='CONFIRMED'",
                               (attempt_id,)).fetchone():
                 raise Conflict("unreconciled operation")

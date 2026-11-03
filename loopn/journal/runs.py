@@ -122,6 +122,8 @@ class EngineeringJournal:
                     "SELECT 1 FROM m2_jobs WHERE state!='CLOSED'").fetchone() or cursor.execute(
                     "SELECT 1 FROM tasks WHERE state IN ('ACTIVE','STOPPING','AWAITING_MERGE','AWAITING_DECISION')").fetchone():
                 raise BusyController("one admitted task globally, including review and decision waits")
+            if c.repository_locked(cursor, task["repository_id"]):
+                raise BusyController("repository is locked by a retained lease")
             for predecessor in json.loads(task["dependencies"]):
                 row = cursor.execute("SELECT state FROM tasks WHERE phase_id=? AND local_id=?", (task["phase_id"], predecessor)).fetchone()
                 if row is None or row["state"] != "COMPLETED":
