@@ -1,0 +1,31 @@
+"""Trusted installed entry point; use system Python -I -S, outside job mounts."""
+import os
+from pathlib import Path
+import sys
+
+# Use reviewed source, never an older timestamp-valid cache. Isolated Python
+# already excludes ambient startup paths; this also avoids writing bytecode.
+sys.dont_write_bytecode = True
+sys.pycache_prefix = '/dev/null'
+
+
+root = Path(__file__).resolve().parent.parent
+try:
+    for path in (Path(__file__).resolve(), Path(__file__).resolve().parent, root, *root.parents):
+        info = path.lstat()
+        if info.st_uid != 0 or info.st_mode & 0o022:
+            raise RuntimeError()
+    if {p.name for p in root.iterdir()}!={'loopn','bin','ops','policy','m2-release.json'}: raise RuntimeError()
+    import stat
+    for directory, dirs, files in os.walk(root / 'loopn', followlinks=False):
+        for path in (Path(directory), *(Path(directory) / name for name in dirs + files)):
+            info = path.lstat()
+            if (info.st_uid != 0 or info.st_mode & 0o022 or stat.S_ISLNK(info.st_mode)
+                    or not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode))):
+                raise RuntimeError()
+except (OSError, RuntimeError):
+    print('Worker entry point is not a reviewed root-owned installation.', file=sys.stderr)
+    raise SystemExit(2)
+sys.path.insert(0, str(root))
+from loopn.engineering.native_acceptance import main
+raise SystemExit(main())

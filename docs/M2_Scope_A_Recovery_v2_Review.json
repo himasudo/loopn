@@ -1,0 +1,90 @@
+{
+  "additional_spend": 0,
+  "all_contracts_passed": false,
+  "approval_required": "Independent review and integration gaps/risk decision before proposing a new exact-artifact owner authorization. No laptop operation authorized.",
+  "artifact_sha256": "7d3a9ae7ad343ee5d4d2d4495783af595b5b7a331e0da68e43cff71645c1d198",
+  "authentication_started": false,
+  "baseline_commit": "417dee5a2d188ea2615c6b559cdb68e6d96277cf",
+  "baseline_pr": 18,
+  "baseline_tree": "ab60c55adb8a6a512f4e04c3788c2f9dcc73583b",
+  "disposable_vm_tested": false,
+  "exact_zip_extracted_and_tested": true,
+  "host_policy_changed": false,
+  "hosted_ci_executed": false,
+  "identity_fixture_limit": "Secondary synthetic UID/GID is not mapped in Work; two integration tests are SKIP, not PASS.",
+  "image_pull_performed": false,
+  "included_verification_byte_matches_final_zip_run": true,
+  "installed_operational_files_changed": false,
+  "internal_checksum_entries": 14,
+  "layer_a": {
+    "errors": 0,
+    "failures": 0,
+    "passed": 171,
+    "skips": 0,
+    "tests": 171
+  },
+  "layer_b_work_filesystem": {
+    "errors": 0,
+    "failures": 0,
+    "passed": 3,
+    "skips": 2,
+    "tests": 5
+  },
+  "native_execution_enabled": false,
+  "operational_gates": {
+    "A": "OPEN",
+    "B": "OPEN",
+    "C": "OPEN",
+    "D": "OPEN"
+  },
+  "original_installer_changed": false,
+  "original_policies_pins_trust_roots_changed": false,
+  "original_receipt_writes": false,
+  "owner_result_summary": {
+    "checks": 178,
+    "failed": [
+      {
+        "check_id": "R08_HEADROOM_3",
+        "condition_id": "DIRECTORY_CUSTODY",
+        "expected": {
+          "group_or_other_writable": false,
+          "literal_directory": true,
+          "owner_allowed": true
+        },
+        "observed": {
+          "group_or_other_writable": true,
+          "literal_directory": true,
+          "owner_allowed": true
+        },
+        "reason": "UNSAFE_DIRECTORY_CUSTODY",
+        "stage": "PREFLIGHT",
+        "status": "FAIL"
+      }
+    ],
+    "original_receipt_written": false,
+    "pass": 177,
+    "recovery_changes_began": false,
+    "recovery_state": "NO_RECOVERY_MUTATION_STARTED",
+    "schema": "loopn.scope-a-owner-result-summary.v1",
+    "source_report": "report(20261019-162820).json"
+  },
+  "previous_artifact_sha256": "f80572379ce3ea0607511665106370ba5c54457d6530e5a136b870cb3c3ce35d",
+  "previous_work_reproduction": {
+    "check_id": "R08_HEADROOM_3",
+    "condition_id": "DIRECTORY_CUSTODY",
+    "fstatvfs_reached": false,
+    "mutation_performed": false,
+    "reason": "UNSAFE_DIRECTORY_CUSTODY",
+    "standard_root_owned_sticky_var_tmp": true
+  },
+  "privileged_execution_ready": false,
+  "recovery_plan_sha256": "59bd5e9f46a2d6cbc57510bac8710bf77a8e7facda00ddc36358aaa896092870",
+  "representative_container_tested": false,
+  "review_status": "SOURCE_REVIEW_ONLY_ENVIRONMENT_GAPS_INDEPENDENT_REVIEW_PENDING",
+  "review_zip_bytes": 243348,
+  "review_zip_sha256": "8905d17a53f9832d3fccf8b1c3f2e18e2adb41b71b73dae683b6b2320b864ece",
+  "schema": "loopn.scope-a-recovery-implementation-review.v2",
+  "services_launched": false,
+  "test_execution_successful": true,
+  "ubuntu_acceptance_performed": false
+}

@@ -1,0 +1,14 @@
+{
+  "schema": "loopn.owner-billing-evidence.v1",
+  "recorded": "2026-10-19",
+  "source": "owner_confirmation_in_conversation",
+  "scope": "account",
+  "actions_budget_usd": 0,
+  "paid_usage_blocked": true,
+  "payment_method_present": false,
+  "included_minutes": 2000,
+  "billable_spend_usd": 0,
+  "billing_reinvestigated": false,
+  "actual_ci_execution_verified": false,
+  "budget_change_authorized": false
+}

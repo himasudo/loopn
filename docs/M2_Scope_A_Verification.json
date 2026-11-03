@@ -1,0 +1,128 @@
+{
+  "schema": "loopn.m2-scope-a-work-verification.v1",
+  "date": "2026-10-19",
+  "baseline": {
+    "pr": 16,
+    "commit": "fe94af7de2528d70da943e0d142577355a6602b2",
+    "tree": "f4c64bf7b08317bba7a462d3a602fe545f9add0e"
+  },
+  "historical_baseline": {
+    "manifest": "docs/M2_Supervised_Verification.json",
+    "tests_passed": 554,
+    "rerun": false,
+    "all_existing_test_files_unchanged": true,
+    "old_evidence_and_pins_unchanged": true
+  },
+  "focused_batch": {
+    "environment": "clean Work source export, Python 3.12.14; not the owner Ubuntu laptop",
+    "selection": [
+      "unittest discover: tests/test_scope_a_setup.py (45)",
+      "unittest discover: tests/test_supervised_preparation.py (35)"
+    ],
+    "tests": 80,
+    "new_tests": 45,
+    "existing_relevant_tests": 35,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 0.449,
+    "output_sha256": "2c02eb13575636d9cbb542ec02e5c15deb1450257a4334245419ca52531bfdb7",
+    "syntax_checked_files": 78
+  },
+  "real_Work_effects": [
+    "temporary inert source/archive/file fixtures",
+    "anonymous pipes",
+    "local SQLite/Git regressions within existing focused tests",
+    "checksums and source catalogue validation"
+  ],
+  "mocked_or_recorded_effects": [
+    "account administration",
+    "systemd operations",
+    "Podman pull and inspection",
+    "privileged installation",
+    "kernel metadata",
+    "model and GitHub effects"
+  ],
+  "plan_sha256": "2387dc6005eb70d0a9b3e3866d3929992bf023e65a6040a9f900272476595b1d",
+  "release": {
+    "archive": "Loopn_M2_Scope_A_Source.tar.gz",
+    "archive_sha256": "5df859ec31f46c6031aa5007af078e86675c70bc105571840aff99c2bab6c867",
+    "archive_bytes": 158367,
+    "manifest_sha256": "b80b09e587c15e9cb28cd471c8d2c81a9f79d5d9b0b025ac7db0ade4b1e381d7",
+    "installed_source_digest": "4004c8bbc231e6528dc32963c55e9b712f61d38c7dae342e9724282071548e3d",
+    "operational_files": 62
+  },
+  "new_code_and_tests_sha256": {
+    "loopn/engineering/install_runtime.py": "967b10e3eacf413fcbc7b43e61d70d16d5fde67f77c73be113fd5198ae5e96fe",
+    "loopn/engineering/prepare_acceptance.py": "8f250291e104ca9c08d986607d2d010aa70fe00df7fccccb6887713e0308b581",
+    "tools/m2_scope_a_setup.py": "697df669ff7f88ab47608e248517b8b9f7e1446806c38b5669099209f3a61fc1",
+    "tests/test_scope_a_setup.py": "7fb428cf5d6a1ed2e448dcceaa16aaadf97d165f82ee63cf8b644f46c157d7bb"
+  },
+  "protected_baseline_sha256": {
+    "docs/M2_Codex_0163_Source_Review.json": "c4beed0bd7730b2a480e07f4ab83084d9d13099f602843d444357c11b95f6da8",
+    "docs/M2_Diagnostic_Verification.json": "3718fdda86050e9549a89aea31ad629bd2790815f86a60ae23ce119379127bb1",
+    "docs/M2_Event_Contract_Verification.json": "d46df74caff6fd831b99e14c6886d3a94fa2c8a0a0b5388092324f1b1197a856",
+    "docs/M2_Gap_Probe_Verification.json": "1863e1e5c0677ebd46687b5a299d547d160e1d41e27055c050448b4e25901390",
+    "docs/M2_Helper_Verification.json": "d955b0b4e76b133d8b2ca3d048f5a9874191fe071ef894d296bddee6123dc6ac",
+    "docs/M2_Native_Boundary_Verification.json": "d7aed49fbca6b00d40244bb472a9cc7c42edc714b658e7af7980482d13550b92",
+    "docs/M2_Observation_Verification.json": "d30a8fb9359283105a8ae907240c64f60b60a9a9306ec469f5e789f35fc1f359",
+    "docs/M2_Owned_Job_Verification.json": "26a0301e3e088dda5202a16778cbfbfda7a66a8cb29bd54c434f7a960c1b268b",
+    "docs/M2_Pipeline_Verification.json": "ed679347a499a0b827247a9d2a9b2ec16fc8b3a349a4d9ec872244539bb07a0c",
+    "docs/M2_Relay_Verification.json": "0cb0d9e735612ecd0b2985520cf82e348e420e851eab6a22f03d66dc9f40f493",
+    "docs/M2_Release_Manifest.json": "d93da25a34d24179ca9bcbb185001df465ef32cd5b9c2198956abea4964c0ba4",
+    "docs/M2_Runtime_Evidence.json": "1ac66566769cdaf1f8eec653b7e5423e00283ee5fa32638b8846a26e3658b64f",
+    "docs/M2_Runtime_Verification.json": "bf2d67032084ea80b3bf355900417af28191d626968ca3de67d597119637dda9",
+    "docs/M2_Startup_Evidence.json": "085333a3c100759bdc2017ce5aa95aaeaf7387f66aa7e115b4282957e25b0d34",
+    "docs/M2_Startup_Verification.json": "fd78165e057eb1e790ccd0f4e56fcaeaf23171016365d0c2cc01965a4d33833d",
+    "docs/M2_Supervised_Source_Review.json": "4d2b4e1e121e3d16926867c54c0ff8cd7de15bb6318ac9eb40294bab2456b214",
+    "docs/M2_Supervised_Verification.json": "48cb256d743bf36b39b4233b43e7b811444a02ba4d167bc78bdf163b83788caa",
+    "docs/M2_Work_Verification.json": "8e3c1df6fc3a9a92f4f93f47e995f408e108e87c20e7b0e25535e1c9772140dd",
+    "docs/M2_Worker_Transport_Verification.json": "c86bfc3fe201898c2b8557a0d2d9d8f8c0ff1a6c8124845963dfb1f2872d7db0",
+    "loopn/store.py": "904070b622e8de94ce820ee19638a52d7bad6cb4ab81a246fdcce5178401d1b6",
+    "policy/acceptance/m2.pins.json": "65b898c57e64fc2426ac394f4f77295307b4c7698e74121158e72116c52fac51",
+    "policy/runtime/codex-0.163.0-linux-x86_64.pins.json": "8710e85371954bf5cb802b8ce0b9b77d0e9cc9e4ea94b79ae98cfe83abf131bd",
+    "tests/test_agent_integration.py": "a288c8ba050bd2b9cec548202c12a25ba2091a4f0ee754bbc28613b411f83cc6",
+    "tests/test_ci.py": "6e80a1d71682f1c0845e8f720968a05c3c17155247e29881bd903f40efa55676",
+    "tests/test_collector.py": "8e3932c56123abe6b13fd1037cbca6b4731e115bcb9da28606e6a9d667a3ec53",
+    "tests/test_engineering.py": "ed2ac13094a434b97d5fd342f25666d294ec0f348702f278c884ea0e4e28177f",
+    "tests/test_history.py": "a435a31d011e635a69fd62404e41d65d463d68c8434b2b952888436563887acb",
+    "tests/test_jobs.py": "ab8fa14d7fe047426cda7a72d2ea9f533435014e155b5fd50a21dd3ea060fd0e",
+    "tests/test_m2_diagnostic_sources.py": "0241a5f5e4224c4b4f7c0af0a2ca2852ce95af4c71f27ca8e2e7bb5213e30c0b",
+    "tests/test_m2_gap_probe.py": "c3e7e84df20bc99b57bbbd1f43fcaeed1385ad6d93fd21e9ac98f80261b5b9f1",
+    "tests/test_m2_runtime_inventory.py": "c1226ef570ef4b89e747cb88d44be073b76663c6dae312925c541c44dff4c57c",
+    "tests/test_m2_startup_probe.py": "6dc6649fb719d584f7c4d11571a91eaa8b4299b1749bd1b658083426dc0c3f1f",
+    "tests/test_model_relay.py": "c7641363b4d5632d2eb1cded2198634667a8a96770d1ac5bda484dff9fa5e451",
+    "tests/test_native_boundaries.py": "7c2a5663ca961c43f8227b1c7db7aa232bf3a9270e9cb5100f1d890ace3c536b",
+    "tests/test_pipeline.py": "b4e00866b3a6202f6b5ea4e03038c03f26d10326d972969ded4dd766dc764b6e",
+    "tests/test_publication.py": "78f2df57d45708c71ebaeee7d9599c629a7b70e314b97522183244d3ed348773",
+    "tests/test_runtime.py": "24b4abd8d448745c14262960411e6391ba7cabce1d87ae3d7b957fe5c041f1fd",
+    "tests/test_store.py": "e0f09b698ecdad20b20638e3754974ecaf1719fc6d33f8cd94782af22f9eadf1",
+    "tests/test_supervised_preparation.py": "f5c00f1fbc0e131b869fce6ea992ec3320cad70e6f7b676ed9b87ac644432c38",
+    "tests/test_worker.py": "5017a52e59ec256be88eaf0820cff78c11fefaa237e23be131910ec926d2e519",
+    "tests/test_worker_process.py": "17ab75eef8b78a1b376c0e9bc465941bb47cdae780ffd833dfdb3de96f3f3ef5"
+  },
+  "actual_Ubuntu_installation": false,
+  "image_pulled": false,
+  "image_executed": false,
+  "authentication_started": false,
+  "native_execution_performed": false,
+  "hosted_CI_run": false,
+  "PR_merged": false,
+  "host_policy_changed": false,
+  "billing_reinvestigated": false,
+  "additional_spend": 0,
+  "unattended_enabled": false,
+  "claim_limit": "Work checks verify source and simulated boundaries only. Historical Ubuntu evidence retains its original scope. Scope A and native M2 gates are not established by these results.",
+  "bundle_checks": {
+    "plan_script_archive_catalogue": "PASS_IN_PRIVATE_WORK_FIXTURE",
+    "archive_members": 63,
+    "operational_files": 62,
+    "changed_operational_files": [
+      "loopn/engineering/install_runtime.py",
+      "loopn/engineering/prepare_acceptance.py"
+    ],
+    "default_standalone_command": "INERT",
+    "shared_scratch_custody_guard": "REFUSED_AS_DESIGNED_NO_PERMISSION_RELAXATION",
+    "laptop_acceptance": false
+  }
+}

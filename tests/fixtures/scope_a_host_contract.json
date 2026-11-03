@@ -1,0 +1,31 @@
+{
+  "schema": "loopn.scope-a-host-contract-fixtures.v1",
+  "origin": "Literal Linux filesystem contracts and observed failure cases; independent of the installed-file catalogue and policy constructors.",
+  "capacity_leaf": "/var/tmp",
+  "capacity_modes": [
+    {"mode": "0700", "allowed": true},
+    {"mode": "0750", "allowed": true},
+    {"mode": "0755", "allowed": true},
+    {"mode": "01777", "allowed": true},
+    {"mode": "0777", "allowed": false},
+    {"mode": "0775", "allowed": false},
+    {"mode": "0770", "allowed": false},
+    {"mode": "01770", "allowed": false},
+    {"mode": "03777", "allowed": false},
+    {"mode": "04777", "allowed": false}
+  ],
+  "capacity_owner": {"uid": 0, "gid": 0},
+  "headroom_bytes": 10737418240,
+  "package_directory_modes": [
+    {"mode": "0755", "allowed": true},
+    {"mode": "0750", "allowed": true},
+    {"mode": "0775", "allowed": false},
+    {"mode": "01777", "allowed": false}
+  ],
+  "release_cases": [
+    {"text": "ID=ubuntu\nVERSION_ID=24.04\n", "allowed": true},
+    {"text": "ID=linuxmint\nID_LIKE=ubuntu\nVERSION_ID=22.3\n", "allowed": false},
+    {"text": "ID=ubuntu\nVERSION_ID=24.10\n", "allowed": false}
+  ],
+  "missing_helper": "/usr/bin/crun"
+}

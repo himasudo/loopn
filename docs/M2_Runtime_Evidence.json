@@ -1,0 +1,194 @@
+{
+  "schema": "loopn.owner-runtime-evidence.v1",
+  "reported_date": "2026-10-18",
+  "environment": "Owner-reported Ubuntu laptop; not ChatGPT Work",
+  "provenance": "Owner-supplied r11 report.json and matching summary.txt; not signed binary provenance, execution approval or worker enrollment",
+  "artifact_sha256": {
+    "report.json": "9097a69f1ab6552c4ce9595d522c59fd3c734205497cf96bfa2e961f871828f3",
+    "summary.txt": "dbe6a3ebb55fc7333616625263bb489d31f9870c438cb9f39e3d3abadd08b59e"
+  },
+  "probe_revision": "m2-gap-r11",
+  "expected_reviewed_probe_sha256": "6d729b267182dee0ad683b0ea1f9e726abf959f55f89426344b71aee414b8850",
+  "probe_source_digest_scope": "Reviewed delivered file identity; uploaded report does not attest the bytes actually executed",
+  "result_counts": {
+    "MANUAL_REQUIRED": 2
+  },
+  "runtime_inventory_status": "MANUAL_REQUIRED",
+  "inventory": {
+    "schema": "loopn.runtime-inventory.v1",
+    "components": {
+      "codex": {
+        "native": {
+          "state": "OBSERVED",
+          "size_bytes": 296865480,
+          "sha256": "399ff69c431c066e40de318fba45c2b07f45a76b19939d247ee4828fc70c4215",
+          "elf_architecture": "x86_64",
+          "metadata": {
+            "regular_file": true,
+            "size_bytes": 296865480,
+            "copy_limit_bytes": 335544320,
+            "hardlink_count": 1,
+            "trusted_owner": true,
+            "group_or_world_writable": false,
+            "blocking_reasons": []
+          },
+          "privilege_bits_present": false
+        }
+      },
+      "bwrap": {
+        "resource": {
+          "state": "ABSENT"
+        },
+        "sibling": {
+          "state": "ABSENT"
+        }
+      },
+      "code_mode_host": {
+        "resource": {
+          "state": "ABSENT"
+        },
+        "sibling": {
+          "state": "OBSERVED",
+          "size_bytes": 74277776,
+          "sha256": "8724d73ec190536233ab4628d24a071bfbcf27e5124f08fe35129f26fe48b916",
+          "elf_architecture": "x86_64",
+          "metadata": {
+            "regular_file": true,
+            "size_bytes": 74277776,
+            "copy_limit_bytes": 335544320,
+            "hardlink_count": 1,
+            "trusted_owner": true,
+            "group_or_world_writable": false,
+            "blocking_reasons": []
+          },
+          "privilege_bits_present": false
+        }
+      }
+    },
+    "complete_supported_candidate_set": false,
+    "ambiguous_components": [],
+    "candidate_review_required": false,
+    "architecture_consistent": null,
+    "cli_version_verified_by_this_inventory": false,
+    "model_requested": false,
+    "authentication_attempted": false,
+    "subprocess_started": false,
+    "files_copied": false,
+    "scope": "Known binary metadata/hashes only; no signature, version pairing, ABI, tool dispatch, C04 or native enrollment verdict"
+  },
+  "cli_digest_matches_prior_owner_evidence": true,
+  "helper_reconciliation": {
+    "r11_scope": "Only CLI-directory resource and sibling helper candidates inspected; both reported ABSENT",
+    "validator_defect_confirmed": true,
+    "omitted_reviewed_candidate": "parent_resource",
+    "existing_successful_stager_included_candidate": true,
+    "current_parent_candidate_observed_by_r11": false,
+    "current_helper_absence_established": false,
+    "prior_helper_source": "docs/M2_Startup_Evidence.json",
+    "prior_helper_sha256": "77360cb751ccedc5971391444ac86a8a33c15b04d6b4a6fe45f5d25496e62c4c",
+    "prior_helper_passes_revoked": false,
+    "actual_current_location_confirmed": true,
+    "missing_host_hypothesis": "Host is present in the normal installed sibling layout; r9 probe omitted it when detaching the CLI. Whether that caused r9 ENOENT remains unconfirmed",
+    "actual_location_observation_source": "r12 supplement, parent_resource layout class; no private path retained"
+  },
+  "existing_ubuntu_evidence": {
+    "P04": "PASS",
+    "F03": "PASS",
+    "C04": "PARTIAL"
+  },
+  "authenticated_request_status": "not_attempted",
+  "native_execution_enabled": false,
+  "completed_inventory_not_to_repeat": [
+    "CLI metadata/hash",
+    "Code Mode sibling-host metadata/hash",
+    "Parent-resource bwrap metadata/hash"
+  ],
+  "new_laptop_request": {
+    "command": null,
+    "scope": "Runtime inventory complete; no new local command requested",
+    "performed": false
+  },
+  "limitations": [
+    "Original r11 R00 remains MANUAL_REQUIRED; the combined metadata scope is separate, not a retroactive test pass",
+    "Component metadata was observed across two runs, not one contemporaneous bundle snapshot. stage_runtime reopens, hashes and checks exact bytes when the controller actually stages it.",
+    "Basic headers/hashes do not establish release signing, matching binary versions, ABI/dependency closure or containment",
+    "Earlier P04/F03 and scoped C04/r6/r8/r9 B00 passes remain credited; C04 overall remains PARTIAL",
+    "No new authentication/credential-denial, job identity, network, descendant cleanup, sleep/reboot, CI or supervised task result"
+  ],
+  "r12_supplement": {
+    "probe_revision": "m2-gap-r12",
+    "artifact_sha256": {
+      "report.json": "51367b2b2ab5682f5f71fe1d40edf38985734928ba9d62a649ddd2003d7cf438",
+      "summary.txt": "a5d4c5b6a831c3e6e9a16521b9322d6c3d14d0c79d87755f33da436948249420"
+    },
+    "expected_reviewed_probe_sha256": "3d34ea4d1a3515c07e64b7c06a6aec608e4bdeeb9abc88c8064c67053641fb42",
+    "probe_source_digest_scope": "Reviewed delivered source; report does not attest the script bytes actually run",
+    "result_counts": {
+      "PASS": 1,
+      "MANUAL_REQUIRED": 1
+    },
+    "helper_status": "PASS_WITHIN_METADATA_SCOPE",
+    "inventory": {
+      "schema": "loopn.runtime-inventory.v1",
+      "components": {
+        "bwrap": {
+          "resource": {
+            "state": "ABSENT"
+          },
+          "parent_resource": {
+            "state": "OBSERVED",
+            "size_bytes": 529776,
+            "sha256": "77360cb751ccedc5971391444ac86a8a33c15b04d6b4a6fe45f5d25496e62c4c",
+            "elf_architecture": "x86_64",
+            "metadata": {
+              "regular_file": true,
+              "size_bytes": 529776,
+              "copy_limit_bytes": 16777216,
+              "hardlink_count": 1,
+              "trusted_owner": true,
+              "group_or_world_writable": false,
+              "blocking_reasons": []
+            },
+            "privilege_bits_present": false
+          },
+          "sibling": {
+            "state": "ABSENT"
+          }
+        }
+      },
+      "inventory_roles": [
+        "bwrap"
+      ],
+      "runtime_bundle_verified": false,
+      "complete_supported_candidate_set": true,
+      "ambiguous_components": [],
+      "candidate_review_required": false,
+      "architecture_consistent": true,
+      "cli_version_verified_by_this_inventory": false,
+      "model_requested": false,
+      "authentication_attempted": false,
+      "subprocess_started": false,
+      "files_copied": false,
+      "scope": "Known bwrap metadata/hashes only; no CLI/host content reads or full runtime verdict"
+    },
+    "helper_digest_matches_prior_owner_evidence": true,
+    "authenticated_request_status": "not_attempted",
+    "native_execution_enabled": false
+  },
+  "combined_inventory": {
+    "status": "COMPLETE_WITHIN_METADATA_SCOPE",
+    "component_roles": [
+      "bwrap",
+      "code_mode_host",
+      "codex"
+    ],
+    "architecture": "x86_64",
+    "helper_digest_matches_prior_owner_evidence": true,
+    "contemporaneous_full_bundle_observation": false,
+    "runtime_bundle_verified": false,
+    "r11_original_R00_status": "MANUAL_REQUIRED",
+    "scope": "Combine completed r11 CLI/host observations with completed r12 helper metadata. No new execution, current file-state attestation, release signing, ABI/version pairing, C04 or enrollment verdict.",
+    "source_paths": "Private installation paths were not reported; controller supplies reviewed relative paths when binding a manifest",
+    "pins_document": "policy/runtime/codex-0.163.0-linux-x86_64.pins.json"
+  }
+}

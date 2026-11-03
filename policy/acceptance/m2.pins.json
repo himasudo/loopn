@@ -1,0 +1,94 @@
+{
+  "schema": "loopn.m2-pins.v1",
+  "platform": "linux/amd64",
+  "image": {
+    "reference": "docker.io/library/python@sha256:3d361d7fea344d55ac7a0f51ed7faa99213808ccc96fc9b9170adb95b6570b96",
+    "manifest_digest": "sha256:3d361d7fea344d55ac7a0f51ed7faa99213808ccc96fc9b9170adb95b6570b96",
+    "image_id": "sha256:720762d97dcd513c0e9e578cbc6cd97bb633f8f9e268ef75b73fd4f4621ea200",
+    "tag_observed": "3.12-trixie",
+    "vendor_python_version": "3.12.15",
+    "compressed_bytes": 411620271,
+    "layers": [
+      {
+        "digest": "sha256:4846f29007305297af653c57bf9b60ba8f676a38695c68d98460063442581671",
+        "compressed_bytes": 49393200
+      },
+      {
+        "digest": "sha256:62fe2e747f69f2f414c7e9eb1553155cf0a658398f0462557f458821dce2b29d",
+        "compressed_bytes": 25640047
+      },
+      {
+        "digest": "sha256:4dc3950125ebc9ed195e1101fc6c02e2fce113ba0f53bfb05b2cdf58747df9af",
+        "compressed_bytes": 67807390
+      },
+      {
+        "digest": "sha256:b2eb680928d477abf960adfa8bb00fa681dac38ca5f624850072ed2976a80607",
+        "compressed_bytes": 236958924
+      },
+      {
+        "digest": "sha256:ee0642b8714bc9f14387af26100d2c0bcbb301e85fcaf9834364f7166323ba81",
+        "compressed_bytes": 6092667
+      },
+      {
+        "digest": "sha256:99ceb936471fed91d914bcb7d31780d10aef96197ae1ce69bf7dbd108cf96521",
+        "compressed_bytes": 25727793
+      },
+      {
+        "digest": "sha256:1d5ee7e42ed8b29a45f8c80036ae3b275419382ad477bdba0b54acd6b04b7ac9",
+        "compressed_bytes": 250
+      }
+    ],
+    "source": {
+      "repository": "docker-library/repo-info",
+      "commit": "3ab1acd9b680c1e54e4df40b76164d3ed6ffebd6",
+      "path": "repos/python/remote/3.12-trixie.md",
+      "blob_sha": "8fe2e06822e615bc03d2ef230af34666fd624ba4"
+    },
+    "status": "PUBLISHED_METADATA_VERIFIED",
+    "downloaded": false,
+    "executed": false,
+    "laptop_compatibility": "NOT_ESTABLISHED"
+  },
+  "checkout": {
+    "repository": "actions/checkout",
+    "commit": "11d5960a326750d5838078e36cf38b85af677262",
+    "action_yaml_blob": "24e73e5a12126edc2adb9e5cd1bf245ce85bde56",
+    "tag_observed": "v4",
+    "persist_credentials": false,
+    "submodules": false,
+    "lfs": false
+  },
+  "ci": {
+    "workflow_path": ".github/workflows/loopn-verify.yml",
+    "runner_label": "ubuntu-24.04",
+    "runner_class": "standard-hosted",
+    "workflow_id": null,
+    "actions_app_id": 15368,
+    "identity_enrollment": "Read exact authorized target workflow ID/blob through authenticated GitHub API after approved base installation; each target run/check must still match the pinned producer and full exact-revision linkage. Unknown workflow ID blocks acceptance.",
+    "spend_guard": "Owner must confirm zero paid usage enforcement and available included minutes; otherwise do not activate hosted CI.",
+    "additional_spend": 0,
+    "producer_source": {
+      "repository": "actions/checkout",
+      "commit": "11d5960a326750d5838078e36cf38b85af677262",
+      "endpoint": "/repos/actions/checkout/commits/11d5960a326750d5838078e36cf38b85af677262/check-runs",
+      "observed_app_slug": "github-actions",
+      "status": "PUBLIC_PRODUCER_ID_VERIFIED_NOT_LOOPN_RUN_ACCEPTANCE"
+    }
+  },
+  "host_helpers": {
+    "status": "ENROLL_DURING_APPROVED_SETUP",
+    "podman_version": "4.9.3",
+    "python_major_minor": "3.12",
+    "systemd_minimum": 255,
+    "paths": [
+      "/usr/bin/podman",
+      "/usr/bin/python3",
+      "/usr/bin/conmon",
+      "/usr/bin/crun",
+      "/usr/bin/newuidmap",
+      "/usr/bin/newgidmap"
+    ],
+    "hash_enrollment": "Hash canonical no-follow root-owned installed ELF descriptors, enforce package ownership and privilege rules; freeze source/metadata-bound policy before any container or credential session. Do not substitute guessed package or executable hashes."
+  },
+  "runtime_pins": "policy/runtime/codex-0.163.0-linux-x86_64.pins.json"
+}

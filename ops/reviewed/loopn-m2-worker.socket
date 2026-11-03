@@ -1,0 +1,13 @@
+[Unit]
+Description=Loopn supervised M2 private IPC
+ConditionPathExists=/run/loopn-m2-supervision/permit.json
+
+[Socket]
+ListenStream=/run/loopn-m2-worker/worker.sock
+SocketUser=loopn-worker
+SocketGroup=loopn-m2-ipc
+SocketMode=0660
+DirectoryMode=0755
+RemoveOnStop=yes
+Service=loopn-m2-worker.service
+# No [Install] and no IP listener. The service also checks a live root peer.

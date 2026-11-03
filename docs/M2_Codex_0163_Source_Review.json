@@ -1,0 +1,79 @@
+{
+  "schema": "loopn.pinned-source-review.v1",
+  "repository": "openai/codex",
+  "tag": "rust-v0.163.0",
+  "commit": "83086188ae0614bd882818ff1aa23f3194962012",
+  "method": "Read primary source at pinned revision through connected GitHub; source alignment is not installed runtime authentication acceptance.",
+  "sources": [
+    {
+      "path": "codex-rs/login/src/auth/manager.rs",
+      "blob_sha": "cdc9c8d3560359aca41ebf28b1b313e1a1793304",
+      "url": "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/login/src/auth/manager.rs"
+    },
+    {
+      "path": "codex-rs/login/src/auth/default_client.rs",
+      "blob_sha": "28a952ea2d7affef05648affdc74f275efcf9680",
+      "url": "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/login/src/auth/default_client.rs"
+    },
+    {
+      "path": "codex-rs/login/src/outbound_proxy.rs",
+      "blob_sha": "89fca57e089c9197b34999be99e182a71cc7fa39",
+      "url": "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/login/src/outbound_proxy.rs"
+    },
+    {
+      "path": "codex-rs/login/src/oauth/client.rs",
+      "blob_sha": "f9a1d453d563487b72285128bbaa7fc78df20dc6",
+      "url": "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/login/src/oauth/client.rs"
+    },
+    {
+      "path": "codex-rs/model-provider-info/src/lib.rs",
+      "blob_sha": "f020d34c25413a7ac581dc5ed0a5187be17caa99",
+      "url": "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/model-provider-info/src/lib.rs"
+    },
+    {
+      "path": "codex-rs/websocket-client/src/dialer.rs",
+      "blob_sha": "e705bf891d0b98089508aecb844f2a8343b0e20a",
+      "url": "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/websocket-client/src/dialer.rs"
+    },
+    {
+      "path": "codex-rs/core/src/code_mode_host.rs",
+      "blob_sha": "de328875cbf47ff92593e9f669678e2731afb6ac",
+      "url": "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/core/src/code_mode_host.rs"
+    },
+    {
+      "path": "codex-rs/core/src/thread_manager.rs",
+      "blob_sha": "2fb6da8d71570d48f9218ec8015cd3d6d3e12e3a",
+      "url": "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/core/src/thread_manager.rs"
+    },
+    {
+      "path": "codex-rs/features/src/feature_configs.rs",
+      "blob_sha": "e3ae224609dd5c4cad5d4cfbaeb609a63089cda5",
+      "url": "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/features/src/feature_configs.rs"
+    },
+    {
+      "path": "codex-rs/install-context/src/lib.rs",
+      "blob_sha": "899211bcb2f6aca17fe9a838d154b5a8e677c6e8",
+      "url": "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/install-context/src/lib.rs"
+    },
+    {
+      "path": "codex-rs/exec-server/src/fs_sandbox.rs",
+      "blob_sha": "f3e39c4e9425b04fb54d995ed3c91966442f2a2e",
+      "url": "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/exec-server/src/fs_sandbox.rs"
+    },
+    {
+      "path": "codex-rs/http-client/src/outbound_proxy.rs",
+      "blob_sha": "7668333c6afbb53708f89a414bd4dcc1ea111521",
+      "url": "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/http-client/src/outbound_proxy.rs"
+    },
+    {
+      "path": "codex-rs/core/src/hook_runtime.rs",
+      "blob_sha": "1eb54fa25b18e62d31bc27154adc3ae6a6f71f5c",
+      "url": "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/core/src/hook_runtime.rs"
+    },
+    {
+      "path": "codex-rs/hooks/src/engine/command_runner.rs",
+      "blob_sha": "674f5bd2edabe2931cf41ad8a6f54d6b14655e43",
+      "url": "https://github.com/openai/codex/blob/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/hooks/src/engine/command_runner.rs"
+    }
+  ]
+}

@@ -1,0 +1,59 @@
+{
+  "schema": "loopn.m2-scope-a-preflight-review.v1",
+  "date": "2026-10-19",
+  "revision": "r2",
+  "baseline_pr": 17,
+  "baseline_remote_commit": "7495ff18701dc90a7eb9723979a228d976ac1180",
+  "baseline_tree": "3d19c8a0ce2c6d23795b20b9b19c129046ec9a3c",
+  "owner_integrity_evidence": {
+    "artifact": "Loopn_M2_Scope_A_Review.zip",
+    "sha256": "8d99249235005698b0718572898ec693ee50c026681f8ec8f563523db79b6591",
+    "status": "PASS",
+    "source": "owner_independent_review_reported_in_conversation",
+    "scope": "r1 ZIP/checksums/plan/installer/archive/all 62 operational hashes only; not Ubuntu setup acceptance"
+  },
+  "finding": "Original PR #17 discovered runtime only after receipt/account/source/unit changes; a parent_resource path outside existing roots could therefore fail after persistent changes",
+  "correction": "Read-only preflight_runtime must discover and verify all three approved ELF components inside the unchanged roots before preflight can return and install can create ETC",
+  "order": {
+    "reviewed_input_validation": "main -> load_reviewed",
+    "preflight_runtime_line": 278,
+    "preflight_runtime_call_line": 318,
+    "install_preflight_call_line": 357,
+    "first_persistent_installation_write_line": 360,
+    "first_write": "os.mkdir(ETC, 0o700)",
+    "failure": "RUNTIME_PREFLIGHT_UNAVAILABLE; no installation changes; sanitized bundle-side error result remains permitted"
+  },
+  "trust_roots": [
+    "/usr/bin",
+    "/usr/local/bin",
+    "original_caller_home/.local/bin",
+    "original_caller_home/.codex/packages/standalone"
+  ],
+  "unchanged_constraints": [
+    "original candidate order and resolved-root checks",
+    "full approved SHA256 and exact size",
+    "root/caller custody and single-link executable metadata",
+    "no unsafe writes/setid/capabilities",
+    "x86_64 ELF format",
+    "stable read-only descriptor checks",
+    "no PATH or system-bwrap fallback",
+    "no CLI/login/model/auth-file access",
+    "unchanged copier rediscovery and copy-time checks"
+  ],
+  "snapshot_limit": "Preflight is not a lease on owner files. Later source changes remain rejected by the unchanged copier and may leave a partial install requiring existing recovery.",
+  "operational_files_unchanged": 62,
+  "source_archive_unchanged": true,
+  "source": {
+    "archive": "Loopn_M2_Scope_A_Source.tar.gz",
+    "archive_sha256": "5df859ec31f46c6031aa5007af078e86675c70bc105571840aff99c2bab6c867",
+    "archive_bytes": 158367,
+    "manifest_sha256": "b80b09e587c15e9cb28cd471c8d2c81a9f79d5d9b0b025ac7db0ade4b1e381d7",
+    "installed_source_digest": "4004c8bbc231e6528dc32963c55e9b712f61d38c7dae342e9724282071548e3d",
+    "operational_files": 62
+  },
+  "plan_sha256": "c10fc8f3429dbc16afcd04c13b64e311258db5dfc9fc68834e92cc27a0120906",
+  "script_sha256": "564358483a2958c8cf22cf49a7e3988636f4c9943b31b007869a82a929080504",
+  "approval": "PENDING_SCOPE_A_REVIEW_NO_LAPTOP_ACTION_AUTHORIZED",
+  "actual_laptop_execution": false,
+  "primary_reference": "https://docs.python.org/3.12/library/os.html#os.fstat"
+}
