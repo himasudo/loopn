@@ -62,3 +62,19 @@ class LeaseStore(Protocol):
     def heartbeat(self, attempt_id, worker_id, fence, *, ttl): ...
 
     def release(self, attempt_id, worker_id, fence, *, outcome): ...
+
+
+@runtime_checkable
+class LifecycleStore(Protocol):
+    """Optional extension: fenced run lifecycle over revised leases (explicit activation, durable budget).
+
+    Worker mutations are authorized by ``authorize_lease`` inside the mutating transaction; expiry and
+    restart fail-stop through ``expire_leases`` and hold the repository lock until reconciled.
+    """
+    def activate_lifecycle(self, budget_bytes=None): ...
+
+    def lifecycle_active(self): ...
+
+    def authorize_lease(self, cursor, attempt_id, worker_id, fence): ...
+
+    def expire_leases(self, attempt_id=None): ...

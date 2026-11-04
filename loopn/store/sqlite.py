@@ -18,7 +18,7 @@ from ..domain import encode
 from ..migrations import (BASELINE_SCHEMA, VERDICT_KEY, MigrationError, ensure_verdict_schema,
                           migrate)
 from .base import BusyController, Conflict
-from .leases import LEASE_TABLES, LeaseMixin
+from .leases import LEASE_TABLES, LIFECYCLE_TABLES, LeaseMixin
 
 SCHEMA = BASELINE_SCHEMA  # frozen v1 baseline; see loopn.migrations
 
@@ -140,7 +140,7 @@ class SQLiteStore(LeaseMixin):
                        (self.clock(), entity, ident, action, encode(details)))
 
     def read(self, table):
-        if table not in ("projects", "phases", "tasks", "approvals", "attempts", "operations", "outbox", "events") + LEASE_TABLES:
+        if table not in ("projects", "phases", "tasks", "approvals", "attempts", "operations", "outbox", "events") + LEASE_TABLES + LIFECYCLE_TABLES:
             raise ValueError("unsupported table")
         return [dict(row) for row in self.db.execute("SELECT * FROM " + table)]
 

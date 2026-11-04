@@ -8,6 +8,7 @@ import json
 import secrets
 
 from loopn import BusyController
+from loopn.store.base import Conflict
 from loopn.migrations import M2_JOURNAL_SCHEMA, MigrationError, ensure_journal_schema
 from loopn.store import encode, fingerprint
 from loopn.engineering.contracts import BoundaryError, Envelope, object_id
@@ -75,10 +76,34 @@ class EngineeringJournal:
         run = cursor.execute("SELECT * FROM m2_runs WHERE attempt_id=?", (attempt_id,)).fetchone()
         if run is None:
             raise BoundaryError("M1 fake attempt is not an M2 execution authority")
+        if c.attempt_leased(cursor, attempt_id) and not allow_observation and not c.lease_live(cursor, attempt_id):
+            raise BoundaryError("lease is expired, released or held for reconciliation")
         envelope = decode_envelope(run["envelope"])
         if envelope.phase_digest != row["phase_hash"] or envelope.policy_digest != row["current_policy"]:
             raise BoundaryError("execution subject changed")
         return row, run, envelope
+
+    def _sweep(self, attempt_id):
+        c = self.controller
+        with c.tx() as cursor:
+            leased = c.attempt_leased(cursor, attempt_id)
+        if leased and c.lifecycle_active():
+            try:
+                c.expire_leases(attempt_id)  # fail-stop a due lease durably before judging this call
+            except Conflict as exc:
+                raise BoundaryError(f"lease lifecycle unavailable: {exc}") from exc
+
+    def _gate(self, cursor, attempt_id, lease):
+        """Lifecycle attempts need current lease credentials for every stage-changing mutation."""
+        c = self.controller
+        leased = c.attempt_leased(cursor, attempt_id)
+        if leased != (lease is not None):
+            raise BoundaryError("lease credentials are required exactly for leased attempts")
+        if leased:
+            try:
+                c.authorize_lease(cursor, attempt_id, *lease, wide=True)
+            except (Conflict, ValueError, TypeError) as exc:
+                raise BoundaryError(f"lease authority rejected: {exc}") from exc
 
     def _bound(self, cursor, envelope, profile=None, *, require_authority=True, allow_observation=False):
         if require_authority:
@@ -147,6 +172,33 @@ class EngineeringJournal:
             c.event(cursor, "attempt", ident, "m2_simulated_reserved" if supervised is None else "m2_supervised_reserved", {"generation": c.generation})
         return envelope
 
+    def bind_lease(self, cursor, lease, profile, *, base_sha):
+        """Journal the mock run of a lease just claimed in the caller's transaction.
+
+        Revised leases never use the legacy global slot and never create native runs: the run is
+        simulated, so reconciliation can only ever be satisfied by mock quiescence.
+        """
+        c = self.controller
+        object_id(base_sha)
+        task = cursor.execute("""SELECT t.*,p.project_id,p.hash AS phase_hash,p.manifest,pr.repository_id,
+                pr.policy_hash AS current_policy
+            FROM tasks t JOIN phases p ON p.id=t.phase_id JOIN projects pr ON pr.id=p.project_id
+            WHERE t.id=?""", (lease["task_id"],)).fetchone()
+        if (task is None or task["kind"] not in ("code", "investigation")
+                or task["current_policy"] != profile.identity or task["repository_id"] != profile.repository_id):
+            raise BoundaryError("task/profile is not executable under a revised lease")
+        manifest = json.loads(task["manifest"])
+        limits = manifest["limits"]
+        if set(limits) != {"max_attempts", "runtime_seconds"}:
+            raise BoundaryError("unsupported phase limit fields require policy review")
+        allowed_paths = profile.task_paths(phase_paths(manifest["scope"])).allowed
+        envelope = Envelope(task["project_id"], task["repository_id"], lease["task_id"], lease["attempt_id"],
+                            task["phase_hash"], task["current_policy"], base_sha, c.generation, task["kind"],
+                            limits["runtime_seconds"], allowed_paths)
+        cursor.execute("INSERT INTO m2_runs VALUES(?,?,?,?,?)",
+                       (lease["attempt_id"], encode(envelope.__dict__), profile.identity, "RESERVED", 1))
+        return envelope
+
     def bind_publication(self, envelope, profile):
         c = self.controller
         with c.tx() as cursor:
@@ -162,13 +214,15 @@ class EngineeringJournal:
         with self.controller.tx() as cursor:
             self._bound(cursor, envelope, profile)
 
-    def intent(self, envelope, profile, kind, request):
+    def intent(self, envelope, profile, kind, request, *, lease=None):
         if kind not in KINDS:
             raise BoundaryError("unsupported publication operation")
         c = self.controller
+        self._sweep(envelope.attempt_id)
         key = fingerprint({"repository": profile.repository_id, "task": envelope.task_id, "kind": kind, "request": request})
         with c.tx() as cursor:
             self._bound(cursor, envelope, profile)
+            self._gate(cursor, envelope.attempt_id, lease)
             previous = cursor.execute("SELECT * FROM operations WHERE idem_key=?", (key,)).fetchone()
             if previous is not None:
                 if previous["input_hash"] != fingerprint(request):
@@ -182,10 +236,12 @@ class EngineeringJournal:
             c.event(cursor, "operation", ident, "m2_intent", {"kind": kind})
         return ident
 
-    def plan(self, envelope, profile, candidate, public_summary, *, observed_head):
+    def plan(self, envelope, profile, candidate, public_summary, *, observed_head, lease=None):
         c = self.controller
+        self._sweep(envelope.attempt_id)
         with c.tx() as cursor:
             self._bound(cursor, envelope, profile)
+            self._gate(cursor, envelope.attempt_id, lease)
             row = cursor.execute("SELECT * FROM m2_plans WHERE attempt_id=?", (envelope.attempt_id,)).fetchone()
             if row is not None:
                 if (row["candidate_hash"], row["tree_sha"], row["public_summary"]) != (candidate.identity, candidate.frozen.tree_sha, public_summary):
@@ -196,7 +252,7 @@ class EngineeringJournal:
                 raise BoundaryError("untracked or conflicting task branch must be reconciled")
             parent = lineage["head_sha"] or envelope.base_sha
             cursor.execute("INSERT INTO m2_plans VALUES(?,?,?,?,?)", (envelope.attempt_id, candidate.identity, candidate.frozen.tree_sha, parent, public_summary))
-            cursor.execute("UPDATE m2_runs SET stage='PUBLISHING' WHERE attempt_id=?", (envelope.attempt_id,))
+            c.lifecycle_stage(cursor, envelope.attempt_id, "PUBLISHING")
             c.event(cursor, "attempt", envelope.attempt_id, "m2_publication_planned", {"candidate": candidate.identity})
             return {"attempt_id": envelope.attempt_id, "candidate_hash": candidate.identity,
                     "tree_sha": candidate.frozen.tree_sha, "parent_sha": parent, "public_summary": public_summary}
@@ -226,10 +282,26 @@ class EngineeringJournal:
             raise BoundaryError("integration request digest mismatch")
         return dict(row)
 
-    def begin_dispatch(self, ident):
+    def begin_dispatch(self, ident, *, lease=None):
+        """Start one dispatch. Leased attempts need ``lease=(worker_id, fence)`` current lease authority."""
         c = self.controller
+        attempt_id = self.operation(ident)["attempt_id"]
+        with c.tx() as cursor:
+            leased = c.attempt_leased(cursor, attempt_id)
+        if leased and c.lifecycle_active():
+            try:
+                c.expire_leases(attempt_id)  # fail-stop a due lease durably before judging this call
+            except Conflict as exc:
+                raise BoundaryError(f"lease lifecycle unavailable: {exc}") from exc
         with c.tx() as cursor:
             row = self.operation(ident)
+            if leased != (lease is not None):
+                raise BoundaryError("lease credentials are required exactly for leased attempts")
+            if leased:
+                try:
+                    c.authorize_lease(cursor, attempt_id, *lease)
+                except (Conflict, ValueError) as exc:
+                    raise BoundaryError(f"lease authority rejected: {exc}") from exc
             self._authorized(cursor, row["attempt_id"])
             if row["state"] != "INTENT" or row["dispatch_state"] != "PENDING" or row["dispatch_generation"] is not None:
                 raise BoundaryError("unknown or previously dispatched operation must be reconciled")
@@ -254,11 +326,13 @@ class EngineeringJournal:
             cursor.execute("UPDATE outbox SET state='ACKNOWLEDGED' WHERE operation_id=?", (ident,))
             c.event(cursor, "operation", ident, "m2_observed", {})
 
-    def remember(self, envelope, *, head_sha, pr_number=None):
+    def remember(self, envelope, *, head_sha, pr_number=None, lease=None):
         object_id(head_sha)
         c = self.controller
+        self._sweep(envelope.attempt_id)
         with c.tx() as cursor:
             self._bound(cursor, envelope, require_authority=False)
+            self._gate(cursor, envelope.attempt_id, lease)
             row = cursor.execute("SELECT * FROM m2_publications WHERE task_id=?", (envelope.task_id,)).fetchone()
             if row is None or row["repository_id"] != envelope.repository_id:
                 raise BoundaryError("missing publication lineage")
@@ -267,16 +341,18 @@ class EngineeringJournal:
             cursor.execute("UPDATE m2_publications SET head_sha=?,pr_number=COALESCE(?,pr_number) WHERE task_id=?",
                            (head_sha, pr_number, envelope.task_id))
             if pr_number is not None:
-                cursor.execute("UPDATE m2_runs SET stage='WAITING_CI' WHERE attempt_id=? AND stage='PUBLISHING'", (envelope.attempt_id,))
+                c.lifecycle_stage(cursor, envelope.attempt_id, "WAITING_CI", only_from="PUBLISHING")
 
-    def review_ready(self, envelope, profile, snapshot):
+    def review_ready(self, envelope, profile, snapshot, *, lease=None):
         from loopn.engineering.ci import PRRevision, evaluate_ci
         from loopn.engineering.contracts import require_native_execution
         if snapshot.simulated is not True:
             require_native_execution()
         c = self.controller
+        self._sweep(envelope.attempt_id)
         with c.tx() as cursor:
             self._bound(cursor, envelope, profile, allow_observation=True)
+            self._gate(cursor, envelope.attempt_id, lease)
             publication = cursor.execute("SELECT * FROM m2_publications WHERE task_id=?", (envelope.task_id,)).fetchone()
             run = cursor.execute('SELECT simulated FROM m2_runs WHERE attempt_id=?', (envelope.attempt_id,)).fetchone()
             if (publication is None or type(snapshot.simulated) is not bool or snapshot.simulated != bool(run[0])
@@ -285,7 +361,7 @@ class EngineeringJournal:
             revision = PRRevision(envelope.repository_id, publication["pr_number"], publication["head_sha"], envelope.base_sha)
             receipt = evaluate_ci(revision, profile.ci, snapshot, now=c.clock())
             cursor.execute("INSERT OR REPLACE INTO m2_ci_receipts VALUES(?,?)", (envelope.attempt_id, encode({**receipt.__dict__, "revision": receipt.revision.__dict__})))
-            cursor.execute("UPDATE m2_runs SET stage='REVIEW_READY' WHERE attempt_id=?", (envelope.attempt_id,))
+            c.lifecycle_stage(cursor, envelope.attempt_id, "REVIEW_READY")
             cursor.execute("UPDATE attempts SET state='REVIEW_READY',ended=? WHERE id=?", (c.clock(), envelope.attempt_id))
             cursor.execute("UPDATE tasks SET state='AWAITING_MERGE' WHERE id=?", (envelope.task_id,))
             c.event(cursor, "attempt", envelope.attempt_id,
@@ -293,17 +369,19 @@ class EngineeringJournal:
             # m2_slot is deliberately retained throughout the human merge wait.
         return receipt
 
-    def wait_ci(self, envelope):
+    def wait_ci(self, envelope, *, lease=None):
         """Invalidate readiness after a transient read/CI failure; no code retry."""
         c = self.controller
+        self._sweep(envelope.attempt_id)
         with c.tx() as cursor:
             self._bound(cursor, envelope, require_authority=False)
+            self._gate(cursor, envelope.attempt_id, lease)
             task = cursor.execute("SELECT state FROM tasks WHERE id=?", (envelope.task_id,)).fetchone()
             if envelope.generation != c.generation or task["state"] not in ("ACTIVE", "AWAITING_MERGE"):
                 return
             if cursor.execute("SELECT 1 FROM operations WHERE attempt_id=? AND state='UNKNOWN'", (envelope.attempt_id,)).fetchone():
                 return
-            cursor.execute("UPDATE m2_runs SET stage='WAITING_CI' WHERE attempt_id=?", (envelope.attempt_id,))
+            c.lifecycle_stage(cursor, envelope.attempt_id, "WAITING_CI")
             cursor.execute("UPDATE attempts SET state='WAITING_CI' WHERE id=?", (envelope.attempt_id,))
             cursor.execute("UPDATE tasks SET state='ACTIVE' WHERE id=?", (envelope.task_id,))
             c.event(cursor, "attempt", envelope.attempt_id, "m2_ci_observation_not_ready", {})

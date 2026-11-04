@@ -36,6 +36,8 @@ class Controller(SQLiteStore):
                     cursor.execute("UPDATE outbox SET state='HELD' WHERE operation_id IN (SELECT id FROM operations WHERE attempt_id=?) AND state='PENDING'",
                                    (attempt["id"],))
                     self.event(cursor, "attempt", attempt["id"], "interrupted_on_restart", {})
+                # Leased attempts keep their repository lock under a hold until reconciled.
+                self.hold_leases_on_restart(cursor)
                 # Restarted or restored approval records cannot authorize
                 # work until controller reconciliation is implemented in M2.
                 cursor.execute("UPDATE phases SET state='PAUSED_RECOVERY',version=version+1 WHERE state='APPROVED'")
@@ -197,6 +199,7 @@ class Controller(SQLiteStore):
             if new_state is None:
                 raise Conflict("unsupported cancellation transition")
             cursor.execute("UPDATE tasks SET state=? WHERE id=?", (new_state, task_id))
+            self.hold_task_on_cancel(cursor, task_id)
             self.event(cursor, "task", task_id, "cancel_requested", {"state": new_state})
             return new_state
 
@@ -206,6 +209,8 @@ class Controller(SQLiteStore):
             raise ValueError("unsupported operation")
         value_hash = fingerprint(request)
         with self.tx() as cursor:
+            if self.attempt_lifecycle(cursor, attempt_id):
+                raise Conflict("lifecycle attempts use fenced journal operations")
             prev = cursor.execute("SELECT * FROM operations WHERE idem_key=?", (key,)).fetchone()
             if prev:
                 if (prev["attempt_id"], prev["kind"], prev["input_hash"]) != (attempt_id, kind, value_hash):
@@ -249,6 +254,9 @@ class Controller(SQLiteStore):
                                        (operation_id,)).fetchone()
             if operation is None or (operation["state"] == "CONFIRMED" and operation["external_ref"] != observed_id):
                 raise Conflict("unknown or conflicting observation")
+            if self.attempt_lifecycle(cursor, cursor.execute("SELECT attempt_id FROM operations WHERE id=?",
+                                                             (operation_id,)).fetchone()[0]):
+                raise Conflict("lifecycle operations are reconciled by the owner through the lifecycle")
             cursor.execute("UPDATE operations SET state='CONFIRMED',external_ref=? WHERE id=?",
                            (observed_id, operation_id))
             cursor.execute("UPDATE outbox SET state='ACKNOWLEDGED' WHERE operation_id=?", (operation_id,))

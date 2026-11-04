@@ -138,6 +138,36 @@ CREATE TABLE IF NOT EXISTS m2_repository_locks(
  fence INTEGER NOT NULL CHECK(fence>0));
 """
 
+# Optional extension: fenced run lifecycle on top of revised leases (budget, stage versions,
+# durable memory reservations, retained-lock holds and reconciliation observations).
+# Never created implicitly; only ensure_lifecycle_schema activates it.
+M2_LIFECYCLE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS m2_lifecycle_config(
+ singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+ budget_bytes INTEGER NOT NULL CHECK(budget_bytes>0));
+CREATE TABLE IF NOT EXISTS m2_lifecycle(
+ attempt_id TEXT PRIMARY KEY REFERENCES m2_leases(attempt_id),
+ version INTEGER NOT NULL CHECK(version BETWEEN 1 AND 32),
+ deadline REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS m2_reservations(
+ attempt_id TEXT PRIMARY KEY REFERENCES m2_leases(attempt_id),
+ bytes INTEGER NOT NULL CHECK(bytes>0),
+ state TEXT NOT NULL CHECK(state IN ('ACTIVE','RELEASED')));
+CREATE TABLE IF NOT EXISTS m2_holds(
+ attempt_id TEXT PRIMARY KEY REFERENCES m2_leases(attempt_id),
+ repository_id INTEGER NOT NULL, fence INTEGER NOT NULL CHECK(fence>0),
+ reason TEXT NOT NULL CHECK(reason IN ('expired','restart','cancelled')),
+ quiescent INTEGER NOT NULL CHECK(quiescent IN (0,1)),
+ state TEXT NOT NULL CHECK(state IN ('HELD','RESOLVED')),
+ created REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS m2_observations(
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ attempt_id TEXT NOT NULL REFERENCES m2_leases(attempt_id),
+ kind TEXT NOT NULL CHECK(kind IN ('quiescence','operation')),
+ subject TEXT NOT NULL, value TEXT NOT NULL,
+ accepted INTEGER NOT NULL CHECK(accepted IN (0,1)), at REAL NOT NULL);
+"""
+
 VERSION_KEY = "schema_version"
 JOURNAL_KEY = "m2_journal_schema"
 JOURNAL_VERSION = 1
@@ -145,6 +175,8 @@ VERDICT_KEY = "m2_verdict_schema"
 VERDICT_VERSION = 1
 LEASE_KEY = "m2_lease_schema"
 LEASE_VERSION = 1
+LIFECYCLE_KEY = "m2_lifecycle_schema"
+LIFECYCLE_VERSION = 1
 BASELINE_VERSION = 1
 
 # Ordered (target_version, callable(cursor)) pairs for versions after the
@@ -222,7 +254,7 @@ def _signature(db):
     return sig
 
 
-def _reference(journal, verdict=False, lease=False):
+def _reference(journal, verdict=False, lease=False, lifecycle=False):
     ref = sqlite3.connect(":memory:", isolation_level=None)
     try:
         cursor = ref.cursor()
@@ -230,6 +262,9 @@ def _reference(journal, verdict=False, lease=False):
         if lease:
             cursor.execute("DROP INDEX one_active_attempt")
             for statement in split_statements(M2_LEASE_SCHEMA):
+                cursor.execute(statement)
+        if lifecycle:
+            for statement in split_statements(M2_LIFECYCLE_SCHEMA):
                 cursor.execute(statement)
         if journal:
             for statement in split_statements(M2_JOURNAL_SCHEMA):
@@ -249,7 +284,7 @@ def _is_baseline(db):
 def _is_baseline_or_journal(db):
     """Baseline, or baseline plus exactly the recognized M2 journal objects."""
     sig = _signature(db)
-    return any(sig == _reference(j, v, lease) for lease in (False, True)
+    return any(sig == _reference(j, v, lease, lifecycle) for lease, lifecycle in ((False, False), (True, False), (True, True))
                for j, v in ((False, False), (True, False), (True, True)))
 
 
@@ -473,6 +508,7 @@ def _check_lease_marker(db, present=None):
     own = _lease_own()
     have = present & own
     legacy_index = ("index", "one_active_attempt") in present
+    _check_lifecycle_marker(db, present, marker is not None)
     if marker is None:
         if have:
             raise MigrationError("lease objects present without lease marker")
@@ -487,6 +523,33 @@ def _check_lease_marker(db, present=None):
     actual = _signature(db)
     if any(actual[k] != ref[k] for k in own):
         raise MigrationError("malformed lease schema")
+
+
+def _lifecycle_own():
+    return {key for key in _reference(False, False, True, True) if key not in _reference(False, False, True)}
+
+
+def _check_lifecycle_marker(db, present, leases):
+    """The lifecycle extension is all-or-nothing and only valid with the lease extension and journal."""
+    marker = db.execute("SELECT v FROM settings WHERE k=?", (LIFECYCLE_KEY,)).fetchone()
+    own = _lifecycle_own()
+    have = present & own
+    if marker is None:
+        if have:
+            raise MigrationError("lifecycle objects present without lifecycle marker")
+        return
+    if marker[0] != str(LIFECYCLE_VERSION):
+        raise MigrationError("unsupported lifecycle schema version")
+    if not leases:
+        raise MigrationError("lifecycle marker present without lease marker")
+    if db.execute("SELECT 1 FROM settings WHERE k=?", (JOURNAL_KEY,)).fetchone() is None:
+        raise MigrationError("lifecycle marker present without journal marker")
+    if have != own:
+        raise MigrationError("lifecycle marker present but lifecycle schema missing")
+    ref = _reference(False, False, True, True)
+    actual = _signature(db)
+    if any(actual[k] != ref[k] for k in own):
+        raise MigrationError("malformed lifecycle schema")
 
 
 def _unresolved_legacy_state(db):
@@ -554,5 +617,66 @@ def ensure_lease_schema(db, _before_commit=None):
             if isinstance(exc, (MigrationError, KeyboardInterrupt, SystemExit)):
                 raise
             raise MigrationError(f"lease schema failed: {exc}") from exc
+    finally:
+        cursor.close()
+
+
+def ensure_lifecycle_schema(db, budget_bytes=None, _before_commit=None):
+    """Explicitly activate (or re-validate) the fenced lifecycle extension, or raise MigrationError.
+
+    Requires active revised leases and the M2 journal schema. The memory budget is durable and
+    immutable: it is required on first activation and must match on every later call that names it.
+    """
+    if budget_bytes is not None and (type(budget_bytes) is not int or budget_bytes <= 0):
+        raise MigrationError("invalid lifecycle budget")
+    cursor = db.cursor()
+    try:
+        cursor.execute("BEGIN IMMEDIATE")
+        try:
+            row = db.execute("SELECT v FROM settings WHERE k=?", (VERSION_KEY,)).fetchone()
+            if row is None:
+                raise MigrationError("lifecycle requires a versioned controller database")
+            version = parse_version(row[0])
+            if version > BASELINE_VERSION + len(MIGRATIONS):
+                raise MigrationError("unsupported database schema version")
+            if version == BASELINE_VERSION and not _is_baseline_or_journal(db):
+                raise MigrationError("version 1 schema does not match baseline")
+            if db.execute("SELECT 1 FROM settings WHERE k=?", (LEASE_KEY,)).fetchone() is None:
+                raise MigrationError("lifecycle requires activated revised leases")
+            jm = db.execute("SELECT v FROM settings WHERE k=?", (JOURNAL_KEY,)).fetchone()
+            if jm is None or jm[0] != str(JOURNAL_VERSION):
+                raise MigrationError("lifecycle requires the M2 journal schema")
+            present = {(k, n) for k, n in db.execute(
+                "SELECT type,name FROM sqlite_master WHERE name NOT GLOB 'sqlite_*'")}
+            _check_lease_marker(db, present)
+            marker = db.execute("SELECT v FROM settings WHERE k=?", (LIFECYCLE_KEY,)).fetchone()
+            if marker is None and not (present & _lifecycle_own()):
+                if budget_bytes is None:
+                    raise MigrationError("lifecycle activation requires a budget")
+                if (db.execute("SELECT 1 FROM m2_leases WHERE state='ACTIVE'").fetchone()
+                        or db.execute("SELECT 1 FROM m2_repository_locks").fetchone()):
+                    raise MigrationError("unresolved pre-lifecycle leases; refusing lifecycle activation")
+                for statement in split_statements(M2_LIFECYCLE_SCHEMA):
+                    cursor.execute(statement)
+                cursor.execute("INSERT INTO m2_lifecycle_config VALUES(1,?)", (budget_bytes,))
+                cursor.execute("INSERT INTO settings(k,v) VALUES(?,?)", (LIFECYCLE_KEY, str(LIFECYCLE_VERSION)))
+                present = {(k, n) for k, n in db.execute(
+                    "SELECT type,name FROM sqlite_master WHERE name NOT GLOB 'sqlite_*'")}
+            _check_lifecycle_marker(db, present, True)
+            stored = db.execute("SELECT budget_bytes FROM m2_lifecycle_config").fetchall()
+            if len(stored) != 1:
+                raise MigrationError("lifecycle budget is missing or ambiguous")
+            if budget_bytes is not None and stored[0][0] != budget_bytes:
+                raise MigrationError("lifecycle budget differs from the durable configuration")
+            if not _is_baseline_or_journal(db):
+                raise MigrationError("unrecognized schema objects")
+            if _before_commit is not None:
+                _before_commit(cursor)
+            cursor.execute("COMMIT")
+        except BaseException as exc:
+            cursor.execute("ROLLBACK")
+            if isinstance(exc, (MigrationError, KeyboardInterrupt, SystemExit)):
+                raise
+            raise MigrationError(f"lifecycle schema failed: {exc}") from exc
     finally:
         cursor.close()

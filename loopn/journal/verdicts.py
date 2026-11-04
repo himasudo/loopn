@@ -46,11 +46,29 @@ class VerdictJournal:
             raise BoundaryError("unknown M2 attempt")
         return row["generation"], decode_envelope(row["envelope"]), bool(row["simulated"])
 
-    def record(self, spec, evidence, *, attempt_id):
-        """Recompute and persist the verdict for the current-generation attempt; returns the stored record."""
+    def record(self, spec, evidence, *, attempt_id, lease=None):
+        """Recompute and persist the verdict for the current-generation attempt; returns the stored record.
+
+        Attempts claimed under a revised lease accept a verdict only with ``lease=(worker_id, fence)`` that is
+        current lease authority inside the writing transaction; the credentials are rejected for other attempts.
+        """
         c = self.controller
+        with c.tx() as cursor:
+            leased = c.attempt_leased(cursor, attempt_id)
+        if leased and c.lifecycle_active():
+            try:
+                c.expire_leases(attempt_id)  # fail-stop a due lease durably before judging this write
+            except Conflict as exc:
+                raise BoundaryError(f"lease lifecycle unavailable: {exc}") from exc
         try:
             with c.tx() as cursor:
+                if leased != (lease is not None):
+                    raise BoundaryError("lease credentials are required exactly for leased attempts")
+                if leased:
+                    try:
+                        c.authorize_lease(cursor, attempt_id, *lease)
+                    except (Conflict, ValueError) as exc:
+                        raise BoundaryError(f"lease authority rejected: {exc}") from exc
                 generation, envelope, simulated = self._run(cursor, attempt_id)
                 if generation != c.generation:
                     raise BoundaryError("verdicts can only be recorded for the current generation")
