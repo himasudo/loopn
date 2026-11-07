@@ -13,6 +13,7 @@ import stat
 
 from loopn.store import fingerprint
 from loopn.verify.scan import secret_candidate
+from loopn.verify.scope import ScopeError, ScopeRules, canonical_scope_rules
 from loopn.engineering.contracts import BoundaryError, Envelope, StopObservation
 
 
@@ -64,6 +65,13 @@ def source_policy(value):
 
 class ReviewRequired(BoundaryError):
     pass
+
+
+class HardGateFailure(BoundaryError):
+    """Explicit revised-flow gate failure; ``code`` is scope, protected-path or executable-mode."""
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
 
 
 def safe_path(value):
@@ -297,6 +305,11 @@ class Candidate:
     policy: PathPolicy
     changed_paths: tuple[str, ...]
     simulated: bool
+    rules: ScopeRules | None = None  # canonical rules; authority comes from the enrolled profile
+
+    def __post_init__(self):
+        if self.rules is not None:
+            object.__setattr__(self, "rules", _canonical_rules(self.rules))
 
     @property
     def identity(self):
@@ -306,30 +319,76 @@ class Candidate:
         # Default policy keeps legacy identities; any other policy changes them.
         if not self.frozen.policy.is_default or not self.baseline.policy.is_default:
             document["source_policy"] = [self.baseline.policy.identity, self.frozen.policy.identity]
+        if self.rules is not None:
+            document["scope_rules"] = fingerprint(_canonical_rules(self.rules).document)
         return fingerprint(document)
 
 
-def freeze_candidate(directory, *, envelope, baseline, policy, stopped: StopObservation):
+def freeze_candidate(directory, *, envelope, baseline, policy, stopped: StopObservation, rules=None):
     stopped.require(envelope)
     if policy.allowed != envelope.allowed_paths:
         raise BoundaryError("workspace policy differs from the exact approved task paths")
     frozen = capture(directory, baseline.policy)
-    changed = gate_change(baseline, frozen, policy)
-    return Candidate(envelope, baseline, frozen, policy, changed, stopped.simulated)
+    changed = gate_change(baseline, frozen, policy, rules)
+    return Candidate(envelope, baseline, frozen, policy, changed, stopped.simulated, rules)
 
 
-def gate_change(baseline, frozen, policy):
-    """Reapply candidate gates at publication without reading mutable source."""
+# Configuration, security and CI names stay review-gated even when nested under a test path.
+_NOT_TEST_SOURCE = {".github", ".codex", ".mcp.json", "agents.md", ".gitmodules", ".gitattributes", "makefile", "cmakelists.txt",
+                    "pyproject.toml", "package.json", "package-lock.json", "conftest.py", "pytest.ini", "tox.ini", "setup.cfg",
+                    ".coveragerc", "cargo.toml", "cargo.lock", "scripts", "tools", "bin", "ci"}
+_TEST_SOURCE_SUFFIXES = {".py", ".c", ".cc", ".cpp", ".cxx"}
+
+
+def _test_edit(path):
+    """Require a test-source filename and extension, never just membership in tests/."""
+    parts = PurePosixPath(path).parts
+    names = {x.casefold() for x in parts}
+    if names & _NOT_TEST_SOURCE:
+        return False
+    leaf = PurePosixPath(parts[-1].casefold())
+    return (leaf.suffix in _TEST_SOURCE_SUFFIXES
+            and ((leaf.stem.startswith("test_") and len(leaf.stem) > 5)
+                 or (leaf.stem.endswith("_test") and len(leaf.stem) > 5)))
+
+
+def _canonical_rules(rules):
+    try:
+        return canonical_scope_rules(rules)
+    except ScopeError as exc:
+        raise BoundaryError("canonical scope rules required") from exc
+
+
+def _hard_gates(before, after, changed, rules):
+    for path in changed:
+        if not rules.in_scope(path):
+            raise HardGateFailure("scope", "candidate changed a path outside the approved scope")
+        if rules.is_protected(path):
+            raise HardGateFailure("protected-path", "candidate changed a project-protected path")
+        old, new = before.get(path), after.get(path)
+        if new is not None and (old.mode if old is not None else 0o100644) != new.mode and not rules.allow_mode_changes:
+            raise HardGateFailure("executable-mode", "unauthorized executable-mode change")
+
+
+def gate_change(baseline, frozen, policy, rules=None):
+    """Reapply candidate gates at publication without reading mutable source.
+
+    ``rules`` (a trusted ``loopn.verify.scope.ScopeRules``) selects the revised flow: scope, project-protected
+    and executable-mode violations become ``HardGateFailure``; explicitly permitted test-source edits skip the
+    review gate. Without it the legacy gates apply unchanged."""
     before = {x.path: x for x in baseline.files}
     after = {x.path: x for x in frozen.files}
     changed = tuple(sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path)))
     if not changed:
         raise ReviewRequired("no-change result requires review, not an empty PR")
+    if rules is not None:
+        rules = _canonical_rules(rules)
+        _hard_gates(before, after, changed, rules)
     if len(changed) > policy.max_changed_files or sum(len(after[p].content) for p in changed if p in after) > policy.max_changed_bytes:
         raise BoundaryError("candidate exceeds authorized diff bounds")
     for path in changed:
         if not any(path.startswith(rule) if rule.endswith("/") else path == rule for rule in policy.allowed):
             raise BoundaryError("candidate changed a path outside the task policy")
-        if path not in after or protected_path(path):
+        if path not in after or (protected_path(path) and not (rules is not None and rules.allow_test_edits and _test_edit(path))):
             raise ReviewRequired("deletion or test/build/security policy change requires human review")
     return changed

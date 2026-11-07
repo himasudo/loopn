@@ -3,10 +3,17 @@ from dataclasses import dataclass
 import re
 
 from loopn.store import fingerprint
+from loopn.verify.scope import ScopeError, ScopeRules, canonical_scope_rules
 from .ci import CIPolicy
 from .contracts import BoundaryError, digest, opaque_id
 from .verification import VerificationProfile
-from .workspace import DEFAULT_SOURCE_POLICY, PathPolicy, SourcePolicy
+from .workspace import DEFAULT_SOURCE_POLICY, PathPolicy, SourcePolicy, gate_change, protected_path
+
+
+def baseline_test_digest(baseline):
+    """Digest of the baseline's test/build/security configuration files (path, mode, blob)."""
+    return fingerprint([{"path": f.path, "mode": f.mode, "blob": f.blob_sha}
+                        for f in sorted(baseline.files, key=lambda f: f.path) if protected_path(f.path)])
 
 
 def ref_name(value):
@@ -64,6 +71,10 @@ class RepositoryProfile:
     checkout_contract_digest: str | None = None
     native_client_digest: str | None = None
     source: SourcePolicy = DEFAULT_SOURCE_POLICY
+    verification_policy_digest: str | None = None
+    scope_rules_digest: str | None = None
+    baseline_tree: str | None = None
+    scope_rules: ScopeRules | None = None
 
     def __post_init__(self):
         if (type(self.repository_id) is not int or self.repository_id <= 0
@@ -76,6 +87,22 @@ class RepositoryProfile:
                 or (self.author is not None and not isinstance(self.author, CommitAuthor))):
             raise BoundaryError("invalid trusted repository profile")
         ref_name(self.base_ref)
+        if self.verification_policy_digest is not None:
+            digest(self.verification_policy_digest)
+            digest(self.scope_rules_digest)
+            try:
+                rules = canonical_scope_rules(self.scope_rules)
+            except ScopeError as exc:
+                raise BoundaryError("a bound verification policy needs canonical enrolled scope rules") from exc
+            if fingerprint(rules.document) != self.scope_rules_digest:
+                raise BoundaryError("enrolled scope document differs from the bound rules digest")
+            object.__setattr__(self, "scope_rules", rules)
+            if not isinstance(self.baseline_tree, str) or not re.fullmatch(r"[0-9a-f]{40}", self.baseline_tree):
+                raise BoundaryError("a bound verification policy needs its baseline tree")
+            if self.verification.test_config_digest is None:
+                raise BoundaryError("a bound verification policy needs immutable baseline checks")
+        elif self.scope_rules_digest is not None or self.baseline_tree is not None or self.scope_rules is not None:
+            raise BoundaryError("scope rules and baseline require a bound verification policy")
         if self.runtime_bundle_digest is not None:
             digest(self.runtime_bundle_digest)
         if self.job_policy_digest is not None:
@@ -91,7 +118,7 @@ class RepositoryProfile:
     def document(self):
         document = {"schema": "loopn.repository-policy.v1", "repository_id": self.repository_id,
                 "full_name": self.full_name, "base_ref": self.base_ref,
-                "paths": self.paths.__dict__, "verification": self.verification.__dict__,
+                "paths": self.paths.__dict__, "verification": self.verification.document,
                 "ci": self.ci.document,
                 "additional_spend": 0, "agent_network": "isolated", "verification_network": "none",
                 "automatic_merge": False, "commit_author": self.author.__dict__ if isinstance(self.author, CommitAuthor) else None}
@@ -111,11 +138,42 @@ class RepositoryProfile:
         # Only an explicit non-default source policy changes the identity.
         if not self.source.is_default:
             document["source_policy"] = self.source.identity
+        # Binding a revised verification policy changes the identity; absent keeps the legacy one.
+        if self.verification_policy_digest is not None:
+            document["verification_policy_digest"] = self.verification_policy_digest
+            document["scope_rules_digest"] = self.scope_rules_digest
+            document["baseline_tree"] = self.baseline_tree
+            # The enrolled repository identity binds these canonical bytes to the policy digest.
+            document["scope_rules"] = self.scope_rules.document
         return document
 
     @property
     def identity(self):
         return fingerprint(self.document)
+
+    def gate(self, candidate):
+        """The one gate every caller applies: legacy gates without a bound policy; otherwise the trusted
+        scope rules, baseline tree and baseline test configuration must match the candidate's."""
+        base, frozen = candidate.baseline, candidate.frozen
+        if self.verification_policy_digest is None:
+            if getattr(candidate, 'rules', None) is not None:
+                raise BoundaryError("candidate carries scope rules the repository policy does not bind")
+            return gate_change(base, frozen, candidate.policy)
+        try:
+            supplied = canonical_scope_rules(getattr(candidate, 'rules', None))
+        except ScopeError as exc:
+            raise BoundaryError("candidate requires canonical bound scope rules") from exc
+        # Recompute the document digest and compare the enrolled document too. Candidate methods,
+        # identity properties and cached matching state are never the gate's authority.
+        if (fingerprint(supplied.document) != self.scope_rules_digest
+                or supplied.document != self.scope_rules.document):
+            raise BoundaryError("candidate scope rules differ from the bound verification policy")
+        if base.tree_sha != self.baseline_tree:
+            raise BoundaryError("candidate baseline differs from the bound verification policy")
+        expected = self.verification.test_config_digest
+        if expected is None or baseline_test_digest(base) != expected:
+            raise BoundaryError("baseline test configuration differs from the bound verification policy")
+        return gate_change(base, frozen, candidate.policy, self.scope_rules)
 
     def branch(self, task_id):
         # Task revision lineage survives code-repair attempts. Titles, attempt

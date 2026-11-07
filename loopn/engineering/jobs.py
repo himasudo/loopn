@@ -12,6 +12,7 @@ from loopn.store import encode, fingerprint
 from .contracts import BoundaryError, StopObservation, opaque_id, require_native_execution
 from .podman import BackendError, JobPlan, OfflineJobPolicy, OwnershipError, PodmanBackend, decode_plan
 from .profile import RepositoryProfile
+from .verification import verification_source
 from .workspace import Candidate, gate_change
 
 
@@ -58,16 +59,17 @@ class OwnedJobs:
                 or not isinstance(policy, OfflineJobPolicy)
                 or type(candidate.simulated) is not bool or candidate.simulated != self.backend.simulated
                 or profile.job_policy_digest != policy.identity
-                or type(ordinal) is not int or not 0 <= ordinal < len(profile.verification.commands)):
+                or type(ordinal) is not int or not 0 <= ordinal < len(profile.verification.schedule)):
             raise BoundaryError("matching admitted offline job policy and candidate required")
         if hasattr(self.backend, "binding") and profile.worker_binding_digest != self.backend.binding.identity:
             raise BoundaryError("worker identity/channel differs from the approved repository policy")
         if profile.cgroup_policy_digest is not None and not hasattr(self.backend, 'drain'):
             raise BoundaryError('the approved job requires a worker cgroup cleanup authority')
-        if candidate.changed_paths != gate_change(candidate.baseline, candidate.frozen, candidate.policy):
+        if candidate.changed_paths != profile.gate(candidate):
             raise BoundaryError("candidate change identity differs from the frozen source")
-        plan = JobPlan(candidate.envelope, profile.identity, policy, ordinal, candidate.frozen.tree_sha,
-                       profile.verification.image_digest, profile.verification.commands[ordinal],
+        source = verification_source(candidate, profile.verification)
+        plan = JobPlan(candidate.envelope, profile.identity, policy, ordinal, source.tree_sha,
+                       profile.verification.image_digest, profile.verification.schedule[ordinal],
                        min(candidate.envelope.runtime_seconds, profile.verification.runtime_seconds), candidate.simulated)
         c = self.controller
         with c.tx() as cursor:

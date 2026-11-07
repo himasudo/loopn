@@ -123,7 +123,10 @@ class Publisher:
         if self.profile.worker_binding_digest is not None or candidate.simulated is not True:
             from loopn.engineering.verifier import require_worker_verification
             require_worker_verification(self.journal, candidate, self.profile, verification)
-        if gate_change(candidate.baseline, candidate.frozen, candidate.policy) != candidate.changed_paths:
+        legacy = self.profile.verification_policy_digest is None and getattr(candidate, "rules", None) is None
+        gated = (gate_change(candidate.baseline, candidate.frozen, candidate.policy) if legacy
+                 else self.profile.gate(candidate))
+        if gated != candidate.changed_paths:
             raise BoundaryError("candidate change manifest mismatch")
         if not isinstance(public_summary, str) or not public_summary.strip() or len(public_summary) > 2000:
             raise BoundaryError("bounded explicitly public summary required")
@@ -163,12 +166,16 @@ class Publisher:
                 return commit
             self._effect(envelope, kind, ref_request, send_ref)
             self.journal.remember(envelope, head_sha=commit)
+            acceptance_tree = getattr(verification, "verification_tree", None)
             validation = ("Validation: recorded simulation only; no native tests or agent execution.\n"
                           if verification.simulated else
+                          "Validation: independent offline worker commands completed for candidate code with immutable baseline checks.\n"
+                          if acceptance_tree is not None else
                           "Validation: independent offline worker commands completed for this exact frozen tree.\n")
+            acceptance = "\nAcceptance source: `" + acceptance_tree + "`." if acceptance_tree is not None else ""
             body = (summary + "\n\n" + validation
                     + "Frozen tree: `" + candidate.frozen.tree_sha + "`.\nVerification receipt: `" + verification.identity
-                    + "`.\n\nHuman review and merge remain separate.\n\n" + self._marker(envelope))
+                    + "`." + acceptance + "\n\nHuman review and merge remain separate.\n\n" + self._marker(envelope))
             request = {"branch": branch, "sha": commit, "base": self.profile.base_ref,
                        "body": body, "title": derive_title(summary, envelope.task_id)}
             # A journaled CREATE_PR keeps its recorded title (legacy generic or

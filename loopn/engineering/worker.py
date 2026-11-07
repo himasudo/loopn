@@ -267,8 +267,8 @@ class WorkerService:
         generation = self.ledger.db.execute("SELECT value FROM worker_meta WHERE key='generation'").fetchone()[0]
         if (profile is None or plan.simulated != self.simulated or plan.worker_policy != self.policy
                 or plan.envelope.repository_id != profile.repository_id
-                or plan.ordinal >= len(profile.verification.commands)
-                or plan.command != profile.verification.commands[plan.ordinal]
+                or plan.ordinal >= len(profile.verification.schedule)
+                or plan.command != profile.verification.schedule[plan.ordinal]
                 or plan.image_id != profile.verification.image_digest
                 or plan.runtime_seconds != min(plan.envelope.runtime_seconds, profile.verification.runtime_seconds)
                 or plan.envelope.generation > generation):
@@ -356,8 +356,14 @@ class WorkerService:
         db.execute("INSERT INTO worker_operations VALUES(?,?,?,?,'DISPATCHING',NULL)", (operation, ident, kind, hashed))
         try:
             if kind == "HANDOFF":
-                policy = self.profiles[plan.repository_policy].source
-                result = self.sources.stage(plan, decode_source(request["source"], policy), policy).document
+                profile = self.profiles[plan.repository_policy]
+                policy = profile.source
+                tree = decode_source(request["source"], policy)
+                from .profile import baseline_test_digest
+                expected = profile.verification.test_config_digest
+                if expected is not None and baseline_test_digest(tree) != expected:
+                    raise BoundaryError("worker source differs from the enrolled immutable baseline checks")
+                result = self.sources.stage(plan, tree, policy).document
             elif kind == "CREATE":
                 if self.scopes is not None: self.scopes.reserve(ident, plan)
                 result = self.backend.create(ident, plan)

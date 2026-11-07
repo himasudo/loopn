@@ -12,7 +12,7 @@ from .contracts import BoundaryError, require_native_execution
 from .handoff import decode_receipt
 from .jobs import OwnedJobs
 from .podman import container_id, decode_plan
-from .verification import VerificationReceipt
+from .verification import VerificationReceipt, verification_source
 from .worker import WorkerBackend
 from .workspace import gate_change
 
@@ -30,22 +30,23 @@ def _evidence(cursor, journal, candidate, profile):
     journal._bound(cursor, envelope, profile)
     if (candidate.frozen.policy != profile.source or candidate.baseline.policy != profile.source
             or candidate.policy.identity != profile.task_paths(envelope.allowed_paths).identity
-            or candidate.changed_paths != gate_change(candidate.baseline, candidate.frozen, candidate.policy)):
+            or candidate.changed_paths != profile.gate(candidate)):
         raise BoundaryError("verification candidate differs from the approved frozen subject")
     run = cursor.execute('SELECT simulated FROM m2_runs WHERE attempt_id=?', (envelope.attempt_id,)).fetchone()
     if type(candidate.simulated) is not bool or bool(run[0]) != candidate.simulated:
         raise BoundaryError("verification attempt provenance mismatch")
+    acceptance_source = verification_source(candidate, profile.verification)
     rows = cursor.execute('SELECT * FROM m2_jobs WHERE attempt_id=? ORDER BY ordinal', (envelope.attempt_id,)).fetchall()
-    if len(rows) != len(profile.verification.commands):
+    if len(rows) != len(profile.verification.schedule):
         raise BoundaryError("complete independent command set has not finished")
     for ordinal, row in enumerate(rows):
         plan = decode_plan(row['document'])
         container_id(row['container_id'])
         if (row['ordinal'] != ordinal or row['plan_hash'] != plan.identity or plan.ordinal != ordinal
                 or plan.envelope != envelope or plan.repository_policy != profile.identity
-                or plan.tree_sha != candidate.frozen.tree_sha or plan.simulated != candidate.simulated
+                or plan.tree_sha != acceptance_source.tree_sha or plan.simulated != candidate.simulated
                 or plan.worker_policy.identity != profile.job_policy_digest
-                or plan.command != profile.verification.commands[ordinal]
+                or plan.command != profile.verification.schedule[ordinal]
                 or plan.image_id != profile.verification.image_digest
                 or plan.runtime_seconds != min(envelope.runtime_seconds, profile.verification.runtime_seconds)
                 or row['state'] != 'CLOSED' or type(row['exit_code']) is not int or row['exit_code'] != 0):
@@ -60,7 +61,7 @@ def _evidence(cursor, journal, candidate, profile):
         if source is None:
             raise BoundaryError("independent job has no trusted source handoff observation")
         observed = decode_receipt(strict_json(source['document']))
-        observed.require(plan, candidate.frozen)
+        observed.require(plan, acceptance_source)
         if observed.identity != source['receipt_hash']:
             raise BoundaryError("source handoff observation digest mismatch")
         if profile.cgroup_policy_digest is not None:
@@ -74,7 +75,8 @@ def _evidence(cursor, journal, candidate, profile):
             if fingerprint(value) != stop['receipt_hash']:
                 raise BoundaryError('independent stop observation digest mismatch')
     return VerificationReceipt(candidate.identity, candidate.frozen.tree_sha, profile.verification.identity,
-                               tuple(row['exit_code'] for row in rows), candidate.simulated)
+                               tuple(row['exit_code'] for row in rows), candidate.simulated,
+                               acceptance_source.tree_sha if profile.verification.test_config_digest is not None else None)
 
 
 def require_worker_verification(journal, candidate, profile, receipt):
@@ -86,7 +88,7 @@ def require_worker_verification(journal, candidate, profile, receipt):
         row = cursor.execute('SELECT * FROM m2_verifications WHERE attempt_id=?', (candidate.envelope.attempt_id,)).fetchone()
         if (row is None or row['candidate_hash'] != candidate.identity or row['profile_hash'] != profile.identity
                 or row['receipt_hash'] != actual.identity or receipt != actual
-                or row['document'] != encode(actual.__dict__)):
+                or row['document'] != encode(actual.document)):
             raise BoundaryError("publication lacks the exact durable worker verification receipt")
     return actual
 
@@ -113,16 +115,16 @@ class WorkerVerification:
         completed = [row for row in rows if row['state'] == 'CLOSED']
         if any(row['exit_code'] != 0 for row in completed):
             return VerificationProgress('FAILED', completed[-1]['id'])
-        if len(completed) == len(profile.verification.commands):
+        if len(completed) == len(profile.verification.schedule):
             with c.tx() as cursor:
                 receipt = _evidence(cursor, self.journal, candidate, profile)
                 row = cursor.execute('SELECT * FROM m2_verifications WHERE attempt_id=?', (candidate.envelope.attempt_id,)).fetchone()
                 if row is not None and (row['candidate_hash'], row['profile_hash'], row['document'], row['receipt_hash']) != (
-                        candidate.identity, profile.identity, encode(receipt.__dict__), receipt.identity):
+                        candidate.identity, profile.identity, encode(receipt.document), receipt.identity):
                     raise BoundaryError("verification result changed after completion")
                 if row is None:
                     cursor.execute('INSERT INTO m2_verifications VALUES(?,?,?,?,?)',
-                                   (candidate.envelope.attempt_id, candidate.identity, profile.identity, encode(receipt.__dict__), receipt.identity))
+                                   (candidate.envelope.attempt_id, candidate.identity, profile.identity, encode(receipt.document), receipt.identity))
                     c.event(cursor, 'attempt', candidate.envelope.attempt_id, 'm2_worker_verification_complete',
                             {'receipt': receipt.identity, 'simulated': receipt.simulated})
             return VerificationProgress('READY', receipt=receipt)
@@ -133,11 +135,12 @@ class WorkerVerification:
         try:
             state = row['state']
             if state == 'PLANNED':
-                receipt = self.backend.handoff(ident, plan, candidate.frozen, deadline=deadline)
+                acceptance_source = verification_source(candidate, profile.verification)
+                receipt = self.backend.handoff(ident, plan, acceptance_source, deadline=deadline)
                 # Read worker custody again; a cached successful HANDOFF reply
                 # alone says nothing about source state at the next launch.
                 observed = self.backend.source(ident, plan, deadline=deadline)
-                observed.require(plan, candidate.frozen)
+                observed.require(plan, acceptance_source)
                 if observed != receipt:
                     raise BoundaryError("worker custody changed after import")
                 with c.tx() as cursor:

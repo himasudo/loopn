@@ -11,6 +11,7 @@ import sys
 import time
 
 from loopn.store import encode
+from loopn.verify.scope import decode_scope_rules
 from .ci import decode_ci_policy
 from .codex import strict_json
 from .contracts import BoundaryError, require_native_execution
@@ -23,7 +24,7 @@ from .runtime import _directory
 from .verification import VerificationProfile
 from .worker import WorkerBinding, WorkerLedger, WorkerService
 from .worker_process import PodmanProcessPolicy, WorkerPodmanTransport
-from .workspace import PathPolicy
+from .workspace import DEFAULT_SOURCE_POLICY, PathPolicy, SourcePolicy
 
 
 def decode_client_setup(raw, binding, jobs, cgroups, process, profiles):
@@ -53,25 +54,33 @@ def decode_client_setup(raw, binding, jobs, cgroups, process, profiles):
     except (TypeError, KeyError, AttributeError): raise BoundaryError('invalid private native client policy fields') from None
 
 
-def decode_profile(raw):
+def decode_profile(raw, source=None):
+    """``source`` is the trusted SourcePolicy; a non-default profile must be given the one it names."""
     if not isinstance(raw, dict): raise BoundaryError('typed local repository policy required')
     try:
         paths = raw['paths']
         verification, ci = raw['verification'], raw['ci']
+        if source is None:
+            source = DEFAULT_SOURCE_POLICY
+        if type(source) is not SourcePolicy or (None if source.is_default else source.identity) != raw.get('source_policy'):
+            raise BoundaryError('trusted source policy differs from the local repository policy')
         profile = RepositoryProfile(raw['repository_id'], raw['full_name'], raw['base_ref'],
             PathPolicy(tuple(paths['allowed']), paths['max_changed_files'], paths['max_changed_bytes']),
-            VerificationProfile(tuple(tuple(c) for c in verification['commands']), verification['image_digest'], verification['runtime_seconds']),
+            VerificationProfile(tuple(tuple(c) for c in verification['commands']), verification['image_digest'], verification['runtime_seconds'],
+                *(verification.get(k, d) for k, d in (('repetitions', 1), ('test_config_digest', None)))),
             decode_ci_policy(ci),
             CommitAuthor(**raw['commit_author']) if raw['commit_author'] is not None else None,
             **{key: raw[key] for key in ('runtime_bundle_digest', 'job_policy_digest', 'worker_binding_digest',
-                'worker_process_digest', 'cgroup_policy_digest', 'codex_policy_digest', 'checkout_contract_digest', 'native_client_digest') if key in raw})
+                'worker_process_digest', 'cgroup_policy_digest', 'codex_policy_digest', 'checkout_contract_digest', 'native_client_digest', 'verification_policy_digest', 'scope_rules_digest', 'baseline_tree') if key in raw},
+            source=source, scope_rules=decode_scope_rules(raw['scope_rules']) if 'scope_rules' in raw else None)
         if encode(profile.document) != encode(raw): raise BoundaryError('local repository policy has unsupported/changed fields')
         return profile
     except (TypeError, KeyError, ValueError):
         raise BoundaryError('invalid local repository policy') from None
 
 
-def decode_setup(raw):
+def decode_setup(raw, sources=()):
+    """``sources``: trusted SourcePolicy objects; each non-default repository profile must name one of them."""
     if (not isinstance(raw, bytes) or not 1 <= len(raw) <= 65536):
         raise BoundaryError('bounded local worker policy required')
     data = strict_json(raw)
@@ -94,7 +103,8 @@ def decode_setup(raw):
         if (process.identity_policy_digest != identity.identity or process.cgroup_policy_digest != cgroups.identity
                 or process.python_sha256 is None or not process.helper_pins):
             raise BoundaryError('native process/identity/cgroup policy binding mismatch')
-        profiles = tuple(decode_profile(p) for p in data['repositories'])
+        trusted = {s_.identity: s_ for s_ in sources if type(s_) is SourcePolicy and not s_.is_default}
+        profiles = tuple(decode_profile(p, trusted.get(p.get('source_policy')) if isinstance(p, dict) else None) for p in data['repositories'])
         if (len({p.identity for p in profiles}) != len(profiles)
                 or any(p.worker_binding_digest != binding.identity or p.job_policy_digest != jobs.identity
                        or p.worker_process_digest != process.identity or p.cgroup_policy_digest != cgroups.identity for p in profiles)):
@@ -104,10 +114,10 @@ def decode_setup(raw):
         raise BoundaryError('invalid native worker policy fields') from None
 
 
-def load_setup(path):
+def load_setup(path, sources=()):
     target = Path(path)
     parent = _directory(target.parent, private=True)
-    try: return decode_setup(_read(parent, target.name, 65536, time.monotonic() + 10))
+    try: return decode_setup(_read(parent, target.name, 65536, time.monotonic() + 10), sources)
     finally: os.close(parent)
 
 
