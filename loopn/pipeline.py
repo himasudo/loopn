@@ -29,7 +29,7 @@ from pathlib import Path
 import shutil
 import threading
 
-from . import ci, live
+from . import ci, live, review
 from .adapters.base import ADAPTER_UNAVAILABLE, OK
 from .agents import AgentsUnavailable, Fleet
 from .github import GitHubError
@@ -37,7 +37,7 @@ from .gitio import Repo, UnsafeWorkspace
 from .planner import check_plan
 from .publish import crash_point, publish
 from .store import (AUTONOMY_PRINCIPAL, CONFLICT, Cancelled, Conflict, InvalidManifest, StaleFence,
-                    acceptance_settings)
+                    acceptance_settings, review_settings)
 from .tester import check_hidden
 from .verify import check_tests, command_hash, verify
 
@@ -436,17 +436,7 @@ class Pipeline:
                     store.release(attempt_id, fence, retry_in=self.poll)
                     return WAITING
                 if state == ci.FAILURE:
-                    reason = "CI on %s: %s" % (ctx["commit_sha"][:12], detail)
-                    if store.attempts_left(attempt_id) > 0:
-                        # Another attempt will open its own pull request; close this one first.
-                        close = store.intent(attempt_id, fence, attempt_id + ":close", "CLOSE",
-                                             {"number": ctx["pr_number"]})
-                        if close["state"] != "CONFIRMED":
-                            self.github.close_pr(ctx["repository"], ctx["pr_number"])
-                            store.confirm(close["id"], str(ctx["pr_number"]))
-                        store.fail(attempt_id, fence, reason)
-                    else:
-                        store.fail(attempt_id, fence, reason, retry=False)
+                    self._send_back(attempt_id, fence, ctx, "CI on %s: %s" % (ctx["commit_sha"][:12], detail))
                     return PROGRESS
                 store.advance(attempt_id, fence, "CI_GREEN")
                 crash_point("after_ci_green")
@@ -465,7 +455,17 @@ class Pipeline:
                     store.complete(attempt_id, fence, merge_sha)
                     return PROGRESS
                 if pull["state"] != "open":
-                    store.fail(attempt_id, fence, "pull request closed without merge", retry=False)
+                    if store.operation(attempt_id + ":close"):
+                        # Closed by this controller, to send the work back for what a reviewer asked; it stopped
+                        # before saying so.
+                        self._send_back(attempt_id, fence, ctx, "review: " + (
+                            self._asked(policy, ctx) or "the pull request was closed after a reviewer asked for changes"))
+                    else:
+                        store.fail(attempt_id, fence, "pull request closed without merge", retry=False)
+                    return PROGRESS
+                asked = self._asked(policy, ctx)
+                if asked:
+                    self._send_back(attempt_id, fence, ctx, "review: " + asked)
                     return PROGRESS
                 if not merges:
                     store.release(attempt_id, fence, retry_in=self.poll)
@@ -502,6 +502,31 @@ class Pipeline:
                 return False
         store.advance(attempt_id, fence, "FROZEN", base_sha=tip, tree_sha=tree)
         return True
+
+    def _send_back(self, attempt_id, fence, ctx, reason):
+        """End an attempt whose pull request is open, for a reason found after it was published.
+
+        When another attempt is left it will open its own pull request, so this one is closed first. Otherwise
+        the task is blocked and the pull request stays open for the owner.
+        """
+        store = self.store
+        if store.attempts_left(attempt_id) > 0:
+            close = store.intent(attempt_id, fence, attempt_id + ":close", "CLOSE", {"number": ctx["pr_number"]})
+            if close["state"] != "CONFIRMED":
+                self.github.close_pr(ctx["repository"], ctx["pr_number"])
+                store.confirm(close["id"], str(ctx["pr_number"]))
+            store.fail(attempt_id, fence, reason)
+        else:
+            store.fail(attempt_id, fence, reason, retry=False)
+
+    def _asked(self, policy, ctx):
+        """What a reviewer the policy lists asked to have changed on this attempt's pull request, or None."""
+        names = review_settings(policy)["reviewers"]
+        if not names:
+            return None
+        repository, number = ctx["repository"], ctx["pr_number"]
+        return review.wanted(names, self.github.reviews(repository, number),
+                             self.github.line_comments(repository, number), self.github.comments(repository, number))
 
     def _merge_intent(self, attempt_id, fence, ctx):
         return self.store.intent(attempt_id, fence, attempt_id + ":merge", "MERGE",

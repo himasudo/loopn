@@ -1,4 +1,4 @@
-"""Minimal GitHub REST client: pull requests and check runs. Standard library only."""
+"""Minimal GitHub REST client: pull requests, check runs and what reviewers wrote. Standard library only."""
 from __future__ import annotations
 
 import json
@@ -92,3 +92,30 @@ class GitHub:
         value = self._request("GET", "/repos/%s/commits/%s/check-runs?per_page=100" % (repository, sha))
         return [{"name": run["name"], "status": run["status"], "conclusion": run.get("conclusion")}
                 for run in value["check_runs"]]
+
+    def _pages(self, path, pages=3):
+        """Up to `pages` pages of a list, 100 rows each, oldest first."""
+        rows = []
+        for page in range(1, pages + 1):
+            batch = self._request("GET", "%s?per_page=100&page=%d" % (path, page))
+            rows += batch
+            if len(batch) < 100:
+                break
+        return rows
+
+    def reviews(self, repository, number):
+        """The reviews of a pull request: who, which state, what they said."""
+        return [{"id": row["id"], "user": (row.get("user") or {}).get("login") or "", "state": row.get("state") or "",
+                 "body": row.get("body") or ""}
+                for row in self._pages("/repos/%s/pulls/%d/reviews" % (repository, number))]
+
+    def line_comments(self, repository, number):
+        """The comments made on lines of the change, each with the review it belongs to."""
+        return [{"id": row["id"], "review": row.get("pull_request_review_id"), "user": (row.get("user") or {}).get("login") or "",
+                 "path": row.get("path") or "", "line": row.get("line") or row.get("original_line"), "body": row.get("body") or ""}
+                for row in self._pages("/repos/%s/pulls/%d/comments" % (repository, number))]
+
+    def comments(self, repository, number):
+        """The comments in the pull request's conversation."""
+        return [{"id": row["id"], "user": (row.get("user") or {}).get("login") or "", "body": row.get("body") or ""}
+                for row in self._pages("/repos/%s/issues/%d/comments" % (repository, number))]

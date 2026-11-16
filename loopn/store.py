@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import sqlite3
 import stat
@@ -125,6 +126,16 @@ def acceptance_settings(policy):
     """The policy's acceptance settings with defaults, also for a project registered before they existed."""
     return {**ACCEPTANCE_DEFAULTS, **policy.get("acceptance", {})}
 
+# Whose comments on a pull request Loopn acts on (see review.py). Empty: none, and GitHub is not asked for them.
+# Not part of POLICY_DEFAULTS, so a policy that does not mention it keeps the hash it had before.
+REVIEW_DEFAULTS = {"reviewers": []}
+_LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")
+
+
+def review_settings(policy):
+    """The policy's review settings with defaults, also for a project registered before they existed."""
+    return {**REVIEW_DEFAULTS, **policy.get("review", {})}
+
 # What Loopn may do without the owner. `autonomous` approves its own plans when they stay inside
 # these limits and merges its own pull requests; `assisted` only merges; `supervised` does neither.
 AUTONOMY_DEFAULTS = {"level": "autonomous", "max_tasks": 10, "max_attempts": 3, "paths": ["**"],
@@ -148,7 +159,7 @@ def validate_policy(policy):
     """Return the policy with defaults applied, or raise InvalidPolicy."""
     if not isinstance(policy, dict):
         raise InvalidPolicy("policy must be a table")
-    known = {"remote", "base", "test_command", *POLICY_DEFAULTS}
+    known = {"remote", "base", "test_command", "review", *POLICY_DEFAULTS}
     if set(policy) - known:
         raise InvalidPolicy("unknown policy field: " + ", ".join(sorted(set(policy) - known)))
     full = {**POLICY_DEFAULTS, **policy}
@@ -181,6 +192,14 @@ def validate_policy(policy):
             or not acceptance["paths"] or type(acceptance["max_files"]) is not int
             or not 1 <= acceptance["max_files"] <= 20):
         raise InvalidPolicy("invalid acceptance settings")
+    if "review" in full:
+        review = full["review"]
+        if not isinstance(review, dict) or set(review) - set(REVIEW_DEFAULTS):
+            raise InvalidPolicy("unknown review field")
+        names = review.get("reviewers", [])
+        if (not isinstance(names, list) or len(names) > 10
+                or not all(isinstance(name, str) and _LOGIN.fullmatch(name) for name in names)):
+            raise InvalidPolicy("review.reviewers must be a list of up to 10 GitHub logins")
     author = full["author"]
     if (not isinstance(author, dict) or set(author) != {"name", "email"}
             or not isinstance(author["name"], str) or not author["name"].strip()
@@ -252,7 +271,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS one_integrating_attempt_per_project
 STAGES = ("CLAIMED", "WORKSPACE", "FROZEN", "VERIFIED", "PUBLISHED", "CI_GREEN")
 _ATTEMPT_FIELDS = {"adapter", "base_sha", "tree_sha", "commit_sha", "branch", "pr_number", "detail"}
 # How the pipeline words a rejection of the work itself; see Store.agent_outcomes.
-JUDGED = ("verification: ", "CI on ", "agent ", "workspace rejected: ")
+JUDGED = ("verification: ", "CI on ", "review: ", "agent ", "workspace rejected: ")
 # How the pipeline words an attempt whose work no longer fits the branch it was meant for. The task is
 # tried again on the newer branch, alone (see Store.claim).
 CONFLICT = "conflict with "
@@ -837,7 +856,7 @@ class Store:
         """What became of each agent's attempts: {agent: {"judged": n, "merged": m}}.
 
         An attempt counts once the work itself was judged: it was merged, or it was turned down by verification, by
-        CI, because the agent failed, or because its workspace was unsafe. Attempts that ended for another reason
+        CI, by a reviewer, because the agent failed, or because its workspace was unsafe. Attempts that ended for another reason
         (cancelled, pull request changed or closed by someone, an error in loopn) say nothing about the agent and
         are left out. With `window`, only each agent's latest `window` such attempts are counted.
         """
@@ -875,6 +894,11 @@ class Store:
                            (operation_id, attempt_id, key, kind, value_hash, "INTENT", None))
             self.event(cursor, "operation", operation_id, "intent", {"kind": kind})
             return dict(cursor.execute("SELECT * FROM operations WHERE id=?", (operation_id,)).fetchone())
+
+    def operation(self, key):
+        """The recorded external effect with this idempotency key, or None."""
+        row = self.db.execute("SELECT * FROM operations WHERE idem_key=?", (key,)).fetchone()
+        return dict(row) if row else None
 
     def confirm(self, operation_id, external_ref):
         if not isinstance(external_ref, str) or not external_ref.strip() or len(external_ref) > 128:

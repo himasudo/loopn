@@ -87,6 +87,7 @@ class PipelineCase(unittest.TestCase):
     plans = {}
     hidden = None            # {task id: tester output, or a list of them} turns acceptance tests on
     concurrent = False       # True gives the store a connection per thread, as `parallel` above 1 needs
+    review = None            # {"reviewers": [...]} turns on acting on what those people write on a pull request
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="loopn-e2e-")
@@ -100,6 +101,8 @@ class PipelineCase(unittest.TestCase):
                        "protected": [".github/**", "tests/**"], "required_checks": self.required_checks,
                        "autonomy": self.autonomy,
                        "acceptance": {"hidden_tests": True} if self.hidden is not None else {}}
+        if self.review:
+            self.policy["review"] = self.review
         self.project = self.store.project("Calc", "acme/calc", self.policy)
         self.revision = 0
 

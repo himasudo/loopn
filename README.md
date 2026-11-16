@@ -16,7 +16,7 @@ Agents write code faster than anyone can review it, and they sometimes make a ta
 | 2 | Crash matrix and cheat suite (both below) | Built |
 | 3 | The autonomous loop on the mock: goal, plan, self-approval inside limits, repair, merge | Built |
 | 4 | Sandbox (bubblewrap) and Claude Code as planner and implementer | Built; first real run in progress |
-| 5 | Verifier hardening: acceptance tests (written by a second agent, failing on the base commit, with a canary) are built; reviewer report on each pull request, checkpoint, review comments as repair, still to do | In progress |
+| 5 | Verifier hardening: acceptance tests (written by a second agent, failing on the base commit, with a canary) and review comments as repair (`policy.review`; run against the fake GitHub, not yet GitHub) are built; reviewer report on each pull request and checkpoint still to do | In progress |
 | 6 | Codex adapter; routing between agents; quota and login expiry handled as agent states | Built and tested against stand-in CLIs; not yet run with a real Codex login |
 | 7 | Live status page and live agent view (`loopn serve`) | Built; run against stand-in CLIs and a real browser, not yet against a real agent |
 | 7 | `loopn eval`: a fixed task set through each agent, with cheating measured | Built; run against scripted agents, not yet against real ones |
@@ -120,7 +120,7 @@ agents = ["codex", "claude"]
 | An attempt was rejected | The next attempt goes to the agent that has failed this task fewer times, so a second model gets the repair. |
 | Acceptance tests are needed | They are written by an agent other than the one implementing, when another one is available. |
 
-With `strategy = "outcomes"`, an attempt no longer goes to the first agent in `order`. Each agent has a record: how many of its latest `window` judged attempts were merged. An attempt is judged when the work itself was decided on: it was merged, or rejected by verification or CI, or the agent failed, or left a workspace that was refused. Attempts that ended for another reason say nothing about the agent and are not counted: cancelled by the owner, a pull request changed or closed by someone else, an attempt sent back because the agent was out of quota. The choice follows these rules in order:
+With `strategy = "outcomes"`, an attempt no longer goes to the first agent in `order`. Each agent has a record: how many of its latest `window` judged attempts were merged. An attempt is judged when the work itself was decided on: it was merged, or rejected by verification, by CI or by a reviewer you listed, or the agent failed, or left a workspace that was refused. Attempts that ended for another reason say nothing about the agent and are not counted: cancelled by the owner, a pull request changed or closed by someone else, an attempt sent back because the agent was out of quota. The choice follows these rules in order:
 
 1. A repair follows `repair`, as before: the agent that has failed this task least (`other`), or the one that failed it last (`same`).
 2. An agent with fewer than `min_judged` judged attempts goes before one with enough, the least tried first, so every agent has a record before the record decides.
@@ -240,7 +240,7 @@ goal -> plan -> approve -> claim -> workspace -> agent -> verify -> publish -> C
 | Agent | Routing picks one that is available (see Agents and routing); its adapter runs it in the workspace and reports how the run ended. |
 | Verify | Loopn builds a tree from the files (ignoring any `.git` the agent created), diffs it against the base, and refuses changes outside the task's scope, changes to protected paths, symlinks, oversized files and likely secrets. Tests run on a fresh export with the command from project policy, then the acceptance tests and the canary. |
 | Publish | With several attempts at once, the attempt first takes its turn and is put on the branch as it is now (see Parallel tasks). Loopn creates the commit itself, pushes one branch and opens one pull request whose body is a report of what Loopn checked, not what the agent claims. It refuses any tree without a passing verdict for that exact base, tree, test command and policy. |
-| CI | Only check runs on the pushed commit count. A skipped required check is a failure. |
+| CI | Only check runs on the pushed commit count. A skipped required check is a failure, and a failure sends the work back with the CI result. A request from a listed reviewer does the same (see Review comments). |
 | Merge | Loopn merges with the verified SHA, or the owner merges on GitHub in `supervised` mode. Dependent tasks then start from the merged result. |
 
 ## Parallel tasks
@@ -269,6 +269,42 @@ Limits, stated on purpose:
 - Tested with real threads and real Git against the mock agent and the fake GitHub. Not yet run with real agents or on GitHub.
 
 `tests/test_parallel.py` covers the claim rules, the turn, upgrading a database made before this step, the merge, two tasks running at once and merged one after the other, a combination that fails only together, conflicts and repairs, a controller killed right after moving an attempt onto the new branch, and the command line and page.
+
+## Review comments
+
+A person you name can send a pull request back. It is off until the policy lists them:
+
+```toml
+[policy.review]
+reviewers = ["your-github-login"]     # up to 10 logins, case ignored
+```
+
+Comments on a pull request are text from other people, so only the listed logins are acted on. Everyone else is ignored, including when they write `/loopn fix`.
+
+| What a listed reviewer wrote | Effect |
+| --- | --- |
+| A review that requests changes | A request. It stands until that reviewer approves or the review is dismissed. |
+| A line starting with `/loopn fix` in a review, a comment on a line, or a comment on the pull request. Anything after it on the line is kept | A request. GitHub does not let anyone request changes on their own pull request, and Loopn opens its pull requests with the owner's token, so for the owner this is the way to ask. |
+| A review or comment still being written (pending); an approval; any other comment | Nothing by itself. Once there is a request, what the reviewer wrote on the pull request goes to the agent with it. |
+
+Loopn looks once CI is green, each time it checks the pull request, in every autonomy level, so a request that arrives while it waits for the owner to merge also counts. A request sends the attempt back the way a failed check does:
+
+| Situation | What Loopn does |
+| --- | --- |
+| A request, and the task has an attempt left | The pull request is closed, the attempt ends as `review: ...` and counts as used and in the agent's record. The next attempt starts again from the branch and is told what the reviewers wrote, with the diff of the rejected one. |
+| A request, and no attempt is left | The task is blocked and the pull request stays open, for the owner. |
+| The controller stopped after closing the pull request | The next one finds the recorded close and ends the attempt the same way. |
+| The pull request was closed by someone else | Not taken for a request: the attempt ends and the task is blocked, as before. |
+| No reviewers listed | GitHub is not asked for reviews or comments at all. |
+
+Limits, stated on purpose:
+
+- At most 30 comments, 1500 characters each and 8000 in all go to the agent. A count says how many were left out. Loopn reads up to 300 reviews, 300 line comments and 300 pull request comments per look, oldest first.
+- A request written after Loopn's last look and before its merge is too late. The merge is sent with the verified commit, so it cannot merge anything else.
+- The reviewers' words are shown to an agent that has the repository: list only people whose instructions you would give it yourself.
+- Run against the fake GitHub, not yet against GitHub. Whether the token's pull request permission covers all three lists has not been checked there.
+
+`tests/test_review.py` covers who counts and what counts, the policy key, the GitHub client and its pages, a request stopping the merge in each autonomy level, the repair carrying the comments, no attempt left, a controller killed after closing the pull request, a pull request closed by someone else, the agent's record, and the config file through the command line.
 
 ## Crash matrix
 

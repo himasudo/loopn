@@ -14,7 +14,7 @@ from loopn.tester import AgentTester, check_hidden
 from loopn.sandbox import BwrapRunner, PlainRunner, SandboxUnavailable
 from loopn.store import validate_manifest, validate_policy
 
-from support import CLAUDE_NOT_LOGGED_IN, MUL, PipelineCase
+from support import CLAUDE_NOT_LOGGED_IN, PipelineCase
 
 STUB = Path(__file__).resolve().parent / "fake_claude" / "claude"
 try:

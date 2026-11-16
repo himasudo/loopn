@@ -23,6 +23,7 @@ class FakeGitHub:
         self.lose_response = set() # {"POST pulls"} or {"PUT merge"}: apply the effect once, then drop the reply
         self.refuse_merge = False  # answer merge requests with 405, as branch protection would
         self.merges = 0            # merges performed through the API
+        self._ids = 0              # ids of reviews and comments
         self._lock = threading.Lock()
         fake = self
 
@@ -95,6 +96,26 @@ class FakeGitHub:
         with self._lock:
             self.pulls[number]["state"] = "closed"
 
+    def review(self, number, user, state="COMMENTED", body="", comments=()):
+        """A review by `user`; `comments` are (path, line, text) on lines of the change."""
+        with self._lock:
+            pull = self.pulls[number]
+            self._ids += 1
+            review = self._ids
+            pull.setdefault("reviews", []).append({"id": review, "user": {"login": user}, "state": state, "body": body,
+                                                   "commit_id": pull["head_sha"]})
+            for path, line, text in comments:
+                self._ids += 1
+                pull.setdefault("line_comments", []).append({"id": self._ids, "pull_request_review_id": review,
+                                                             "user": {"login": user}, "path": path, "line": line, "body": text})
+            return review
+
+    def comment(self, number, user, body):
+        """A comment in the pull request's conversation."""
+        with self._lock:
+            self._ids += 1
+            self.pulls[number].setdefault("comments", []).append({"id": self._ids, "user": {"login": user}, "body": body})
+
     def created(self):
         return sum(1 for method, path in self.requests if method == "POST" and path.endswith("/pulls"))
 
@@ -155,6 +176,16 @@ class FakeGitHub:
             drop = "PUT merge" in self.lose_response
             self.lose_response.discard("PUT merge")
             return 200, {"merged": True, "sha": pull["merge_sha"], "message": "Pull Request successfully merged"}, drop
+        match = re.fullmatch(r"/repos/[^/]+/[^/]+/(?:pulls/(\d+)/(reviews|comments)|issues/(\d+)/(comments))", path)
+        if match and method == "GET":
+            number = int(match.group(1) or match.group(3))
+            kind = match.group(2) or match.group(4)
+            if number not in self.pulls:
+                return 404, {"message": "Not Found"}, False
+            rows = self.pulls[number].get({"reviews": "reviews", "comments": "line_comments" if match.group(1) else "comments"}[kind], [])
+            size = int((query.get("per_page") or ["30"])[0])
+            page = int((query.get("page") or ["1"])[0])
+            return 200, rows[(page - 1) * size:page * size], False
         match = re.fullmatch(r"/repos/[^/]+/[^/]+/commits/([0-9a-f]+)/check-runs", path)
         if match and method == "GET":
             runs = [{"name": name, **value} for name, value in self.checks.get(match.group(1), {}).items()]

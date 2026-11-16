@@ -286,6 +286,12 @@ def _cooldown(store, info):
     return "%s, back in %d min" % (info["status"], max(1, round((info["until"] - store.clock()) / 60)))
 
 
+def _line(text, limit):
+    """`text` on one line, cut to `limit` characters: a reason can run over several lines, a table row cannot."""
+    flat = " ".join((text or "").split())
+    return flat if len(flat) <= limit else flat[:limit - 3] + "..."
+
+
 def _window(config):
     """How many of an agent's latest judged attempts make up its record; `build_fleet` is what refuses a bad value."""
     value = config.get("routing", {}).get("window", WINDOW)
@@ -312,13 +318,13 @@ def cmd_status(store, config, args):
         tries = attempts.get(task["id"], [])
         last = tries[-1] if tries else {}
         print("%-14s %-10s %-10s pr=%-5s %s" % (task["local_id"], task["state"], last.get("stage", "-"),
-                                               last.get("pr_number") or "-", task["reason"] or ""))
+                                               last.get("pr_number") or "-", _line(task["reason"], 200)))
         hidden = store.hidden(task["id"])
         if hidden:
             print("  acceptance tests: %d file%s, written before the first attempt" % (
                 len(hidden["tests"]), "" if len(hidden["tests"]) == 1 else "s"))
         for row in tries:
-            print("  attempt %d  %-9s %-10s %s" % (row["n"], row["state"], row["stage"], (row["detail"] or "")[:150]))
+            print("  attempt %d  %-9s %-10s %s" % (row["n"], row["state"], row["stage"], _line(row["detail"], 150)))
 
 
 def cmd_tests(store, config, args):
