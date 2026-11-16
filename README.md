@@ -15,13 +15,13 @@ Agents write code faster than anyone can review it, and they sometimes make a ta
 | 1 | One task from approval to merged pull request, on a scripted mock agent | Built |
 | 2 | Crash matrix and cheat suite (both below) | Built |
 | 3 | The autonomous loop on the mock: goal, plan, self-approval inside limits, repair, merge | Built |
-| 4 | Sandbox (bubblewrap) and Claude Code as planner and implementer; first real autonomous run | Next |
+| 4 | Sandbox (bubblewrap) and Claude Code as planner and implementer | Built; first real run in progress |
 | 5 | Verifier hardening: tests must fail on the base commit, hidden tests written by a second agent, a canary, reviewer report on each pull request | Planned |
 | 6 | Codex adapter; routing between agents; quota and login expiry handled as agent states | Planned |
 | 7 | `loopn eval`, routing from past outcomes, live status page | Planned |
 | 8 | Several tasks at once in one repository | Planned |
 
-Until step 4, test commands run with a clean environment and a timeout only. That is not a security boundary, and no real agent is run. Until step 5, four of the cheats below get through, so unattended merging is meant for throwaway repositories.
+Until step 5, four of the cheats below get through, so unattended merging is meant for throwaway repositories.
 
 ## Autonomy
 
@@ -51,6 +51,22 @@ Loopn stops and waits for the owner when:
 A planner's output is untrusted input. It passes the same validation as a manifest written by hand and is approved through the same recorded approval, under the principal `loopn:autonomy`. Protected paths stay protected whatever a plan says. A merge is sent only with the verified commit SHA, so GitHub rejects it if anything was pushed to the branch afterwards. Merging can use its own token (`merge_token_env`), so the token that pushes branches need not be able to merge.
 
 When verification or CI fails and attempts remain, the next attempt receives what the verifier saw: the reason and the test output. After a CI failure the old pull request is closed first.
+
+## Sandbox
+
+A real agent, and every test command, runs inside bubblewrap. The mock agent can run without it.
+
+| Inside the sandbox | |
+| --- | --- |
+| File system | `/usr` and a few files from `/etc`, read-only. A private `/tmp` and `/home`. The workspace at `/work`, read-write for a task and read-only for planning. Nothing else from the host. |
+| Agent login | The agent CLI's own login directory is mounted for that CLI only. Loopn does not read or copy it. |
+| GitHub token | Never present. Fetch, push and the REST calls happen outside, in the controller. |
+| Network | None for test commands. For the agent, outbound TCP to port 443 only, enforced with Landlock. If the kernel cannot enforce it, the agent is not started. |
+| Processes | Own PID namespace: host processes are invisible. No nested user namespaces, all capabilities dropped. A timeout kills everything inside. Process count capped. |
+
+Limits that are not enforced, stated on purpose: the network rule is by port, not by host, and does not cover UDP; memory is not capped, because that needs cgroups and a systemd user session.
+
+`tests/test_sandbox.py` checks each row from inside the sandbox. CI installs bubblewrap and fails if those tests are skipped.
 
 ## How one task runs
 
@@ -162,6 +178,20 @@ kind = "mock"
 plans = "plans.json"      # goal text -> task manifest
 ```
 
+With Claude Code on your own subscription login, in the sandbox:
+
+```toml
+[adapter]
+kind = "claude"
+binary = "~/.local/bin/claude"
+config_dir = "~/.claude"
+
+[planner]
+kind = "claude"
+```
+
+`python3 -m loopn.smoke` runs one tiny task with the real CLI inside the sandbox and reports what happened.
+
 ## Layout
 
 | File | Purpose |
@@ -173,5 +203,6 @@ plans = "plans.json"      # goal text -> task manifest
 | `loopn/verify.py` | Change-set checks and the test run |
 | `loopn/publish.py` | Deterministic commit, push, pull request |
 | `loopn/github.py`, `loopn/ci.py` | REST client and check evaluation |
-| `loopn/adapters/` | Adapter result type and the mock adapter |
+| `loopn/adapters/` | Adapter result type, the mock adapter, the Claude Code adapter |
+| `loopn/sandbox.py` | bubblewrap runner, Landlock network rule, plain runner |
 | `loopn/fakegithub.py` | Fake GitHub server used by the tests |
