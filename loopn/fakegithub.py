@@ -62,6 +62,7 @@ class FakeGitHub:
             def do_PATCH(self):
                 self._handle("PATCH")
 
+        ThreadingHTTPServer.request_queue_size = 128     # a busy CI machine reset connections at the default of 5
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = "http://127.0.0.1:%d" % self.server.server_address[1]
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)

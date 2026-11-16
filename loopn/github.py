@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -25,10 +26,11 @@ def _pr(value):
 
 
 class GitHub:
-    def __init__(self, api_url="https://api.github.com", token_provider=lambda: "", timeout=30):
+    def __init__(self, api_url="https://api.github.com", token_provider=lambda: "", timeout=30, retry_delay=0.5):
         self.api = api_url.rstrip("/")
         self.token_provider = token_provider
         self.timeout = timeout
+        self.retry_delay = retry_delay
         self.opener = urllib.request.build_opener(_NoRedirect)
 
     def _request(self, method, path, body=None):
@@ -42,13 +44,23 @@ class GitHub:
             data = json.dumps(body).encode("utf-8")
             headers["Content-Type"] = "application/json"
         request = urllib.request.Request(self.api + path, data=data, headers=headers, method=method)
-        try:
-            with self.opener.open(request, timeout=self.timeout) as response:
-                return json.loads(response.read().decode("utf-8") or "null")
-        except urllib.error.HTTPError as exc:
-            raise GitHubError(exc.code, exc.read().decode("utf-8", "replace")[:200]) from None
-        except (urllib.error.URLError, OSError, ValueError) as exc:
-            raise GitHubError("network", type(exc).__name__) from None
+        # Only a read is repeated. A write is never sent twice here: publishing and merging reconcile
+        # with GitHub after an uncertain answer instead.
+        tries = 3 if method == "GET" else 1
+        for attempt in range(1, tries + 1):
+            try:
+                with self.opener.open(request, timeout=self.timeout) as response:
+                    return json.loads(response.read().decode("utf-8") or "null")
+            except urllib.error.HTTPError as exc:
+                if attempt < tries and exc.code in (500, 502, 503, 504):
+                    time.sleep(self.retry_delay * attempt)
+                    continue
+                raise GitHubError(exc.code, exc.read().decode("utf-8", "replace")[:200]) from None
+            except (urllib.error.URLError, OSError, ValueError) as exc:
+                if attempt < tries:
+                    time.sleep(self.retry_delay * attempt)
+                    continue
+                raise GitHubError("network", type(exc).__name__) from None
 
     def find_pr(self, repository, branch):
         """The pull request whose head is this branch of this repository, or None."""
