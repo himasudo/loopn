@@ -364,7 +364,7 @@ kind = "mock"
 plans = "plans.json"      # goal text -> task manifest
 ```
 
-With Claude Code on your own subscription login, in the sandbox:
+With Claude Code on your own subscription login, in the sandbox. Run Loopn as an ordinary user: Claude Code refuses `--permission-mode bypassPermissions` as root.
 
 ```toml
 [agents.claude]

@@ -14,7 +14,7 @@ from loopn.tester import AgentTester, check_hidden
 from loopn.sandbox import BwrapRunner, PlainRunner, SandboxUnavailable
 from loopn.store import validate_manifest, validate_policy
 
-from support import MUL, PipelineCase
+from support import CLAUDE_NOT_LOGGED_IN, MUL, PipelineCase
 
 STUB = Path(__file__).resolve().parent / "fake_claude" / "claude"
 try:
@@ -121,6 +121,12 @@ class Classification(unittest.TestCase):
     def test_success_mentioning_a_limit_is_still_success(self):
         output = '{"type":"result","is_error":false,"result":"implemented the rate limit and login page"}'
         self.assertEqual(classify(0, output).status, "ok")
+
+    def test_what_a_signed_out_cli_printed_is_an_expired_login(self):
+        """Captured from claude 2.1.326. The result says `success` and `is_error` is true; only the latter counts."""
+        self.assertTrue(parse_result(CLAUDE_NOT_LOGGED_IN)["is_error"])
+        self.assertEqual(classify(1, CLAUDE_NOT_LOGGED_IN).status, "auth_expired")
+        self.assertEqual(classify(0, CLAUDE_NOT_LOGGED_IN).status, "auth_expired")      # even if the exit code were 0
 
     def test_error_without_a_result_object(self):
         self.assertEqual(classify(1, "Error: 401 Unauthorized").status, "auth_expired")

@@ -17,6 +17,8 @@ from loopn.adapters.claude import ClaudeAdapter
 from loopn.adapters.codex import CodexAdapter
 from loopn.sandbox import BwrapRunner, PlainRunner, SandboxUnavailable
 
+from support import CLAUDE_NOT_LOGGED_IN
+
 STUB_CLAUDE = Path(__file__).resolve().parent / "fake_claude" / "claude"
 STUB_CODEX = Path(__file__).resolve().parent / "fake_codex" / "codex"
 try:
@@ -59,6 +61,12 @@ class NormalizeClaude(unittest.TestCase):
         self.assertEqual(pairs([line(type="result", is_error=True, num_turns=1)]), [("error", "failed · 1 turns")])
         found = pairs([line(type="system", subtype="api_retry", attempt=2, error="overloaded")])
         self.assertEqual(found, [("note", "API retry 2: overloaded")])
+
+    def test_what_a_signed_out_cli_printed(self):
+        """Captured from claude 2.1.326: no tool use, the message is an API error and the result says failed."""
+        found = pairs(CLAUDE_NOT_LOGGED_IN.splitlines())
+        self.assertEqual(found, [("note", "claude started \u00b7 claude-opus-5-5"),
+                                 ("say", "Not logged in \u00b7 Please run /login"), ("error", "failed \u00b7 1 turns, 0 s")])
 
     def test_long_text_is_cut(self):
         found = live.normalize(line(type="assistant", message={"content": [{"type": "text", "text": "x" * 5000}]}))

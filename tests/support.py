@@ -33,6 +33,21 @@ class CalcTests(unittest.TestCase):
             self.assertEqual(calc.mul(2, 3), 6)
 """
 MUL = CALC + "\n\ndef mul(a, b):\n    return a * b\n"
+
+# What claude 2.1.326 printed in stream-json mode with no login, shortened (same lines and values, without the long
+# lists of tools, skills and usage counters). `subtype` is "success" although `is_error` is true.
+CLAUDE_NOT_LOGGED_IN = "\n".join(json.dumps(item, ensure_ascii=False) for item in [
+    {"type": "system", "subtype": "init", "cwd": "/tmp/cc-home", "session_id": "c621fdc9", "tools": ["Bash", "Edit", "Read"],
+     "mcp_servers": [], "model": "claude-opus-5-5", "permissionMode": "default", "apiKeySource": "none",
+     "claude_code_version": "2.1.326", "output_style": "default"},
+    {"type": "assistant", "message": {"id": "4e2cbec3", "model": "<synthetic>", "role": "assistant", "type": "message",
+                                      "stop_reason": "stop_sequence", "usage": {"input_tokens": 0, "output_tokens": 0},
+                                      "content": [{"type": "text", "text": "Not logged in \u00b7 Please run /login"}]},
+     "parent_tool_use_id": None, "session_id": "c621fdc9", "error": "authentication_failed", "is_api_error_message": True},
+    {"type": "result", "subtype": "success", "is_error": True, "api_error_status": None, "duration_ms": 130,
+     "duration_api_ms": 0, "num_turns": 1, "result": "Not logged in \u00b7 Please run /login", "stop_reason": "stop_sequence",
+     "terminal_reason": "api_error", "session_id": "c621fdc9", "total_cost_usd": 0,
+     "usage": {"input_tokens": 0, "output_tokens": 0}, "permission_denials": []}])
 BROKEN = "def add(a, b):\n    return a - b\n"
 TEST_COMMAND = ["python3", "-m", "unittest", "discover", "-s", "tests", "-q"]
 
