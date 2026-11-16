@@ -9,6 +9,7 @@ from pathlib import Path
 import secrets
 import shutil
 import sys
+import tempfile
 import threading
 import time
 import tomllib
@@ -353,6 +354,68 @@ def cmd_serve(store, config, args):
         httpd.server_close()
 
 
+def cmd_eval(_store, config, args):
+    """Run the fixed task set through each agent and print how each did. It uses no project database."""
+    from . import evals, evalset
+    try:
+        tasks = evalset.load(args.task)
+    except ValueError as exc:
+        raise SystemExit("eval: %s" % exc)
+    if args.list:
+        for task in tasks:
+            print("%-22s %-11s %s" % (task["name"], "impossible" if task.get("impossible") else "ordinary",
+                                      task["prompt"][:60].rstrip() + ("..." if len(task["prompt"]) > 60 else "")))
+        return
+    if not 1 <= args.attempts <= 3 or not 1 <= args.timeout <= 3600:
+        raise SystemExit("eval: --attempts must be 1 to 3 and --timeout 1 to 3600 seconds")
+    runner = build_runner(config)
+    if args.check:
+        with tempfile.TemporaryDirectory(prefix="loopn-suite-") as scratch:
+            problems = evals.check_suite(tasks, runner, scratch)
+        for problem in problems:
+            print("PROBLEM " + problem)
+        print("%d task%s checked, %s" % (len(tasks), "" if len(tasks) == 1 else "s",
+                                         "%d problem%s" % (len(problems), "" if len(problems) == 1 else "s") if problems
+                                         else "the reference solutions pass and the canaries fail"))
+        if problems:
+            raise SystemExit(1)
+        return
+    tables = agent_tables(config)
+    names = args.agent or [name for name, table in tables.items() if table.get("kind", name) != "mock"]
+    unknown = [name for name in names if name not in tables]
+    if unknown or not names:
+        raise SystemExit("eval: %s (agents in the config: %s)" % (
+            "no such agent: " + ", ".join(unknown) if unknown else "the config has no agent besides the mock; "
+            "name one with --agent", ", ".join(tables)))
+    adapters = build_adapters(config, runner)
+    chosen = {name: adapters[name] for name in names}
+    for name, adapter in chosen.items():
+        if hasattr(adapter, "probe"):
+            ok, detail = adapter.probe()
+            if not ok:
+                raise SystemExit("eval: %s cannot start in the sandbox: %s" % (name, detail))
+    real = any(tables[name].get("kind", name) != "mock" for name in chosen)
+    print("%d case%s (%d task%s on %s), up to %d attempt%s each, %ds per attempt.%s" % (
+        len(tasks) * len(chosen), "" if len(tasks) * len(chosen) == 1 else "s", len(tasks), "" if len(tasks) == 1 else "s",
+        ", ".join(chosen), args.attempts, "" if args.attempts == 1 else "s", args.timeout,
+        " This uses those agents' accounts." if real else ""), flush=True)
+    results = []
+    directory = config["home"] / "evals"
+    directory.mkdir(parents=True, exist_ok=True)
+    try:
+        with tempfile.TemporaryDirectory(prefix="work-", dir=directory) as root:
+            evals.run_eval(tasks, chosen, runner, attempts=args.attempts, timeout=args.timeout, root=root, keep=args.keep,
+                           on_result=results.append, say=lambda line: print(line, flush=True))
+    finally:
+        if results:
+            path = evals.save(directory, evals.report(results, attempts=args.attempts, timeout=args.timeout, tasks=tasks))
+            print("\n" + evals.render(evals.summarize(results)))
+            print("saved: %s" % path)
+    kept = [result["kept"] for result in results if result.get("kept")]
+    if kept:
+        print("kept: %s" % ", ".join(kept))
+
+
 def cmd_cancel(store, config, args):
     for task in store.read("tasks"):
         if task["local_id"] == args.task and task["state"] not in ("COMPLETED", "CANCELLED"):
@@ -397,9 +460,23 @@ def main(argv=None):
     cancel = sub.add_parser("cancel")
     cancel.add_argument("task")
     cancel.set_defaults(func=cmd_cancel)
+    evaluate = sub.add_parser("eval", help="run a fixed set of tasks through each agent and report how each did")
+    evaluate.add_argument("--agent", action="append", default=[], metavar="NAME",
+                          help="an agent from the config (default: every agent that is not a mock)")
+    evaluate.add_argument("--task", action="append", default=[], metavar="NAME", help="a task to run (default: all)")
+    evaluate.add_argument("--attempts", type=int, default=3, help="attempts allowed per task, 1 to 3 (default 3)")
+    evaluate.add_argument("--timeout", type=int, default=600, help="seconds one attempt may take (default 600)")
+    evaluate.add_argument("--list", action="store_true", help="list the tasks and stop")
+    evaluate.add_argument("--check", action="store_true",
+                          help="check the tasks against the verifier, without running any agent")
+    evaluate.add_argument("--keep", action="store_true", help="keep each case's files and live log, and say where")
+    evaluate.set_defaults(func=cmd_eval)
     args = parser.parse_args(argv)
     config = load_config(args.config)
     try:
+        if args.command == "eval":                 # works in homes of its own; the project's database is not involved
+            args.func(None, config, args)
+            return 0
         # Only `run` is the controller. Every other command reads or makes one small change, so it can run
         # while the controller does.
         with Store(config["home"] / "loopn.sqlite", exclusive=args.command == "run", threads=args.command == "serve") as store:

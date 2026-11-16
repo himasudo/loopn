@@ -11,10 +11,9 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 import unittest
 
-from loopn import Store, live
+from loopn import Store
 from loopn.server import allowed_host, make_server
 
 from support import REPO_ROOT, CliCase
@@ -517,7 +516,7 @@ class Concurrency(ServerCase):
         goal, phase = self.plan("add mul", names=("a", "b", "c"))
         self.approve(phase)
         self.put_live("attempt-" + "a" * 32 + ".jsonl", *[("say", str(n)) for n in range(50)])
-        failures, done = [], threading.Event()
+        failures = []
 
         def reader(path):
             for _ in range(40):

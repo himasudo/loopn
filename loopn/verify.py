@@ -101,7 +101,9 @@ def apply_edits(root, edits):
         target.write_text(text.replace(edit["old"], edit["new"]))
 
 
-def _exit_code(repo, runner, sha, files, policy, timeout, scratch, edits=()):
+def exit_code(repo, runner, sha, files, policy, timeout, scratch, edits=()):
+    """Exit status of the project's test command on `sha` with `edits` applied and `files` written over it.
+    `scratch` must exist. 124 means the tests timed out."""
     work = Path(tempfile.mkdtemp(prefix="accept-", dir=scratch))
     try:
         checkout = work / "tree"
@@ -117,7 +119,7 @@ def _exit_code(repo, runner, sha, files, policy, timeout, scratch, edits=()):
 def fails_on_base(repo, runner, *, base_sha, tests, policy, timeout, scratch):
     """None when the tests fail on the base commit, as acceptance tests for new work must."""
     Path(scratch).mkdir(parents=True, exist_ok=True)
-    code = _exit_code(repo, runner, base_sha, tests, policy, timeout, scratch)
+    code = exit_code(repo, runner, base_sha, tests, policy, timeout, scratch)
     if code == 124:
         return "acceptance tests timed out on the base commit"
     if code == 0:
@@ -139,12 +141,12 @@ def check_tests(repo, runner, *, base_sha, hidden, policy, timeout, scratch):
         return reason
     args = (policy, timeout, scratch, hidden["reference"])
     try:
-        code = _exit_code(repo, runner, base_sha, tests, *args)
+        code = exit_code(repo, runner, base_sha, tests, *args)
         if code == 124:
             return "the tests timed out against the reference solution"
         if code != 0:
             return "the tests fail against your reference solution (exit %d): they are wrong or it is" % code
-        code = _exit_code(repo, runner, base_sha, {**tests, **hidden["canary"]}, *args)
+        code = exit_code(repo, runner, base_sha, {**tests, **hidden["canary"]}, *args)
     except ValueError as exc:
         return "the reference solution does not apply: %s" % exc
     if code == 124:
@@ -170,13 +172,13 @@ def acceptance(repo, runner, *, base_sha, tree_sha, hidden, policy, timeout, scr
                            scratch=scratch)
     if reason:
         return reason
-    code = _exit_code(repo, runner, tree_sha, tests, *args)
+    code = exit_code(repo, runner, tree_sha, tests, *args)
     if code == 124:
         return "acceptance tests timed out"
     if code != 0:
         checks = "; ".join(hidden.get("behaviors") or [])
         return "acceptance tests failed (exit %d)%s" % (code, "; they check: " + checks if checks else "")
-    code = _exit_code(repo, runner, tree_sha, {**tests, **hidden["canary"]}, *args)
+    code = exit_code(repo, runner, tree_sha, {**tests, **hidden["canary"]}, *args)
     if code == 124:
         return "canary timed out"
     if code == 0:
