@@ -283,7 +283,7 @@ class OutcomeTests(StoreCase):
     def test_a_merge_and_every_rejection_of_the_work_count(self):
         self.attempt("claude", None)
         for reason in ("verification: tests failed (exit 1)", "CI on 0123456789ab: lint failed",
-                       "agent timeout after 600s", "workspace rejected: symlink not allowed: src/x",
+                       "agent timeout after 600s", "workspace rejected: unsupported file type: src/x",
                        "verification: no changes"):
             self.attempt("claude", reason)
         self.assertEqual(self.store.agent_outcomes(), {"claude": {"judged": 6, "merged": 1}})

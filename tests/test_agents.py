@@ -411,6 +411,20 @@ class LearningFromOutcomes(FleetCase):
             ("strong", "outcomes: strong, 2 of 2 judged attempts merged; best record"),
             ("strong", "outcomes: strong, 3 of 3 judged attempts merged; best record")])
 
+    def test_each_way_the_pipeline_rejects_the_work_is_counted(self):
+        """The store recognises rejections by their wording, so this drives the real pipeline into each one."""
+        self.approve([("agent", []), ("workspace", []), ("verification", []), ("ci", [])], max_attempts=1)
+        solo = Agent("solo", {"agent": [{"status": "failed", "detail": "gave up"}],
+                              "workspace": [{"files": {'src/a"b.py': "x = 1\n"}}],
+                              "verification": [{"files": {}}],
+                              "ci": [{"files": {"src/ci.py": "x = 1\n"}}]})
+        self.run_with_ci(self.fleet_pipeline([solo]), conclusion="failure")
+        reasons = {task["local_id"]: task["reason"] for task in self.store.read("tasks")}
+        for name, start in (("agent", "agent failed"), ("workspace", "workspace rejected: "),
+                            ("verification", "verification: "), ("ci", "CI on ")):
+            self.assertTrue(reasons[name].startswith(start), reasons)
+        self.assertEqual(self.store.agent_outcomes(), {"solo": {"judged": 4, "merged": 0}})
+
     def test_without_the_strategy_the_first_agent_in_the_order_gets_every_first_attempt(self):
         self.approve(self.tasks, max_attempts=3)
         self.assertEqual(self.run_with_ci(self.fleet_pipeline(self.agents())), IDLE)
