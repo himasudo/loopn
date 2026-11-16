@@ -21,7 +21,7 @@ import os
 from pathlib import Path
 import shutil
 
-from . import ci
+from . import ci, live
 from .adapters.base import ADAPTER_UNAVAILABLE, OK
 from .agents import AgentsUnavailable, Fleet
 from .github import GitHubError
@@ -59,12 +59,17 @@ class Pipeline:
         # checkout found here was left by a controller that died.
         for leftover in ("verify", "plan", "tester"):
             shutil.rmtree(self.home / leftover, ignore_errors=True)
+        live.prune(self.home / "live")
 
     def repo(self, project_id):
         return Repo(self.home / "repos" / (project_id + ".git"), token=self.git_token)
 
     def workspace(self, attempt_id):
         return self.home / "work" / attempt_id
+
+    def live_file(self, kind, ident):
+        """Where what an agent does is copied for `loopn serve` while it works (kind: plan, tests, attempt)."""
+        return self.home / "live" / ("%s-%s.jsonl" % (kind, ident))
 
     def tick(self):
         """Move one goal or one attempt as far as it can go. Returns idle, progress or waiting."""
@@ -165,7 +170,8 @@ class Pipeline:
         try:
             repo.export(repo.fetch(policy["remote"], policy["base"]), work)
             try:
-                manifest = self.planner.plan(goal["text"], work, policy=policy)
+                with live.tee(self.live_file("plan", goal["id"]), "planner"):
+                    manifest = self.planner.plan(goal["text"], work, policy=policy)
                 crash_point("after_plan")
                 store.plan_goal(goal["id"], manifest)
             except AgentsUnavailable:
@@ -199,8 +205,9 @@ class Pipeline:
             refused = None
             for _ in range(2):          # one retry, told why the first answer was refused
                 try:
-                    hidden = self.tester.write(ctx["local_id"], ctx["acceptance"], work, policy, refused,
-                                               avoid=implementer)
+                    with live.tee(self.live_file("tests", ctx["task_id"]), "tester"):
+                        hidden = self.tester.write(ctx["local_id"], ctx["acceptance"], work, policy, refused,
+                                                   avoid=implementer)
                     check_hidden(hidden, existing, settings)
                     refused = check_tests(repo, self.runner, base_sha=base, hidden=hidden, policy=policy,
                                           timeout=ctx["limits"]["runtime_seconds"], scratch=self.home / "verify")
@@ -249,8 +256,9 @@ class Pipeline:
                 feedback = store.last_failure(ctx["task_id"])
                 if feedback and feedback["base_sha"] and feedback["tree_sha"]:
                     feedback["diff"] = repo.diff(feedback["base_sha"], feedback["tree_sha"])
-                result = adapter.run(work, task_id=ctx["local_id"], attempt=ctx["n"], prompt=ctx["acceptance"],
-                                     timeout=ctx["limits"]["runtime_seconds"], feedback=feedback)
+                with live.tee(self.live_file("attempt", attempt_id), ctx["adapter"]):
+                    result = adapter.run(work, task_id=ctx["local_id"], attempt=ctx["n"], prompt=ctx["acceptance"],
+                                         timeout=ctx["limits"]["runtime_seconds"], feedback=feedback)
                 crash_point("after_agent")
                 if result.status in ADAPTER_UNAVAILABLE:
                     # Not the task's fault: mark the agent down and route the same attempt again.

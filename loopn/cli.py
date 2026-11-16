@@ -6,8 +6,10 @@ import getpass
 import json
 import os
 from pathlib import Path
+import secrets
 import shutil
 import sys
+import threading
 import time
 import tomllib
 
@@ -64,7 +66,8 @@ def build_adapters(config, runner):
             adapters[name] = MockAdapter(script)
         elif kind == "claude":
             adapters[name] = ClaudeAdapter(runner, binary=table.get("binary", "~/.local/bin/claude"),
-                                           config_dir=table.get("config_dir", "~/.claude"), model=table.get("model"))
+                                           config_dir=table.get("config_dir", "~/.claude"), model=table.get("model"),
+                                           stream=table.get("stream", True))
         elif kind == "codex":
             adapters[name] = CodexAdapter(runner, binary=table.get("binary") or shutil.which("codex") or "~/.local/bin/codex",
                                           config_dir=table.get("config_dir", "~/.codex"), model=table.get("model"),
@@ -74,20 +77,18 @@ def build_adapters(config, runner):
     return adapters
 
 
-def build_pipeline(store, config):
+def build_runner(config):
     tables = agent_tables(config)
     real = any(table.get("kind", name) != "mock" for name, table in tables.items())
     # A real agent always runs in the sandbox. The mock needs none unless one is asked for.
     sandbox = config.get("sandbox", {}).get("kind", "bwrap" if real else "plain")
     if sandbox not in ("bwrap", "plain") or (real and sandbox != "bwrap"):
         raise SystemExit("sandbox must be 'bwrap' for a real agent")
-    runner = BwrapRunner() if sandbox == "bwrap" else PlainRunner()
-    adapters = build_adapters(config, runner)
-    github = config.get("github", {})
-    api = github.get("api_url", "https://api.github.com")
-    token_env = github.get("token_env", "GITHUB_TOKEN")
-    # Merging can use its own token, so the token that pushes branches need not be able to merge.
-    merge_env = github.get("merge_token_env", token_env)
+    return BwrapRunner() if sandbox == "bwrap" else PlainRunner()
+
+
+def build_fleet(store, config, adapters):
+    """(fleet, planner, tester) from [routing], [planner] and [tester]. Raises SystemExit on a config mistake."""
     routing = config.get("routing", {})
 
     def team(section):
@@ -126,6 +127,18 @@ def build_pipeline(store, config):
         planner = fleet.planner()
     if "tester" in config and tester is None:
         tester = fleet.tester()
+    return fleet, planner, tester
+
+
+def build_pipeline(store, config):
+    runner = build_runner(config)
+    adapters = build_adapters(config, runner)
+    github = config.get("github", {})
+    api = github.get("api_url", "https://api.github.com")
+    token_env = github.get("token_env", "GITHUB_TOKEN")
+    # Merging can use its own token, so the token that pushes branches need not be able to merge.
+    merge_env = github.get("merge_token_env", token_env)
+    fleet, planner, tester = build_fleet(store, config, adapters)
     if acceptance_settings(config["policy"])["hidden_tests"] and tester is None:
         raise SystemExit("policy.acceptance.hidden_tests is on, so the config needs a [tester] table")
     token = lambda: os.environ.get(token_env, "")
@@ -181,8 +194,33 @@ def _pending(store):
     return bool(attempts or goals), waiting or (bool(store.agents_down()) and any(g["state"] == "QUEUED" for g in goals))
 
 
+def _beat(path, owner, stop):
+    """Say every few seconds that a controller is running, for `loopn serve`. It has its own connection:
+    a store belongs to the thread that opened it. Failing to say so never stops the controller."""
+    try:
+        with Store(path, exclusive=False) as store:
+            while True:
+                store.note_controller(owner)
+                if stop.wait(3):
+                    store.controller_stopped()
+                    return
+    except Exception:
+        return
+
+
 def cmd_run(store, config, args):
     pipeline = build_pipeline(store, config)
+    stop = threading.Event()
+    beat = threading.Thread(target=_beat, args=(store.path, pipeline.owner, stop), daemon=True)
+    beat.start()
+    try:
+        _run(store, pipeline, args)
+    finally:
+        stop.set()
+        beat.join(timeout=5)
+
+
+def _run(store, pipeline, args):
     last, failures = None, 0
     while True:
         try:
@@ -261,9 +299,10 @@ def cmd_tests(store, config, args):
 
 def cmd_agents(store, config, args):
     """Say whether each configured agent starts inside the sandbox, and which are cooling down. No model call."""
-    pipeline = build_pipeline(store, config)
+    adapters = build_adapters(config, build_runner(config))
+    build_fleet(store, config, adapters)               # checks [routing], [planner] and [tester] against the agents
     down = store.agents_down()
-    for name, adapter in pipeline.adapters.items():
+    for name, adapter in adapters.items():
         if hasattr(adapter, "probe"):
             ok, detail = adapter.probe()
             print("%-10s %s: %s" % (name, "starts in the sandbox" if ok else "CANNOT START in the sandbox", detail))
@@ -271,6 +310,47 @@ def cmd_agents(store, config, args):
             print("%-10s scripted" % name)
         if name in down:
             print("%-10s unavailable: %s" % (name, _cooldown(store, down[name])))
+
+
+def cmd_serve(store, config, args):
+    from . import server
+    section = config.get("serve", {})
+    host = args.host or section.get("host", "127.0.0.1")
+    port = args.port if args.port is not None else int(section.get("port", 8470))
+    token_env = section.get("token_env", "LOOPN_SERVE_TOKEN")
+    token = os.environ.get(token_env, "")
+    loopback = server.is_loopback(host)
+    if not token and not loopback:
+        raise SystemExit("serve: listening on %s needs an access token you choose; set $%s (at least %d characters)"
+                         % (host, token_env, server.MIN_TOKEN))
+    if token and len(token) < server.MIN_TOKEN:
+        raise SystemExit("serve: $%s must be at least %d characters" % (token_env, server.MIN_TOKEN))
+    generated = not token
+    token = token or secrets.token_urlsafe(24)
+    github = config.get("github", {})
+    default_api = github.get("api_url", "https://api.github.com").rstrip("/") == "https://api.github.com"
+    web_url = github.get("web_url") or ("https://github.com" if default_api else None)
+    agents = [{"name": name, "kind": table.get("kind", name), "model": table.get("model")}
+              for name, table in agent_tables(config).items()]
+    try:
+        httpd = server.make_server(store, config["home"], repository=config["project"]["repository"], host=host, port=port,
+                                   token=token, agents=agents, hosts=[*section.get("allow_hosts", []), *args.allow_host],
+                                   web_url=web_url)
+    except (OSError, ValueError) as exc:
+        raise SystemExit("serve: %s" % exc)
+    address, bound = httpd.server_address[:2]
+    url = "http://%s:%d/" % ("[%s]" % address if ":" in address else address, bound)
+    print("loopn serve: " + url + ("#token=" + token if generated else ""), flush=True)
+    if generated:
+        print("  This token is new for this run. Set $%s to keep one." % token_env, flush=True)
+    if not loopback:
+        print("  Traffic is not encrypted. Prefer an SSH tunnel or a TLS proxy.", flush=True)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        httpd.server_close()
 
 
 def cmd_cancel(store, config, args):
@@ -304,6 +384,12 @@ def main(argv=None):
     run.add_argument("--follow", action="store_true", help="print a line whenever something changes")
     run.set_defaults(func=cmd_run)
     sub.add_parser("status").set_defaults(func=cmd_status)
+    serve = sub.add_parser("serve", help="show goals, tasks and live agent output in a browser")
+    serve.add_argument("--host", help="address to listen on (default 127.0.0.1)")
+    serve.add_argument("--port", type=int, help="port (default 8470)")
+    serve.add_argument("--allow-host", action="append", default=[], metavar="NAME",
+                       help="a host name the page may be opened by, besides localhost and addresses")
+    serve.set_defaults(func=cmd_serve)
     sub.add_parser("agents", help="check that each configured agent starts in the sandbox; show cooldowns").set_defaults(func=cmd_agents)
     tests = sub.add_parser("tests", help="print a task's stored acceptance tests")
     tests.add_argument("task")
@@ -314,7 +400,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
     config = load_config(args.config)
     try:
-        with Store(config["home"] / "loopn.sqlite") as store:
+        # Only `run` is the controller. Every other command reads or makes one small change, so it can run
+        # while the controller does.
+        with Store(config["home"] / "loopn.sqlite", exclusive=args.command == "run", threads=args.command == "serve") as store:
             args.func(store, config, args)
     except (Conflict, ValueError) as exc:
         print("error: %s" % exc, file=sys.stderr)

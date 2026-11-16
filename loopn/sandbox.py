@@ -20,6 +20,10 @@ import resource
 import shutil
 import signal
 import subprocess
+import threading
+import time
+
+from . import live
 
 WORK = "/work"
 HOME = "/home/agent"
@@ -29,22 +33,80 @@ class SandboxUnavailable(RuntimeError):
     pass
 
 
-def _communicate(proc, data, timeout, capture):
+def _communicate(proc, data, timeout, capture, sink=None):
+    """Feed stdin, read the output while the command runs, and return (exit_code, output_tail).
+
+    `sink`, when given, gets every chunk of output as it arrives (the live view). It is display only:
+    if it fails, the run goes on without it. 124 means the command did not finish in time.
+    """
+    tail = bytearray()
+
+    def pump():
+        nonlocal sink
+        while True:
+            chunk = proc.stdout.read1(65536)
+            if not chunk:
+                return
+            tail.extend(chunk)
+            if len(tail) > 2 * capture:
+                del tail[:len(tail) - capture]
+            if sink is not None:
+                try:
+                    sink.write(chunk)
+                except Exception:
+                    sink = None
+
+    def feed():
+        try:
+            proc.stdin.write(data)
+        except OSError:
+            pass
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+
+    reader = threading.Thread(target=pump, daemon=True)
+    reader.start()
+    writer = None
+    if data is not None:
+        writer = threading.Thread(target=feed, daemon=True)
+        writer.start()
+    timed_out = False
+    deadline = time.monotonic() + timeout
     try:
-        out, _ = proc.communicate(data, timeout=timeout)
-        code = proc.returncode
-    except subprocess.TimeoutExpired:
-        code, out = 124, b"timed out"
+        reader.join(timeout)                       # the output ends when everything holding the pipe has gone
+        if reader.is_alive():
+            timed_out = True
+        else:
+            try:
+                proc.wait(max(deadline - time.monotonic(), 0.001))
+            except subprocess.TimeoutExpired:
+                timed_out = True
     finally:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
         proc.wait()
-        for stream in (proc.stdin, proc.stdout):
-            if stream is not None and not stream.closed:
-                stream.close()
-    return code, out.decode("utf-8", "replace")[-capture:]
+        reader.join(5)
+        if writer is not None:
+            writer.join(5)
+        if not reader.is_alive():                  # a process that left the group may still hold the pipe
+            for stream in (proc.stdin, proc.stdout):
+                if stream is not None and not stream.closed:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
+        if sink is not None:
+            try:
+                sink.close()
+            except Exception:
+                pass
+    if timed_out:
+        return 124, "timed out"
+    return proc.returncode, bytes(tail).decode("utf-8", "replace")[-capture:]
 
 
 class PlainRunner:
@@ -58,7 +120,7 @@ class PlainRunner:
         proc = subprocess.Popen(argv, cwd=str(cwd), env=full,
                                 stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
-        return _communicate(proc, stdin.encode() if stdin is not None else None, timeout, capture)
+        return _communicate(proc, stdin.encode() if stdin is not None else None, timeout, capture, live.sink())
 
 
 # Runs inside the sandbox just before the real command: allow outbound TCP only to the listed ports.
@@ -159,7 +221,7 @@ class BwrapRunner:
                                 stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 start_new_session=True, preexec_fn=_limits)
-        return _communicate(proc, stdin.encode() if stdin is not None else None, timeout, capture)
+        return _communicate(proc, stdin.encode() if stdin is not None else None, timeout, capture, live.sink())
 
 
 def best_runner():

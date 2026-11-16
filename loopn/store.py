@@ -252,9 +252,16 @@ AUTONOMY_PRINCIPAL = "loopn:autonomy"
 
 
 class Store:
-    """Exclusive SQLite writer. A second process on the same file is refused."""
+    """The SQLite state. The controller opens it exclusively: a second controller on the same file is refused.
 
-    def __init__(self, path, *, clock=time.time):
+    Other commands open it with exclusive=False. Every change they make is one transaction, so they can
+    run while the controller does; only the controller assumes nothing else is running.
+
+    `threads=True` lets several threads share one store (the status server does). The caller then has to
+    take turns: a connection must not be used by two threads at once.
+    """
+
+    def __init__(self, path, *, clock=time.time, exclusive=True, threads=False):
         self.path = Path(path).expanduser().absolute()
         self.clock = clock
         self.db = None
@@ -262,16 +269,17 @@ class Store:
         if self.path.is_symlink():
             raise Conflict("database path must not be symlink")
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        lock_path = self.path.with_name(self.path.name + ".lock")
-        self.lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
         try:
-            info = os.fstat(self.lock_fd)
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-                raise Conflict("unsafe lock file")
-            try:
-                fcntl.flock(self.lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError as exc:
-                raise BusyController("controller already running") from exc
+            if exclusive:
+                lock_path = self.path.with_name(self.path.name + ".lock")
+                self.lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
+                info = os.fstat(self.lock_fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                    raise Conflict("unsafe lock file")
+                try:
+                    fcntl.flock(self.lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError as exc:
+                    raise BusyController("controller already running") from exc
             try:
                 db_info = os.stat(self.path, follow_symlinks=False)
             except FileNotFoundError:
@@ -283,7 +291,7 @@ class Store:
                     raise Conflict("unsafe database permissions or file type")
             old_umask = os.umask(0o077)
             try:
-                self.db = sqlite3.connect(self.path, isolation_level=None, timeout=5)
+                self.db = sqlite3.connect(self.path, isolation_level=None, timeout=5, check_same_thread=not threads)
             finally:
                 os.umask(old_umask)
             self.db.row_factory = sqlite3.Row
@@ -808,6 +816,23 @@ class Store:
             return None
         return {"tests": json.loads(row["tests"]), "canary": json.loads(row["canary"]),
                 "behaviors": json.loads(row["behaviors"])}
+
+    # ---- the controller: is one running? -----------------------------------------------------
+
+    def note_controller(self, owner):
+        """Record that a controller is running. `loopn serve` shows it; nothing else reads it."""
+        with self.tx() as cursor:
+            cursor.execute("INSERT OR REPLACE INTO settings VALUES('controller',?)",
+                           (encode({"owner": owner, "pid": os.getpid(), "at": self.clock()}),))
+
+    def controller_stopped(self):
+        with self.tx() as cursor:
+            cursor.execute("DELETE FROM settings WHERE k='controller'")
+
+    def controller(self):
+        """{owner, pid, at} of the controller that last called note_controller, or None."""
+        row = self.db.execute("SELECT v FROM settings WHERE k='controller'").fetchone()
+        return json.loads(row["v"]) if row else None
 
     def read(self, table):
         if table not in _TABLES:

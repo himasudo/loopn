@@ -1,0 +1,628 @@
+"""`loopn serve`: what the page may read, what it may change, and who may ask."""
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import select
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+from loopn import Store, live
+from loopn.server import allowed_host, make_server
+
+from support import REPO_ROOT, CliCase
+
+TOKEN = "t0ken-" + "x" * 20
+POLICY = {"remote": "/nowhere/calc.git", "base": "main", "test_command": ["true"], "required_checks": ["ci"],
+          "autonomy": {"level": "supervised"}}
+
+
+def manifest(names=("mul",), after=None, attempts=2):
+    after = after or {}
+    return {"scope": {"paths": ["src/**"]}, "limits": {"max_attempts": attempts, "runtime_seconds": 60},
+            "tasks": [{"id": name, "kind": "code", "depends_on": after.get(name, []), "acceptance": "implement " + name}
+                      for name in names]}
+
+
+class ServerCase(unittest.TestCase):
+    repository = "acme/calc"
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="loopn-serve-")
+        self.home = Path(self.temp.name) / "home"
+        self.now = [1000.0]
+        clock = lambda: self.now[0]
+        self.store = Store(self.home / "loopn.sqlite", clock=clock, exclusive=False)    # the test's own connection
+        shared = Store(self.home / "loopn.sqlite", clock=clock, exclusive=False, threads=True)
+        self.agents = [{"name": "claude", "kind": "claude", "model": None}, {"name": "codex", "kind": "codex", "model": "m"}]
+        self.server = make_server(shared, self.home, repository=self.repository, port=0, token=TOKEN, agents=self.agents,
+                                  web_url="https://github.com", hosts=["loopn.example"])
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.shared = shared
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.thread.join(10)
+        self.server.server_close()
+        self.shared.close()
+        self.store.close()
+        self.temp.cleanup()
+
+    # ---- helpers -------------------------------------------------------------------------------
+
+    def call(self, method, path, body=None, token=TOKEN, headers=None, raw=None):
+        sent = dict(headers or {})
+        if token:
+            sent.setdefault("Authorization", "Bearer " + token)
+        data = raw
+        if body is not None:
+            data = json.dumps(body).encode()
+            sent.setdefault("Content-Type", "application/json")
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            connection.request(method, path, body=data, headers=sent)
+            response = connection.getresponse()
+            payload = response.read()
+        finally:
+            connection.close()
+        kind = response.getheader("Content-Type", "")
+        return response.status, (json.loads(payload) if kind.startswith("application/json") else payload.decode()), response
+
+    def get(self, path, **kw):
+        return self.call("GET", path, **kw)
+
+    def post(self, path, body=None, **kw):
+        return self.call("POST", path, body={} if body is None else body, **kw)
+
+    def state(self):
+        status, body, _ = self.get("/api/state")
+        self.assertEqual(status, 200)
+        return body
+
+    def project(self, policy=None):
+        self.project_id = self.store.project("Calc", self.repository, policy or POLICY)
+        return self.project_id
+
+    def plan(self, text, names=("mul",), **kw):
+        """A goal with a plan that waits for the owner (the supervised flow)."""
+        goal = self.store.add_goal(self.project_id, text)
+        phase = self.store.plan_goal(goal, manifest(names, **kw))
+        self.store.set_goal(goal, "NEEDS_OWNER", "autonomy level is supervised")
+        return goal, phase
+
+    def approve(self, phase):
+        self.store.decide(self.store.request_approval(phase, "owner"), "owner", grant=True)
+
+    def phase_row(self, phase):
+        return next(p for p in self.store.read("phases") if p["id"] == phase)
+
+    def put_live(self, name, *events):
+        directory = self.home / "live"
+        directory.mkdir(exist_ok=True)
+        with open(directory / name, "a") as handle:
+            for kind, text in events:
+                handle.write(json.dumps({"at": 1.0, "k": kind, "x": text}) + "\n")
+
+
+class Access(ServerCase):
+    def test_the_page_needs_no_token_and_carries_no_data(self):
+        status, page, response = self.get("/", token=None)
+        self.assertEqual(status, 200)
+        self.assertTrue(response.getheader("Content-Type").startswith("text/html"))
+        self.assertNotIn("acme/calc", page)
+        nonce = re.search(r"Content-Security-Policy", str(response.msg)) and re.search(
+            r"script-src 'nonce-([\w-]+)'", response.getheader("Content-Security-Policy")).group(1)
+        self.assertIn('<script nonce="%s">' % nonce, page)
+        self.assertIn('<style nonce="%s">' % nonce, page)
+        self.assertNotIn("__NONCE__", page)
+        self.assertEqual(response.getheader("Cache-Control"), "no-store")
+        self.assertEqual(response.getheader("X-Content-Type-Options"), "nosniff")
+
+    def test_every_page_load_gets_its_own_nonce(self):
+        seen = {re.search(r"nonce-([\w-]+)", self.get("/", token=None)[2].getheader("Content-Security-Policy")).group(1)
+                for _ in range(3)}
+        self.assertEqual(len(seen), 3)
+
+    def test_the_policy_allows_nothing_but_this_page_and_its_own_api(self):
+        policy = self.get("/", token=None)[2].getheader("Content-Security-Policy")
+        for part in ("default-src 'none'", "connect-src 'self'", "frame-ancestors 'none'", "base-uri 'none'", "form-action 'none'"):
+            self.assertIn(part, policy)
+        self.assertNotIn("unsafe", policy)
+
+    def test_the_page_uses_nothing_the_policy_would_block_and_builds_no_markup_from_data(self):
+        page = self.get("/", token=None)[1]
+        self.assertNotRegex(page, r'\sstyle="')                         # inline style attributes are refused by the policy
+        self.assertNotRegex(page, r"""\son[a-z]+=["']""")               # so are inline event handlers
+        self.assertNotRegex(page, r"https?://(?!www\.w3\.org)")         # no external script, style, font or image
+        script = page[page.index("<script nonce"):]
+        for banned in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function"):
+            self.assertNotIn(banned, script)
+
+    def test_the_api_needs_the_token(self):
+        for token, headers in ((None, {}), ("wrong-token-wrong-token", {}), (TOKEN[:-1], {}), (TOKEN + "x", {}),
+                               (None, {"Authorization": "Basic " + TOKEN}), (None, {"Authorization": TOKEN}),
+                               (None, {"Authorization": "Bearer "})):
+            status, body, response = self.get("/api/state", token=token, headers=headers)
+            self.assertEqual(status, 401, (token, headers))
+            self.assertEqual(response.getheader("WWW-Authenticate"), "Bearer")
+            self.assertNotIn("goals", body)
+        self.assertEqual(self.get("/api/state")[0], 200)
+
+    def test_a_token_in_the_address_does_not_count(self):
+        self.assertEqual(self.get("/api/state?token=" + TOKEN, token=None)[0], 401)
+
+    def test_nothing_changes_without_the_token(self):
+        self.project()
+        phase = self.plan("goal")[1]
+        for path, body in (("/api/goals", {"text": "sneaky"}), ("/api/phases/%s/decision" % phase,
+                                                                  {"hash": self.phase_row(phase)["hash"], "approve": True})):
+            self.assertEqual(self.post(path, body, token=None)[0], 401)
+        self.assertEqual([g["text"] for g in self.store.read("goals")], ["goal"])
+        self.assertEqual(self.phase_row(phase)["state"], "AWAITING_APPROVAL")
+
+    def test_the_host_header_must_name_this_server(self):
+        for host, status in (("evil.example", 421), ("evil.example:8470", 421), ("localhost.evil.example", 421), ("", 421),
+                             ("user@localhost", 421), ("localhost:%d" % self.port, 200), ("127.0.0.1", 200),
+                             ("[::1]:8470", 200), ("10.1.2.3:8470", 200), ("LOCALHOST", 200), ("loopn.example", 200),
+                             ("Loopn.Example:9", 200)):
+            self.assertEqual(self.get("/", token=None, headers={"Host": host})[0], status, host)
+            self.assertEqual(self.get("/api/state", headers={"Host": host})[0], status, host)
+
+    def test_no_cross_origin_access_is_ever_granted(self):
+        for call in (lambda: self.get("/", token=None, headers={"Origin": "https://evil.example"}),
+                     lambda: self.get("/api/state", headers={"Origin": "https://evil.example"}),
+                     lambda: self.call("OPTIONS", "/api/goals", headers={"Origin": "https://evil.example",
+                                                                         "Access-Control-Request-Method": "POST"})):
+            response = call()[2]
+            self.assertFalse([h for h, _ in response.getheaders() if h.lower().startswith("access-control-")])
+        self.assertEqual(self.call("OPTIONS", "/api/goals")[0], 405)
+
+    def test_unknown_paths_and_methods(self):
+        self.assertEqual(self.get("/nothing", token=None)[0], 404)
+        self.assertEqual(self.get("/api/nothing")[0], 404)
+        self.assertEqual(self.get("/api/goals")[0], 404)                  # only POST
+        self.assertEqual(self.call("PUT", "/api/goals", body={})[0], 405)
+        self.assertEqual(self.call("DELETE", "/api/state")[0], 405)
+        self.assertEqual(self.get("/favicon.ico", token=None)[0], 204)
+
+    def test_a_token_that_is_too_short_is_refused(self):
+        with self.assertRaises(ValueError):
+            make_server(self.shared, self.home, repository="a/b", port=0, token="short")
+
+    def test_a_server_that_does_not_look_names_up_binds_and_serves_ipv6_or_ipv4(self):
+        self.assertEqual(self.server.server_address[0], "127.0.0.1")
+
+    def test_host_names_are_judged_by_what_they_name(self):
+        names = {"loopn.example"}
+        for header in ("localhost", "localhost:1", "127.0.0.1:80", "[::1]", "[::1]:99", "192.0.2.5", "loopn.example:5"):
+            self.assertTrue(allowed_host(header, names), header)
+        for header in (None, "", "evil.example", "a@localhost", "localhost@evil.example", "[::1", "evil.example:x"):
+            self.assertFalse(allowed_host(header, names), header)
+
+
+class State(ServerCase):
+    def test_before_anything_is_registered(self):
+        state = self.state()
+        self.assertEqual((state["project"], state["goals"], state["events"]), (None, [], []))
+        self.assertEqual([a["name"] for a in state["agents"]], ["claude", "codex"])
+        self.assertEqual(state["controller"], {"running": False, "last_seen": None})
+
+    def test_goals_come_newest_first_with_their_plan_and_tasks(self):
+        self.project()
+        self.store.add_goal(self.project_id, "first")
+        self.now[0] += 10
+        goal, phase = self.plan("second", names=("mul", "docs"), after={"docs": ["mul"]})
+        state = self.state()
+        self.assertEqual([g["text"] for g in state["goals"]], ["second", "first"])
+        waiting = state["goals"][0]
+        self.assertEqual((waiting["state"], waiting["reason"]), ("NEEDS_OWNER", "autonomy level is supervised"))
+        self.assertEqual(waiting["phase"]["state"], "AWAITING_APPROVAL")
+        self.assertEqual(waiting["phase"]["hash"], self.phase_row(phase)["hash"])
+        self.assertEqual(waiting["phase"]["tasks"], [])                       # tasks exist once the plan is approved
+        planned = waiting["phase"]["planned"]
+        self.assertEqual([(t["name"], t["after"]) for t in planned["tasks"]], [("mul", []), ("docs", ["mul"])])
+        self.assertEqual(planned["limits"], {"max_attempts": 2, "runtime_seconds": 60})
+        self.assertEqual(planned["scope"], {"paths": ["src/**"]})
+        self.assertIsNone(state["goals"][1]["phase"])
+        self.approve(phase)
+        approved = self.state()["goals"][0]["phase"]
+        self.assertIsNone(approved["planned"])
+        self.assertEqual([(t["name"], t["state"], t["after"], t["max_attempts"]) for t in approved["tasks"]],
+                         [("mul", "QUEUED", [], 2), ("docs", "QUEUED", ["mul"], 2)])
+
+    def test_an_attempt_shows_its_stage_agent_pull_request_and_live_file(self):
+        self.project()
+        goal, phase = self.plan("add mul")
+        self.approve(phase)
+        attempt = self.store.claim("controller")
+        self.store.advance(attempt["id"], attempt["fence"], "WORKSPACE", adapter="claude", base_sha="a" * 40)
+        self.put_live("attempt-%s.jsonl" % attempt["id"], ("say", "hi"))
+        task = self.state()["goals"][0]["phase"]["tasks"][0]
+        self.assertEqual((task["state"], task["used"]), ("ACTIVE", 1))
+        shown = task["attempts"][0]
+        self.assertEqual((shown["n"], shown["state"], shown["stage"], shown["agent"], shown["live"]),
+                         (1, "RUNNING", "WORKSPACE", "claude", True))
+        self.assertIsNone(shown["pr_url"])
+        self.store.advance(attempt["id"], attempt["fence"], "FROZEN", tree_sha="b" * 40)
+        self.store.advance(attempt["id"], attempt["fence"], "VERIFIED")
+        self.store.advance(attempt["id"], attempt["fence"], "PUBLISHED", commit_sha="c" * 40, branch="loopn/mul", pr_number=7)
+        shown = self.state()["goals"][0]["phase"]["tasks"][0]["attempts"][0]
+        self.assertEqual((shown["pr"], shown["pr_url"], shown["branch"]), (7, "https://github.com/acme/calc/pull/7", "loopn/mul"))
+
+    def test_a_pull_request_link_is_built_only_from_a_plain_repository_name(self):
+        self.repository = "acme/calc"
+        self.project(POLICY)
+        self.store.db.execute("UPDATE projects SET repository=?", ("acme/calc\"><script>",))
+        goal, phase = self.plan("x")
+        self.approve(phase)
+        self.store.db.execute("UPDATE goals SET project_id=project_id")
+        attempt = self.store.claim("c")
+        self.store.advance(attempt["id"], attempt["fence"], "PUBLISHED", pr_number=1)
+        for goal in self.state()["goals"]:
+            for task in (goal["phase"] or {}).get("tasks", []):
+                self.assertTrue(all(a["pr_url"] is None for a in task["attempts"]))
+
+    def test_acceptance_tests_are_counted_never_shown(self):
+        self.project()
+        goal, phase = self.plan("add mul")
+        self.approve(phase)
+        task = self.store.read("tasks")[0]["id"]
+        self.store.set_hidden(task, {"tests/test_a.py": "SECRET_TEST_BODY", "tests/test_b.py": "x"},
+                              {"tests/test_a.py": "SECRET_CANARY_BODY"}, ["SECRET_BEHAVIOR"])
+        response = self.get("/api/state")
+        self.assertEqual(response[1]["goals"][0]["phase"]["tasks"][0]["tests"], 2)
+        self.assertTrue(all(word not in json.dumps(response[1]) for word in ("SECRET_TEST_BODY", "SECRET_CANARY_BODY")))
+
+    def test_the_remote_and_its_credentials_are_never_sent(self):
+        self.project({**POLICY, "remote": "https://x-access-token:SECRETTOKEN@github.com/acme/calc.git"})
+        self.assertNotIn("SECRETTOKEN", json.dumps(self.state()))
+        self.assertEqual(self.state()["project"], {"name": "Calc", "repository": "acme/calc", "base": "main",
+                                                    "autonomy": "supervised", "url": "https://github.com/acme/calc"})
+
+    def test_plans_proposed_by_hand_are_listed(self):
+        self.project()
+        phase = self.store.phase(self.project_id, 1, manifest())
+        self.approve(phase)
+        goals = self.state()["goals"]
+        self.assertEqual((goals[0]["state"], goals[0]["id"], goals[0]["phase"]["tasks"][0]["name"]), ("MANUAL", None, "mul"))
+
+    def test_agents_show_their_cooldown_until_it_ends(self):
+        self.store.agent_down("codex", "quota_exhausted", 1900.0, "usage limit reached")
+        codex = {a["name"]: a for a in self.state()["agents"]}["codex"]
+        self.assertEqual((codex["status"], codex["until"], codex["reason"]), ("quota_exhausted", 1900.0, "usage limit reached"))
+        self.assertEqual({a["name"]: a["status"] for a in self.state()["agents"]}["claude"], "ready")
+        self.now[0] = 1901.0
+        self.assertEqual({a["name"]: a["status"] for a in self.state()["agents"]}["codex"], "ready")
+
+    def test_the_page_can_tell_whether_a_controller_is_running(self):
+        self.assertFalse(self.state()["controller"]["running"])
+        self.store.note_controller("controller-1")
+        self.assertEqual(self.state()["controller"], {"running": True})
+        self.now[0] += 9
+        self.assertTrue(self.state()["controller"]["running"])
+        self.now[0] += 2
+        self.assertEqual(self.state()["controller"], {"running": False, "last_seen": 1000.0})
+        self.store.note_controller("controller-1")
+        self.store.controller_stopped()
+        self.assertEqual(self.state()["controller"], {"running": False, "last_seen": None})
+
+    def test_only_the_newest_goals_and_events_are_sent(self):
+        self.project()
+        for number in range(40):
+            self.store.add_goal(self.project_id, "goal %d" % number)
+            self.now[0] += 1
+        state = self.state()
+        self.assertEqual(len(state["goals"]), 30)
+        self.assertEqual(state["goals"][0]["text"], "goal 39")
+        self.assertEqual(len(state["events"]), 40)
+        self.assertGreater(state["events"][0]["seq"], state["events"][-1]["seq"])
+
+    def test_a_goal_being_planned_shows_its_live_file(self):
+        self.project()
+        goal = self.store.add_goal(self.project_id, "plan me")
+        self.assertFalse(self.state()["goals"][0]["plan_live"])
+        self.put_live("plan-%s.jsonl" % goal, ("note", "planner started"))
+        self.assertTrue(self.state()["goals"][0]["plan_live"])
+
+    def test_events_are_short_and_say_what_happened(self):
+        self.project()
+        goal, phase = self.plan("add mul")
+        self.store.agent_down("codex", "auth_expired", 5000.0, "x" * 1000)
+        events = self.state()["events"]
+        self.assertIn(("agent", "codex", "unavailable"), [(e["entity"], e["id"], e["action"]) for e in events])
+        self.assertTrue(all(len(json.dumps(e)) < 600 for e in events))
+
+
+class Live(ServerCase):
+    NAME = "attempt-" + "a" * 32 + ".jsonl"
+
+    def test_events_come_in_order_and_the_reader_continues_where_it_stopped(self):
+        self.assertEqual(self.get("/api/live/attempt/" + "a" * 32)[1]["events"], [])
+        self.put_live(self.NAME, ("note", "claude started"), ("say", "reading"), ("tool", "read src/calc.py"))
+        body = self.get("/api/live/attempt/" + "a" * 32)[1]
+        self.assertEqual([(e["k"], e["x"]) for e in body["events"]],
+                         [("note", "claude started"), ("say", "reading"), ("tool", "read src/calc.py")])
+        self.assertFalse(body["more"])
+        self.assertIsNotNone(body["age"])
+        self.assertEqual(self.get("/api/live/attempt/%s?after=%d" % ("a" * 32, body["next"]))[1]["events"], [])
+        self.put_live(self.NAME, ("done", "finished"))
+        later = self.get("/api/live/attempt/%s?after=%d" % ("a" * 32, body["next"]))[1]
+        self.assertEqual([e["k"] for e in later["events"]], ["done"])
+
+    def test_a_replaced_file_starts_over(self):
+        self.put_live(self.NAME, ("say", "x"))
+        body = self.get("/api/live/attempt/%s?after=999999" % ("a" * 32))[1]
+        self.assertTrue(body["reset"])
+        self.assertEqual(len(body["events"]), 1)
+
+    def test_planner_and_tester_files_have_their_own_addresses(self):
+        self.put_live("plan-" + "b" * 32 + ".jsonl", ("say", "planning"))
+        self.put_live("tests-" + "c" * 32 + ".jsonl", ("say", "testing"))
+        self.assertEqual(self.get("/api/live/plan/" + "b" * 32)[1]["events"][0]["x"], "planning")
+        self.assertEqual(self.get("/api/live/tests/" + "c" * 32)[1]["events"][0]["x"], "testing")
+        self.assertEqual(self.get("/api/live/attempt/" + "b" * 32)[1]["events"], [])      # plan file is not an attempt
+
+    def test_only_live_files_can_be_named(self):
+        (self.home / "live").mkdir(exist_ok=True)
+        (self.home / "secret.jsonl").write_text(json.dumps({"k": "say", "x": "SECRET"}) + "\n")
+        (self.home / "loopn.sqlite-wal").write_text("x")
+        for path in ("/api/live/attempt/../../secret", "/api/live/attempt/..%2F..%2Fsecret", "/api/live/attempt/%2e%2e/secret",
+                     "/api/live/other/" + "a" * 32, "/api/live/attempt/" + "A" * 32, "/api/live/attempt/abc",
+                     "/api/live/attempt/" + "a" * 65, "/api/live/attempt/" + "a" * 32 + "/x", "/api/live/attempt/",
+                     "/api/live/attempt/" + "a" * 32 + "%0a", "/api/live/../state", "/api/live/attempt//" + "a" * 32):
+            status, body, _ = self.get(path)
+            self.assertIn(status, (400, 404), path)
+            self.assertNotIn("SECRET", json.dumps(body), path)
+
+    def test_the_offset_must_be_a_number(self):
+        self.assertEqual(self.get("/api/live/attempt/%s?after=abc" % ("a" * 32))[0], 400)
+
+    def test_live_output_needs_the_token(self):
+        self.put_live(self.NAME, ("say", "private"))
+        status, body, _ = self.get("/api/live/attempt/" + "a" * 32, token=None)
+        self.assertEqual(status, 401)
+        self.assertNotIn("private", json.dumps(body))
+
+
+class Actions(ServerCase):
+    def test_a_goal_can_be_added(self):
+        self.project()
+        status, body, _ = self.post("/api/goals", {"text": "  add pow  "})
+        self.assertEqual(status, 200)
+        goal = next(g for g in self.store.read("goals") if g["id"] == body["id"])
+        self.assertEqual((goal["text"], goal["state"]), ("add pow", "QUEUED"))
+        self.assertEqual(self.state()["goals"][0]["id"], body["id"])
+
+    def test_a_goal_needs_a_registered_project_and_real_text(self):
+        status, body, _ = self.post("/api/goals", {"text": "x"})
+        self.assertEqual(status, 409)
+        self.assertIn("project add", body["error"])
+        self.project()
+        for bad in ({}, {"text": ""}, {"text": "   "}, {"text": 5}, {"text": ["x"]}, {"text": "x" * 4001}):
+            self.assertEqual(self.post("/api/goals", bad)[0], 400, bad)
+        self.assertEqual(self.store.read("goals"), [])
+
+    def test_only_json_is_accepted(self):
+        self.project()
+        for headers in ({"Content-Type": "text/plain"}, {"Content-Type": "application/x-www-form-urlencoded"}, {}):
+            status, _, _ = self.call("POST", "/api/goals", raw=b'{"text": "form post"}', headers=headers)
+            self.assertEqual(status, 415, headers)
+        self.assertEqual(self.call("POST", "/api/goals", raw=b"{broken", headers={"Content-Type": "application/json"})[0], 400)
+        self.assertEqual(self.call("POST", "/api/goals", raw=b'["x"]', headers={"Content-Type": "application/json"})[0], 400)
+        self.assertEqual(self.call("POST", "/api/goals", raw=b'{"text": "ok"}',
+                                   headers={"Content-Type": "application/json; charset=utf-8"})[0], 200)
+        self.assertEqual([g["text"] for g in self.store.read("goals")], ["ok"])
+
+    def test_a_huge_body_is_refused_before_it_is_read(self):
+        with socket.create_connection(("127.0.0.1", self.port), timeout=10) as sock:
+            sock.sendall(("POST /api/goals HTTP/1.0\r\nHost: localhost\r\nAuthorization: Bearer %s\r\n"
+                          "Content-Type: application/json\r\nContent-Length: 10000000\r\n\r\n" % TOKEN).encode())
+            self.assertIn(b" 413 ", sock.recv(200))
+
+    def test_a_missing_length_is_refused(self):
+        with socket.create_connection(("127.0.0.1", self.port), timeout=10) as sock:
+            sock.sendall(("POST /api/goals HTTP/1.0\r\nHost: localhost\r\nAuthorization: Bearer %s\r\n"
+                          "Content-Type: application/json\r\n\r\n" % TOKEN).encode())
+            self.assertIn(b" 411 ", sock.recv(200))
+
+    def test_a_queued_task_can_be_cancelled(self):
+        self.project()
+        goal, phase = self.plan("add mul")
+        self.approve(phase)
+        task = self.store.read("tasks")[0]["id"]
+        self.assertEqual(self.post("/api/tasks/%s/cancel" % task)[1], {"state": "CANCELLED"})
+        self.assertEqual(self.store.read("tasks")[0]["state"], "CANCELLED")
+        self.assertEqual(self.post("/api/tasks/%s/cancel" % task)[1], {"state": "CANCELLED"})     # again: no harm
+
+    def test_a_running_task_is_told_to_stop_and_its_attempt_can_be_taken_back(self):
+        self.project()
+        goal, phase = self.plan("add mul")
+        self.approve(phase)
+        attempt = self.store.claim("controller")
+        self.assertEqual(self.post("/api/tasks/%s/cancel" % attempt["task_id"])[1], {"state": "STOPPING"})
+        self.assertEqual(self.store.read("tasks")[0]["state"], "STOPPING")
+        self.assertEqual(self.store.read("attempts")[0]["lease_until"], 0)
+
+    def test_cancelling_something_that_does_not_exist(self):
+        self.assertEqual(self.post("/api/tasks/%s/cancel" % ("a" * 32))[0], 404)
+        self.assertEqual(self.post("/api/tasks/not-an-id/cancel")[0], 404)
+
+    def test_a_plan_is_approved_by_its_hash_and_becomes_tasks(self):
+        self.project()
+        goal, phase = self.plan("add mul", names=("mul", "docs"))
+        digest = self.phase_row(phase)["hash"]
+        status, body, _ = self.post("/api/phases/%s/decision" % phase, {"hash": digest, "approve": True})
+        self.assertEqual((status, body), (200, {"result": "GRANTED"}))
+        self.assertEqual(self.phase_row(phase)["state"], "APPROVED")
+        self.assertEqual([t["local_id"] for t in self.store.read("tasks")], ["mul", "docs"])
+        approval = self.store.read("approvals")[0]
+        self.assertTrue(approval["principal"].startswith("web:"))
+        self.assertEqual((approval["subject_hash"], approval["state"]), (digest, "GRANTED"))
+
+    def test_a_plan_can_be_rejected(self):
+        self.project()
+        goal, phase = self.plan("add mul")
+        digest = self.phase_row(phase)["hash"]
+        self.assertEqual(self.post("/api/phases/%s/decision" % phase, {"hash": digest, "approve": False})[1], {"result": "REJECTED"})
+        self.assertEqual((self.phase_row(phase)["state"], self.store.read("tasks")), ("REJECTED", []))
+
+    def test_the_wrong_hash_approves_nothing(self):
+        self.project()
+        goal, phase = self.plan("add mul")
+        for digest in ("0" * 64, "", self.phase_row(phase)["hash"].upper()):
+            status, body, _ = self.post("/api/phases/%s/decision" % phase, {"hash": digest, "approve": True})
+            self.assertEqual(status, 409, digest)
+        self.assertEqual((self.phase_row(phase)["state"], self.store.read("tasks")), ("AWAITING_APPROVAL", []))
+
+    def test_a_decision_is_made_once(self):
+        self.project()
+        goal, phase = self.plan("add mul")
+        digest = self.phase_row(phase)["hash"]
+        self.assertEqual(self.post("/api/phases/%s/decision" % phase, {"hash": digest, "approve": True})[0], 200)
+        status, body, _ = self.post("/api/phases/%s/decision" % phase, {"hash": digest, "approve": False})
+        self.assertEqual(status, 409)
+        self.assertEqual(self.phase_row(phase)["state"], "APPROVED")
+
+    def test_decisions_need_the_right_fields_and_a_real_plan(self):
+        self.project()
+        goal, phase = self.plan("add mul")
+        digest = self.phase_row(phase)["hash"]
+        for body in ({}, {"hash": digest}, {"approve": True}, {"hash": digest, "approve": "yes"}, {"hash": 5, "approve": True}):
+            self.assertEqual(self.post("/api/phases/%s/decision" % phase, body)[0], 400, body)
+        self.assertEqual(self.post("/api/phases/%s/decision" % ("a" * 32), {"hash": digest, "approve": True})[0], 404)
+        self.assertEqual(self.phase_row(phase)["state"], "AWAITING_APPROVAL")
+
+    def test_the_controller_picks_up_what_the_page_did(self):
+        """After an approval from the page the same store calls the command line uses see the plan as approved."""
+        self.project()
+        goal, phase = self.plan("add mul")
+        self.post("/api/phases/%s/decision" % phase, {"hash": self.phase_row(phase)["hash"], "approve": True})
+        attempt = self.store.claim("controller")
+        self.assertIsNotNone(attempt)
+        self.assertEqual(self.store.context(attempt["id"])["local_id"], "mul")
+
+
+class Concurrency(ServerCase):
+    def test_many_readers_while_the_controller_writes(self):
+        self.project()
+        goal, phase = self.plan("add mul", names=("a", "b", "c"))
+        self.approve(phase)
+        self.put_live("attempt-" + "a" * 32 + ".jsonl", *[("say", str(n)) for n in range(50)])
+        failures, done = [], threading.Event()
+
+        def reader(path):
+            for _ in range(40):
+                status = self.get(path)[0]
+                if status != 200:
+                    failures.append((path, status))
+
+        threads = [threading.Thread(target=reader, args=(path,)) for path in
+                   ["/api/state"] * 4 + ["/api/live/attempt/" + "a" * 32] * 2]
+        for thread in threads:
+            thread.start()
+        for _ in range(3):                      # the "controller": claims, advances and ends attempts while pages poll
+            attempt = self.store.claim("controller")
+            if attempt:
+                self.store.advance(attempt["id"], attempt["fence"], "WORKSPACE", adapter="claude")
+                self.store.complete(attempt["id"], attempt["fence"], "d" * 40)
+            self.store.add_goal(self.project_id, "more")
+        for thread in threads:
+            thread.join(60)
+        self.assertEqual(failures, [])
+        self.assertEqual(len([t for t in self.state()["goals"][0:1]]), 1)
+
+
+class Serve(CliCase):
+    """`loopn serve` as a process."""
+
+    def start(self, *args, env=None):
+        environment = {**os.environ, "PYTHONPATH": str(REPO_ROOT)}
+        environment.pop("LOOPN_SERVE_TOKEN", None)
+        environment.update(env or {})
+        process = subprocess.Popen([sys.executable, "-m", "loopn.cli", "--config", str(self.config), "serve", *args],
+                                   env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(self.stop, process)
+        return process
+
+    @staticmethod
+    def stop(process):
+        if process.poll() is None:
+            process.send_signal(signal.SIGINT)
+            try:
+                process.wait(10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+        process.stdout.close()
+        process.stderr.close()
+
+    def first_line(self, process):
+        ready, _, _ = select.select([process.stdout], [], [], 20)
+        self.assertTrue(ready, "serve printed nothing: " + (process.stderr.read() if process.poll() is not None else ""))
+        return process.stdout.readline()
+
+    def fetch(self, url_line, path, token=None):
+        match = re.search(r"http://([\d.]+):(\d+)/(?:#token=(\S+))?", url_line)
+        connection = http.client.HTTPConnection(match.group(1), int(match.group(2)), timeout=10)
+        headers = {"Authorization": "Bearer " + (token or match.group(3))} if (token or match.group(3)) else {}
+        connection.request("GET", path, headers=headers)
+        response = connection.getresponse()
+        body = response.read().decode()
+        connection.close()
+        return response.status, body
+
+    def test_it_prints_an_address_with_a_new_token_that_works(self):
+        self.assertEqual(self.loopn("project", "add").returncode, 0)
+        process = self.start("--port", "0")
+        line = self.first_line(process)
+        self.assertRegex(line, r"loopn serve: http://127\.0\.0\.1:\d+/#token=\S{20,}")
+        status, body = self.fetch(line, "/api/state")
+        self.assertEqual(status, 200)
+        state = json.loads(body)
+        self.assertEqual(state["project"]["repository"], "acme/calc")
+        self.assertEqual([a["name"] for a in state["agents"]], ["mock"])
+        self.assertEqual(self.fetch(line, "/api/state", token="not-the-token-at-all")[0], 401)
+
+    def test_a_token_from_the_environment_is_kept_out_of_the_output(self):
+        process = self.start("--port", "0", env={"LOOPN_SERVE_TOKEN": "my-own-long-token-1234"})
+        line = self.first_line(process)
+        self.assertNotIn("my-own-long-token", line)
+        self.assertNotIn("#token", line)
+        self.assertEqual(self.fetch(line, "/api/state", token="my-own-long-token-1234")[0], 200)
+
+    def test_a_weak_token_is_refused(self):
+        process = self.start("--port", "0", env={"LOOPN_SERVE_TOKEN": "short"})
+        self.assertNotEqual(process.wait(20), 0)
+        self.assertIn("at least", process.stderr.read())
+
+    def test_another_interface_needs_a_token_you_chose(self):
+        process = self.start("--host", "0.0.0.0", "--port", "0")
+        self.assertNotEqual(process.wait(20), 0)
+        self.assertIn("LOOPN_SERVE_TOKEN", process.stderr.read())
+        self.assertEqual(process.stdout.read(), "")
+        process = self.start("--host", "0.0.0.0", "--port", "0", env={"LOOPN_SERVE_TOKEN": "my-own-long-token-1234"})
+        self.assertIn("not encrypted", process.stdout.readline() + process.stdout.readline())
+
+    def test_the_page_follows_the_controller_through_a_run(self):
+        self.approve()
+        process = self.start("--port", "0")
+        line = self.first_line(process)
+        self.assertEqual(self.loopn("run", "--once").stdout.strip(), "waiting")
+        state = json.loads(self.fetch(line, "/api/state")[1])
+        task = state["goals"][0]["phase"]["tasks"][0]
+        self.assertEqual((task["name"], task["attempts"][0]["stage"], task["attempts"][0]["pr"]), ("mul", "PUBLISHED", 1))
+        self.assertTrue(state["goals"][0]["phase"]["state"] == "APPROVED")
+        self.assertEqual(state["controller"]["running"], False)           # `run --once` has ended and said so
+
+
+if __name__ == "__main__":
+    unittest.main()

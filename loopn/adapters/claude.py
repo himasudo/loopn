@@ -58,7 +58,7 @@ def task_prompt(task, feedback=None):
 
 
 def parse_result(output):
-    """The CLI's final result object, or None. With --output-format json it is the last JSON line."""
+    """The CLI's final result object, or None. It is the last `result` line, in json and in stream-json output."""
     for line in reversed(output.strip().splitlines()):
         line = line.strip()
         if line.startswith("{"):
@@ -91,18 +91,21 @@ def classify(code, output):
 class ClaudeAdapter:
     name = "claude"
 
-    def __init__(self, runner, *, binary, config_dir, model=None, allow_unsandboxed=False):
+    def __init__(self, runner, *, binary, config_dir, model=None, stream=True, allow_unsandboxed=False):
         if not runner.isolated and not allow_unsandboxed:
             raise ValueError("the Claude Code adapter only runs inside the sandbox")
         self.runner = runner
         self.binary = Path(binary).expanduser().resolve()
         self.config_dir = Path(config_dir).expanduser().resolve()
         self.model = model
+        self.stream = stream             # stream-json lets the live view follow the run; the result line is the same
 
     def ask(self, workspace, prompt, *, timeout, writable=True, schema=None):
         """One non-interactive CLI run. Returns (exit_code, output)."""
-        argv = [self.binary, "-p", "--output-format", "json", "--permission-mode", "bypassPermissions",
-                "--no-session-persistence"]
+        argv = [self.binary, "-p", "--output-format", "stream-json" if self.stream else "json",
+                "--permission-mode", "bypassPermissions", "--no-session-persistence"]
+        if self.stream:
+            argv.append("--verbose")                       # the CLI refuses stream-json in print mode without it
         if self.model:
             argv += ["--model", self.model]
         if schema is not None:

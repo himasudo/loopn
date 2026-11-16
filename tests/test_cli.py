@@ -1,7 +1,12 @@
 """The command line, driven as separate processes."""
+import threading
+import time
 import unittest
 
 from cheats import CANARY, HIDDEN, REFERENCE
+from loopn import Store
+from loopn.cli import _beat
+from loopn.store import BusyController
 from support import CliCase
 
 
@@ -30,6 +35,56 @@ class CommandLine(CliCase):
         self.assertEqual(self.loopn("cancel", "mul").stdout.strip(), "STOPPING")
         self.loopn("run", "--once")
         self.assertIn("CANCELLED", self.loopn("status").stdout)
+
+
+class WhileAControllerRuns(CliCase):
+    """Only `run` is the controller. Everything else can be used while it works."""
+
+    def test_status_goals_and_cancel_work_while_the_controller_holds_the_store(self):
+        self.approve()
+        self.loopn("run", "--once")
+        with Store(self.home / "loopn.sqlite") as controller:             # what `loopn run` holds for its whole life
+            self.assertIn("PUBLISHED", self.loopn("status").stdout)
+            added = self.loopn("goal", "add", "something else")
+            self.assertEqual((added.returncode, len(added.stdout.strip())), (0, 32))
+            self.assertEqual(self.loopn("cancel", "mul").stdout.strip(), "STOPPING")
+            second = self.loopn("run", "--once")                          # a second controller is still refused
+            self.assertEqual(second.returncode, 1)
+            self.assertIn("controller already running", second.stderr)
+            self.assertEqual(sorted(g["text"] for g in controller.read("goals") if g["state"] == "QUEUED"), ["something else"])
+        with self.assertRaises(BusyController):
+            with Store(self.home / "loopn.sqlite"), Store(self.home / "loopn.sqlite"):
+                pass
+
+    def test_a_controller_says_it_is_running_and_says_when_it_stops(self):
+        with Store(self.home / "loopn.sqlite", exclusive=False) as watcher:
+            self.assertIsNone(watcher.controller())
+            stop = threading.Event()
+            thread = threading.Thread(target=_beat, args=(watcher.path, "controller-test", stop), daemon=True)
+            thread.start()
+            deadline = time.time() + 20
+            while watcher.controller() is None and time.time() < deadline:
+                time.sleep(0.05)
+            seen = watcher.controller()
+            self.assertEqual(seen["owner"], "controller-test")
+            self.assertLess(abs(seen["at"] - time.time()), 20)
+            stop.set()
+            thread.join(10)
+            self.assertIsNone(watcher.controller())
+
+    def test_a_controller_that_finishes_leaves_no_claim_to_be_running(self):
+        self.approve()
+        self.loopn("run", "--once")
+        with Store(self.home / "loopn.sqlite", exclusive=False) as watcher:
+            self.assertIsNone(watcher.controller())
+
+    def test_a_beat_that_cannot_be_written_never_stops_the_caller(self):
+        stop = threading.Event()
+        thread = threading.Thread(target=_beat, args=(self.root / "no" / "such" / "place" / "x.sqlite" / "nested", "c", stop))
+        (self.root / "no").write_text("a file, so the store cannot be created below it")
+        thread.start()
+        thread.join(10)
+        self.assertFalse(thread.is_alive())
 
 
 class CommandLineWithAcceptanceTests(CliCase):
