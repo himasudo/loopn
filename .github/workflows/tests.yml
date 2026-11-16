@@ -7,14 +7,23 @@ permissions:
   contents: read
 jobs:
   tests:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     strategy:
       matrix:
         python: ["3.11", "3.13"]
+    env:
+      LOOPN_REQUIRE_SANDBOX: "1"   # sandbox tests must run here, never skip
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
+      - name: Install bubblewrap and allow unprivileged user namespaces
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --version
+          uname -r
       - run: python -m unittest discover -s tests -v

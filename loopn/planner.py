@@ -7,6 +7,8 @@ limits the owner set once in project policy. Inside the limits and at the
 """
 from __future__ import annotations
 
+import json
+
 
 class MockPlanner:
     """Scripted planner for tests and demos: a mapping from goal text to a manifest."""
@@ -16,11 +18,66 @@ class MockPlanner:
         self.plans = plans
         self.calls = []
 
-    def plan(self, goal, workspace):
+    def plan(self, goal, workspace, policy=None):
         self.calls.append(goal)
         if goal not in self.plans:
             raise ValueError("no plan scripted for this goal")
         return self.plans[goal]
+
+
+MANIFEST_SCHEMA = {
+    "type": "object", "required": ["tasks", "scope", "limits"], "additionalProperties": False,
+    "properties": {
+        "tasks": {"type": "array", "minItems": 1, "items": {
+            "type": "object", "required": ["id", "kind", "depends_on", "acceptance"], "additionalProperties": False,
+            "properties": {"id": {"type": "string"}, "kind": {"type": "string", "enum": ["code"]},
+                           "depends_on": {"type": "array", "items": {"type": "string"}},
+                           "acceptance": {"type": "string"}}}},
+        "scope": {"type": "object", "required": ["paths"], "additionalProperties": False,
+                  "properties": {"paths": {"type": "array", "minItems": 1, "items": {"type": "string"}}}},
+        "limits": {"type": "object", "required": ["max_attempts", "runtime_seconds"], "additionalProperties": False,
+                   "properties": {"max_attempts": {"type": "integer"}, "runtime_seconds": {"type": "integer"}}},
+    },
+}
+
+PLAN_PROMPT = """You are planning work in the repository in the current directory. Read it, then split the
+goal below into the smallest set of tasks that can each be done and tested on their own.
+
+Goal:
+{goal}
+
+Constraints:
+- At most {max_tasks} tasks. Task ids: letters, digits, '-' and '_' only.
+- Each task's "acceptance" says exactly what must be true when it is done.
+- "depends_on" lists the ids of tasks that must be merged first.
+- "scope.paths" lists glob patterns the tasks may change, chosen from: {paths}.
+  Never include tests or CI configuration: {protected}.
+- "limits": max_attempts at most {max_attempts}; runtime_seconds between 60 and 3600.
+- Do not change any file. Answer with the plan only.
+"""
+
+
+class ClaudePlanner:
+    """Plans with the Claude Code CLI in a read-only copy of the repository."""
+    name = "claude"
+
+    def __init__(self, adapter, timeout=900):
+        self.adapter, self.timeout = adapter, timeout
+
+    def plan(self, goal, workspace, policy=None):
+        from .adapters.claude import parse_result
+        limits = policy["autonomy"]
+        prompt = PLAN_PROMPT.format(goal=goal, max_tasks=limits["max_tasks"], paths=", ".join(limits["paths"]),
+                                    protected=", ".join(policy["protected"]), max_attempts=limits["max_attempts"])
+        code, output = self.adapter.ask(workspace, prompt, timeout=self.timeout, writable=False,
+                                        schema=MANIFEST_SCHEMA)
+        result = parse_result(output)
+        if code != 0 or result is None or result.get("is_error"):
+            raise ValueError("planner run failed: " + output.strip()[-200:])
+        plan = result.get("structured_output")
+        if plan is None:
+            plan = json.loads(str(result.get("result") or ""))
+        return plan
 
 
 def _covered(pattern, allowed):

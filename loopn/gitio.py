@@ -5,6 +5,7 @@ attributes are never used: trees are built from file bytes with filters off.
 """
 from __future__ import annotations
 
+import base64
 import os
 from pathlib import Path
 import stat
@@ -36,8 +37,9 @@ def _env(extra=None):
 
 
 class Repo:
-    def __init__(self, path):
+    def __init__(self, path, token=None):
         self.path = Path(path)
+        self.token = token   # callable returning a GitHub token, used only for HTTPS remotes
         if not (self.path / "HEAD").exists():
             self.path.mkdir(parents=True, exist_ok=True)
             self._run(["git", "init", "--bare", "-q", str(self.path)], cwd=None)
@@ -58,21 +60,31 @@ class Repo:
     def text(self, *args, **kw):
         return self.git(*args, **kw).decode("utf-8", "replace").strip()
 
+    def _auth(self, remote):
+        """Environment that authenticates one HTTPS remote. The token never appears in argv or in a file."""
+        token = self.token() if self.token and str(remote).startswith("https://") else ""
+        if not token:
+            return {}
+        host = str(remote).split("/")[2]
+        basic = base64.b64encode(("x-access-token:" + token).encode()).decode()
+        return {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "http.https://%s/.extraheader" % host,
+                "GIT_CONFIG_VALUE_0": "Authorization: Basic " + basic}
+
     # ---- remote ------------------------------------------------------------------------
 
     def fetch(self, remote, branch):
         """Fetch one branch and return its commit SHA."""
         ref = "refs/loopn/base/" + branch
-        self.git("fetch", "-q", "--no-tags", remote, "+refs/heads/%s:%s" % (branch, ref))
+        self.git("fetch", "-q", "--no-tags", remote, "+refs/heads/%s:%s" % (branch, ref), env=self._auth(remote))
         return self.text("rev-parse", "--verify", ref + "^{commit}")
 
     def remote_head(self, remote, branch):
-        out = self.text("ls-remote", remote, "refs/heads/" + branch)
+        out = self.text("ls-remote", remote, "refs/heads/" + branch, env=self._auth(remote))
         return out.split()[0] if out else None
 
     def push(self, remote, sha, branch):
         """Non-force push of exactly one commit to one branch."""
-        self.git("push", "-q", remote, "%s:refs/heads/%s" % (sha, branch))
+        self.git("push", "-q", remote, "%s:refs/heads/%s" % (sha, branch), env=self._auth(remote))
 
     # ---- trees -------------------------------------------------------------------------
 

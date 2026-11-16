@@ -1,0 +1,105 @@
+"""Claude Code adapter: runs `claude -p` inside the sandbox, on the owner's own subscription login.
+
+The CLI gets the workspace (read-write for a task, read-only for planning),
+its own login directory, and outbound TCP 443. It gets no GitHub token and no
+other part of the host. Loopn does not read or copy the login; it mounts the
+directory the vendor CLI already uses.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import re
+
+from ..sandbox import HOME
+from .base import AUTH_EXPIRED, CRASHED, FAILED, OK, QUOTA_EXHAUSTED, TIMEOUT, Result
+
+_QUOTA = re.compile(r"usage limit|rate limit|quota|out of (credits|usage)|limit reached|credit balance|"
+                    r"\b429\b|overloaded", re.I)
+_AUTH = re.compile(r"not logged in|/login|login required|invalid (api key|token|credentials)|"
+                   r"authentication[ _](failed|error|required)|unauthori[sz]ed|\b401\b|"
+                   r"token (has )?expired|please (log|sign) ?in|not authenticated", re.I)
+
+TASK_PROMPT = """You are working in a copy of a repository, in the current directory.
+
+Task:
+{task}
+
+Rules:
+- Make the smallest change that completes the task.
+- Do not edit or delete tests or CI configuration. Loopn runs its own checks on your result.
+- Do not run git commands. Do not push anything.
+- When the work is done, stop.
+"""
+
+FEEDBACK = """
+A previous attempt at this task was rejected by an independent check.
+Reason: {reason}
+Test output:
+{output}
+Fix the cause. Do not work around the check.
+"""
+
+
+def parse_result(output):
+    """The CLI's final result object, or None. With --output-format json it is the last JSON line."""
+    for line in reversed(output.strip().splitlines()):
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                value = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(value, dict) and value.get("type") == "result":
+                return value
+    return None
+
+
+def classify(code, output):
+    """Map an exit code and output to an adapter Result."""
+    if code == 124:
+        return Result(TIMEOUT, "agent ran out of time")
+    result = parse_result(output)
+    if code == 0 and result is not None and not result.get("is_error"):
+        return Result(OK, str(result.get("result") or "")[:500])
+    text = (str(result.get("result") or result.get("subtype") or "") if result else "") + "\n" + output[-2000:]
+    if _QUOTA.search(text):
+        return Result(QUOTA_EXHAUSTED, text.strip()[:300])
+    if _AUTH.search(text):
+        return Result(AUTH_EXPIRED, text.strip()[:300])
+    if result is not None:
+        return Result(FAILED, text.strip()[:300])
+    return Result(CRASHED, "exit %s: %s" % (code, output.strip()[-300:]))
+
+
+class ClaudeAdapter:
+    name = "claude"
+
+    def __init__(self, runner, *, binary, config_dir, model=None, allow_unsandboxed=False):
+        if not runner.isolated and not allow_unsandboxed:
+            raise ValueError("the Claude Code adapter only runs inside the sandbox")
+        self.runner = runner
+        self.binary = Path(binary).expanduser().resolve()
+        self.config_dir = Path(config_dir).expanduser().resolve()
+        self.model = model
+
+    def ask(self, workspace, prompt, *, timeout, writable=True, schema=None):
+        """One non-interactive CLI run. Returns (exit_code, output)."""
+        argv = [self.binary, "-p", "--output-format", "json", "--permission-mode", "bypassPermissions",
+                "--no-session-persistence"]
+        if self.model:
+            argv += ["--model", self.model]
+        if schema is not None:
+            argv += ["--json-schema", json.dumps(schema)]
+        config = HOME + "/.claude"
+        return self.runner.run(argv, cwd=workspace, timeout=timeout, network="https",
+                               ro=[self.binary.parent], rw=[(self.config_dir, config)],
+                               env={"CLAUDE_CONFIG_DIR": config, "DISABLE_AUTOUPDATER": "1",
+                                    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"},
+                               stdin=prompt, capture=400_000, writable=writable)
+
+    def run(self, workspace, *, task_id, attempt, prompt, timeout, feedback=None):
+        text = TASK_PROMPT.format(task=prompt.strip())
+        if feedback:
+            text += FEEDBACK.format(reason=feedback.get("reason") or "", output=feedback.get("test_output") or "(none)")
+        return classify(*self.ask(workspace, text, timeout=timeout))

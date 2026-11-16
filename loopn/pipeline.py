@@ -43,11 +43,12 @@ KILL_POINTS = (
 
 class Pipeline:
     def __init__(self, store, home, *, adapters, github, runner, planner=None, merge_github=None,
-                 owner=None, poll=15, route=None):
+                 git_token=None, owner=None, poll=15, route=None):
         self.store, self.home = store, Path(home)
         self.adapters, self.github, self.runner = adapters, github, runner
         self.planner = planner
         self.merge_github = merge_github or github   # merging can use its own credential
+        self.git_token = git_token                   # for fetch and push over HTTPS; never given to an agent
         self.owner = owner or "controller-%d" % os.getpid()
         self.poll = poll
         self.route = route or (lambda ctx: next(iter(adapters)))
@@ -57,7 +58,7 @@ class Pipeline:
             shutil.rmtree(self.home / leftover, ignore_errors=True)
 
     def repo(self, project_id):
-        return Repo(self.home / "repos" / (project_id + ".git"))
+        return Repo(self.home / "repos" / (project_id + ".git"), token=self.git_token)
 
     def workspace(self, attempt_id):
         return self.home / "work" / attempt_id
@@ -160,7 +161,7 @@ class Pipeline:
         try:
             repo.export(repo.fetch(policy["remote"], policy["base"]), work)
             try:
-                manifest = self.planner.plan(goal["text"], work)
+                manifest = self.planner.plan(goal["text"], work, policy=policy)
                 crash_point("after_plan")
                 store.plan_goal(goal["id"], manifest)
             except (InvalidManifest, ValueError, TypeError, KeyError) as exc:

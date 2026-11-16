@@ -14,7 +14,9 @@ from .adapters import MockAdapter
 from .github import GitHub
 from .pipeline import IDLE, Pipeline
 from .planner import MockPlanner
-from .sandbox import PlainRunner
+from .adapters.claude import ClaudeAdapter
+from .planner import ClaudePlanner
+from .sandbox import BwrapRunner, PlainRunner
 from .store import Conflict, Store, fingerprint
 
 
@@ -32,9 +34,21 @@ def load_config(path):
 
 def build_pipeline(store, config):
     adapter = config.get("adapter", {})
-    if adapter.get("kind", "mock") != "mock":
-        raise SystemExit("only the mock adapter exists so far")
-    script = json.loads((config["base_dir"] / adapter.get("script", "mock.json")).read_text())
+    kind = adapter.get("kind", "mock")
+    # A real agent always runs in the sandbox. The mock needs none unless one is asked for.
+    sandbox = config.get("sandbox", {}).get("kind", "plain" if kind == "mock" else "bwrap")
+    if sandbox not in ("bwrap", "plain") or (kind != "mock" and sandbox != "bwrap"):
+        raise SystemExit("sandbox must be 'bwrap' for a real agent")
+    runner = BwrapRunner() if sandbox == "bwrap" else PlainRunner()
+    if kind == "mock":
+        script = json.loads((config["base_dir"] / adapter.get("script", "mock.json")).read_text())
+        adapters = {"mock": MockAdapter(script)}
+    elif kind == "claude":
+        adapters = {"claude": ClaudeAdapter(runner, binary=adapter.get("binary", "~/.local/bin/claude"),
+                                            config_dir=adapter.get("config_dir", "~/.claude"),
+                                            model=adapter.get("model"))}
+    else:
+        raise SystemExit("unknown adapter kind: %s" % kind)
     github = config.get("github", {})
     api = github.get("api_url", "https://api.github.com")
     token_env = github.get("token_env", "GITHUB_TOKEN")
@@ -42,13 +56,17 @@ def build_pipeline(store, config):
     merge_env = github.get("merge_token_env", token_env)
     planner = None
     if "planner" in config:
-        if config["planner"].get("kind", "mock") != "mock":
-            raise SystemExit("only the mock planner exists so far")
-        planner = MockPlanner(json.loads((config["base_dir"] / config["planner"].get("plans", "plans.json")).read_text()))
-    return Pipeline(store, config["home"], adapters={"mock": MockAdapter(script)},
-                    github=GitHub(api, lambda: os.environ.get(token_env, "")),
+        planner_kind = config["planner"].get("kind", "mock")
+        if planner_kind == "mock":
+            planner = MockPlanner(json.loads((config["base_dir"] / config["planner"].get("plans", "plans.json")).read_text()))
+        elif planner_kind == "claude" and kind == "claude":
+            planner = ClaudePlanner(adapters["claude"])
+        else:
+            raise SystemExit("planner kind must be 'mock', or 'claude' with the claude adapter")
+    token = lambda: os.environ.get(token_env, "")
+    return Pipeline(store, config["home"], adapters=adapters, github=GitHub(api, token), git_token=token,
                     merge_github=GitHub(api, lambda: os.environ.get(merge_env, "")),
-                    planner=planner, runner=PlainRunner(), poll=int(config.get("poll_seconds", 15)))
+                    planner=planner, runner=runner, poll=int(config.get("poll_seconds", 15)))
 
 
 def _project_id(store, config):
