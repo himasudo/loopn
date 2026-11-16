@@ -6,10 +6,19 @@
 # The repository must already exist on GitHub and be empty. The token needs
 # Contents and Pull requests read/write on that one repository. It is used from
 # the environment only and is never written to disk by this script.
+#
+# LOOPN_AGENTS=claude (default) or claude,codex or codex,claude chooses the agents, in routing order.
+# Each one must be installed and signed in for the user that runs Loopn.
 set -euo pipefail
 repo=${1:?usage: GITHUB_TOKEN=... scripts/demo-setup.sh OWNER/REPO [AUTHOR NAME]}
 author=${2:-Loopn}
 : "${GITHUB_TOKEN:?set GITHUB_TOKEN in the environment}"
+agents=${LOOPN_AGENTS:-claude}
+IFS=, read -r -a names <<< "$agents"
+for name in "${names[@]}"; do
+  case "$name" in claude|codex) ;; *) echo "LOOPN_AGENTS: unknown agent '$name' (use claude, codex)" >&2; exit 2 ;; esac
+done
+list=$(printf '"%s", ' "${names[@]}"); list="[${list%, }]"
 here=$(cd "$(dirname "$0")/.." && pwd)
 demo=${LOOPN_DEMO_DIR:-$HOME/loopn-demo}
 remote="https://github.com/$repo.git"
@@ -56,16 +65,11 @@ max_attempts = 2
 
 [policy.acceptance]
 hidden_tests = true
-
-[adapter]
-kind = "claude"
-
-[planner]
-kind = "claude"
-
-[tester]
-kind = "claude"
 TOML
+{
+  for name in "${names[@]}"; do printf '\n[agents.%s]\n' "$name"; done
+  printf '\n[routing]\norder = %s\n\n[planner]\nagents = %s\n\n[tester]\nagents = %s\n' "$list" "$list" "$list"
+} >> "$demo/loopn.toml"
 echo "CONFIG: $demo/loopn.toml"
 cd "$here"
 python3 -m loopn.cli --config "$demo/loopn.toml" project add 2>&1 | tail -1 | sed 's/^/PROJECT: /' || true

@@ -17,7 +17,7 @@ Agents write code faster than anyone can review it, and they sometimes make a ta
 | 3 | The autonomous loop on the mock: goal, plan, self-approval inside limits, repair, merge | Built |
 | 4 | Sandbox (bubblewrap) and Claude Code as planner and implementer | Built; first real run in progress |
 | 5 | Verifier hardening: acceptance tests (written by a second agent, failing on the base commit, with a canary) are built; reviewer report on each pull request, checkpoint, review comments as repair, still to do | In progress |
-| 6 | Codex adapter; routing between agents; quota and login expiry handled as agent states | Planned |
+| 6 | Codex adapter; routing between agents; quota and login expiry handled as agent states | Built and tested against stand-in CLIs; not yet run with a real Codex login |
 | 7 | `loopn eval`, routing from past outcomes, live status page | Planned |
 | 8 | Several tasks at once in one repository | Planned |
 
@@ -64,7 +64,7 @@ max_files = 5
 publish_tests = true       # add the accepted tests to the pull request (default)
 
 [tester]
-kind = "claude"
+agents = ["claude"]
 ```
 
 | Check | Why |
@@ -79,6 +79,47 @@ kind = "claude"
 Limits, stated on purpose: the reference solution proves the tests are consistent with one reading of the task, not that the reading is right; a tester that misreads the task can still reject a correct change, and the task then stops after its attempts. The checks are language-independent (paths and exit codes); how good the tests are depends on the tester.
 
 The owner can read what was written for a task with `loopn tests TASK`; `loopn status` lists every attempt and why it ended. `tests/test_tester.py`, `tests/test_acceptance.py`.
+
+## Agents and routing
+
+Claude Code and Codex are both supported, and a project can use both. Each agent is an `[agents.<name>]` table. The name is what routing refers to; `kind` says which CLI it is and defaults to the name.
+
+```toml
+[agents.claude]
+binary = "~/.local/bin/claude"
+config_dir = "~/.claude"
+
+[agents.codex]
+binary = "~/.local/bin/codex"   # the npm launcher works too: Loopn finds the native executable it starts
+config_dir = "~/.codex"
+
+[routing]
+order = ["claude", "codex"]     # who implements, in order of preference
+repair = "other"                # after a rejected attempt, prefer an agent that has failed this task fewer times; "same" keeps the order
+independent_tests = true        # acceptance tests come from a different agent than the implementer, when there is one
+quota_cooldown_seconds = 1800
+auth_cooldown_seconds = 900
+
+[planner]
+agents = ["claude", "codex"]    # planning and test writing have their own lists
+
+[tester]
+agents = ["codex", "claude"]
+```
+
+| Situation | What Loopn does |
+| --- | --- |
+| An agent reports that it is out of quota, or that its login expired | The agent is marked unavailable for a cooldown (30 minutes for quota, 15 for login). The mark is stored, so a restart keeps it. |
+| That happens in the middle of an attempt | In one transaction the attempt goes back to routing with a clean workspace. The agent's partial work is discarded, no attempt is used up, nothing is blocked, and the next available agent takes it. |
+| Every agent that can do the job is unavailable | The attempt, or the goal if the planner is the one missing, waits. Nobody is asked again until the first cooldown ends; then that agent is tried once more. `loopn status` says who is back when. |
+| An attempt was rejected | The next attempt goes to the agent that has failed this task fewer times, so a second model gets the repair. |
+| Acceptance tests are needed | They are written by an agent other than the one implementing, when another one is available. |
+
+`loopn agents` runs each agent's `--version` inside the sandbox, with no model call, and lists the cooldowns. Install Codex however you like (`npm install -g @openai/codex` or its native release) and sign in once with `codex login`; the sandbox mounts only `~/.codex` for it.
+
+Limits, stated on purpose: a cooldown is a fixed length, not the reset time the provider names. Quota and login errors are recognized from the CLIs' output, so an error in words Loopn does not know is counted as a failed attempt, not as an unavailable agent. The Codex adapter has been run against a stand-in CLI and a captured failure of the real one, not yet with a signed-in Codex.
+
+`tests/test_agents.py`, `tests/test_codex.py`.
 
 ## Sandbox
 
@@ -109,7 +150,7 @@ goal -> plan -> approve -> claim -> workspace -> agent -> verify -> publish -> C
 | Claim | One attempt per repository, held by a lease with a fence number. A dead controller's lease expires, the next one takes over with a higher fence, and the old fence can no longer write. |
 | Tests | If the policy asks for acceptance tests and the task has none, a second agent writes them now. See Acceptance tests. |
 | Workspace | A plain export of the base commit. No `.git` directory. |
-| Agent | An adapter runs the agent in the workspace and reports how the run ended. |
+| Agent | Routing picks one that is available (see Agents and routing); its adapter runs it in the workspace and reports how the run ended. |
 | Verify | Loopn builds a tree from the files (ignoring any `.git` the agent created), diffs it against the base, and refuses changes outside the task's scope, changes to protected paths, symlinks, oversized files and likely secrets. Tests run on a fresh export with the command from project policy, then the acceptance tests and the canary. |
 | Publish | Loopn creates the commit itself, pushes one branch and opens one pull request whose body is a report of what Loopn checked, not what the agent claims. It refuses any tree without a passing verdict for that exact base, tree, test command and policy. |
 | CI | Only check runs on the pushed commit count. A skipped required check is a failure. |
@@ -212,20 +253,21 @@ plans = "plans.json"      # goal text -> task manifest
 With Claude Code on your own subscription login, in the sandbox:
 
 ```toml
-[adapter]
-kind = "claude"
+[agents.claude]
 binary = "~/.local/bin/claude"
 config_dir = "~/.claude"
 
 [planner]
-kind = "claude"
+agents = ["claude"]
 
 [policy.acceptance]
 hidden_tests = true
 
 [tester]
-kind = "claude"
+agents = ["claude"]
 ```
+
+The single `[adapter]` table, with `kind = "claude"` in `[planner]` and `[tester]`, still works; it cannot be mixed with `[agents.*]`. For two agents see Agents and routing.
 
 `python3 -m loopn.smoke` runs one tiny task with the real CLI inside the sandbox and reports what happened.
 
@@ -235,12 +277,13 @@ kind = "claude"
 | --- | --- |
 | `loopn/store.py` | SQLite state: approvals, leases and fences, stages, operations, verdicts |
 | `loopn/pipeline.py` | Goals, the stages, merging, restart recovery, kill points |
-| `loopn/planner.py` | Planner interface, mock planner, plan limits |
-| `loopn/tester.py` | Tester interface, mock tester, checks on the tests it writes |
+| `loopn/agents.py` | Which agent does which job: routing, cooldowns, failover |
+| `loopn/planner.py` | Planner (any agent), mock planner, plan limits |
+| `loopn/tester.py` | Tester (any agent), mock tester, checks on the tests it writes |
 | `loopn/gitio.py` | Git plumbing in a repository only Loopn writes to |
 | `loopn/verify.py` | Change-set checks, the test run, acceptance tests and the canary |
 | `loopn/publish.py` | Deterministic commit, push, pull request |
 | `loopn/github.py`, `loopn/ci.py` | REST client and check evaluation |
-| `loopn/adapters/` | Adapter result type, the mock adapter, the Claude Code adapter |
+| `loopn/adapters/` | Adapter result type, the mock adapter, the Claude Code and Codex adapters |
 | `loopn/sandbox.py` | bubblewrap runner, Landlock network rule, plain runner |
 | `loopn/fakegithub.py` | Fake GitHub server used by the tests |
