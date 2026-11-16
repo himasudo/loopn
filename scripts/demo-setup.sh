@@ -9,6 +9,7 @@
 #
 # LOOPN_AGENTS=claude (default) or claude,codex or codex,claude chooses the agents, in routing order.
 # Each one must be installed and signed in for the user that runs Loopn.
+# LOOPN_PARALLEL=2 lets up to two tasks of the project run at once (1 to 8; default 1).
 set -euo pipefail
 repo=${1:?usage: GITHUB_TOKEN=... scripts/demo-setup.sh OWNER/REPO [AUTHOR NAME]}
 author=${2:-Loopn}
@@ -19,6 +20,8 @@ for name in "${names[@]}"; do
   case "$name" in claude|codex) ;; *) echo "LOOPN_AGENTS: unknown agent '$name' (use claude, codex)" >&2; exit 2 ;; esac
 done
 list=$(printf '"%s", ' "${names[@]}"); list="[${list%, }]"
+parallel=${LOOPN_PARALLEL:-1}
+case "$parallel" in [1-8]) ;; *) echo "LOOPN_PARALLEL: use a whole number from 1 to 8" >&2; exit 2 ;; esac
 here=$(cd "$(dirname "$0")/.." && pwd)
 demo=${LOOPN_DEMO_DIR:-$HOME/loopn-demo}
 remote="https://github.com/$repo.git"
@@ -41,6 +44,7 @@ fi
 
 cat > "$demo/loopn.toml" <<TOML
 poll_seconds = 20
+parallel = $parallel
 
 [project]
 name = "Loopn demo"

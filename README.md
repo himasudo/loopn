@@ -322,7 +322,7 @@ A fixed list of ways an agent can fake completion, run against the real pipeline
 
 ## Run the tests
 
-Python 3.11 or newer and Git. No other dependencies.
+Python 3.11 or newer and Git 2.38 or newer. No other dependencies.
 
 ```bash
 python3 -m unittest discover -s tests -v

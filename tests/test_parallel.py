@@ -3,13 +3,15 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 from loopn import Conflict, StaleFence, Store
 from loopn.adapters import MockAdapter
-from loopn.gitio import Repo
+from loopn.gitio import GitError, Repo
 from loopn.pipeline import IDLE, MAX_PARALLEL
 from loopn.sandbox import PlainRunner
 from loopn.store import CONFLICT
@@ -292,6 +294,18 @@ class ThreeWayMerge(unittest.TestCase):
         before = self.repo.git("for-each-ref").decode()
         self.repo.merge(self.base, self.tree(self.base_files), self.tip)
         self.assertEqual(self.repo.git("for-each-ref").decode(), before)
+
+    def test_a_git_too_old_to_merge_trees_says_so(self):
+        real = self.repo._run
+
+        def run(argv, **kwargs):
+            if argv[1:2] == ["merge-tree"]:     # what Git before 2.38 does with `--write-tree`
+                return subprocess.CompletedProcess(argv, 129, b"", b"usage: git merge-tree [<options>] <branch1> <branch2>")
+            return real(argv, **kwargs)
+
+        with mock.patch.object(self.repo, "_run", run):
+            with self.assertRaisesRegex(GitError, r"Git 2\.38 or newer \(this is git version"):
+                self.repo.merge(self.base, self.tree(self.base_files), self.tip)
 
     def test_a_branch_that_was_rewritten_still_merges_against_the_given_base(self):
         unrelated = self.commit({**self.base_files, "other.py": "z = 1\n"})        # a root commit: no shared history

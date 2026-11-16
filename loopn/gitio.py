@@ -191,6 +191,9 @@ class Repo:
         mine = self.commit(tree, base, "merge input", name="loopn", email="", when=0)
         proc = self._run(["git", "merge-tree", "--write-tree", "--name-only", "--merge-base=" + base, tip, mine],
                          cwd=None, env={"GIT_DIR": str(self.path)}, check=False, timeout=NETWORK_TIMEOUT)
+        if proc.returncode == 129:   # Git's usage error: this Git has no `merge-tree --write-tree`
+            found = self._run(["git", "--version"], cwd=None, check=False).stdout.decode().strip()
+            raise GitError("putting work on a moved branch needs Git 2.38 or newer (this is %s)" % (found or "unknown"))
         lines = proc.stdout.decode("utf-8", "surrogateescape").split("\n")
         if proc.returncode not in (0, 1) or len(lines[0]) not in (40, 64):
             raise GitError("git merge-tree failed: " + proc.stderr.decode("utf-8", "replace").strip()[-300:])
