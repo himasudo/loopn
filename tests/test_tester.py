@@ -57,8 +57,9 @@ class TesterStage(PipelineCase):
         self.pipeline({"mul": [HONEST]}).run()
         checkout = self.root / "pushed"
         subprocess.run(["git", "clone", "-q", "--branch", self.attempt()["branch"], str(self.remote), str(checkout)],
-                       check=True)
-        result = subprocess.run(TEST_COMMAND, cwd=checkout, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                       check=True, timeout=60, stdin=subprocess.DEVNULL)
+        result = subprocess.run(TEST_COMMAND, cwd=checkout, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                stdin=subprocess.DEVNULL, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout)
 
     def test_with_files_adds_and_replaces_even_where_a_directory_is_in_the_way(self):
