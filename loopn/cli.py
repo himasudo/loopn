@@ -12,7 +12,7 @@ import tomllib
 
 from .adapters import MockAdapter
 from .github import GitHub
-from .pipeline import IDLE, Pipeline
+from .pipeline import Pipeline
 from .planner import MockPlanner
 from .adapters.claude import ClaudeAdapter
 from .planner import ClaudePlanner
@@ -98,14 +98,47 @@ def cmd_approve(store, config, args):
     print(store.decide(store.request_approval(args.phase, user), user, grant=not args.reject))
 
 
+def _progress(store):
+    goals = ["goal %s" % g["state"] for g in store.read("goals") if g["state"] != "DONE"]
+    tasks = {t["id"]: t for t in store.read("tasks")}
+    running = ["%s %s%s" % (tasks[a["task_id"]]["local_id"], a["stage"], " pr#%s" % a["pr_number"] if a["pr_number"] else "")
+               for a in store.read("attempts") if a["state"] == "RUNNING"]
+    done = sum(1 for t in tasks.values() if t["state"] == "COMPLETED")
+    return "; ".join(goals + running + ["%d/%d tasks merged" % (done, len(tasks))])
+
+
+def _pending(store):
+    """(work is left, some of it is waiting on GitHub)."""
+    attempts = [a for a in store.read("attempts") if a["state"] == "RUNNING"]
+    goals = [g for g in store.read("goals") if g["state"] in ("QUEUED", "PLANNED", "RUNNING")]
+    return bool(attempts or goals), any(a["stage"] in ("PUBLISHED", "CI_GREEN") for a in attempts)
+
+
 def cmd_run(store, config, args):
     pipeline = build_pipeline(store, config)
+    last, failures = None, 0
     while True:
-        state = pipeline.run()
-        if args.once or state == IDLE:
-            print(state)
+        try:
+            state = pipeline.tick()
+            failures = 0
+        except Exception as exc:   # network or git trouble: the attempt is kept, try again after a pause
+            failures += 1
+            if args.once or failures >= 10:
+                raise
+            print("retrying after error (%d): %s" % (failures, str(exc)[:200]), flush=True)
+            time.sleep(max(pipeline.poll, 5))
+            continue
+        line = _progress(store)
+        if args.follow and line != last:
+            print(time.strftime("%H:%M:%S ") + line, flush=True)
+            last = line
+        if state == "progress":
+            continue
+        left, on_github = _pending(store)
+        if args.once or not left:
+            print("waiting" if on_github else "idle")
             return
-        time.sleep(pipeline.poll)
+        time.sleep(min(pipeline.poll, 5) or 0.2)
 
 
 def cmd_goal_add(store, config, args):
@@ -156,6 +189,7 @@ def main(argv=None):
     approve.set_defaults(func=cmd_approve)
     run = sub.add_parser("run", help="run approved tasks")
     run.add_argument("--once", action="store_true", help="stop when everything left is waiting on GitHub")
+    run.add_argument("--follow", action="store_true", help="print a line whenever something changes")
     run.set_defaults(func=cmd_run)
     sub.add_parser("status").set_defaults(func=cmd_status)
     cancel = sub.add_parser("cancel")

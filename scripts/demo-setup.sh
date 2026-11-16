@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Prepare a throwaway GitHub repository and a Loopn home for a first real autonomous run.
+#
+#   GITHUB_TOKEN=... scripts/demo-setup.sh OWNER/REPO [AUTHOR NAME]
+#
+# The repository must already exist on GitHub and be empty. The token needs
+# Contents and Pull requests read/write on that one repository. It is used from
+# the environment only and is never written to disk by this script.
+set -euo pipefail
+repo=${1:?usage: GITHUB_TOKEN=... scripts/demo-setup.sh OWNER/REPO [AUTHOR NAME]}
+author=${2:-Loopn}
+: "${GITHUB_TOKEN:?set GITHUB_TOKEN in the environment}"
+here=$(cd "$(dirname "$0")/.." && pwd)
+demo=${LOOPN_DEMO_DIR:-$HOME/loopn-demo}
+remote="https://github.com/$repo.git"
+auth="Authorization: Basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)"
+git_auth() { GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_COUNT=1 \
+  GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" GIT_CONFIG_VALUE_0="$auth" timeout 180 git "$@"; }
+
+mkdir -p "$demo"
+if [ -z "$(git_auth ls-remote "$remote" refs/heads/main)" ]; then
+  seed=$(mktemp -d)
+  cp -r "$here/examples/calc/." "$seed/"
+  git -C "$seed" init -q -b main
+  git -C "$seed" add -A
+  git -C "$seed" -c user.name="$author" -c user.email="" commit -q -m "Seed the calc example"
+  git_auth -C "$seed" push -q "$remote" main:refs/heads/main
+  echo "SEEDED: $repo main"
+else
+  echo "ALREADY SEEDED: $repo has a main branch"
+fi
+
+cat > "$demo/loopn.toml" <<TOML
+poll_seconds = 20
+
+[project]
+name = "Loopn demo"
+repository = "$repo"
+
+[policy]
+remote = "$remote"
+base = "main"
+test_command = ["python3", "-m", "unittest", "discover", "-s", "tests", "-q"]
+protected = [".github/**", "tests/**"]
+required_checks = ["tests"]
+
+[policy.author]
+name = "$author"
+email = ""
+
+[policy.autonomy]
+level = "autonomous"
+paths = ["src/**"]
+max_tasks = 3
+max_attempts = 2
+
+[adapter]
+kind = "claude"
+
+[planner]
+kind = "claude"
+TOML
+echo "CONFIG: $demo/loopn.toml"
+cd "$here"
+python3 -m loopn.cli --config "$demo/loopn.toml" project add 2>&1 | tail -1 | sed 's/^/PROJECT: /' || true
+echo "READY"

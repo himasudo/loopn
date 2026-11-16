@@ -32,9 +32,13 @@ class CrashMatrix(CliCase):
             if result.returncode == -signal.SIGKILL:
                 kills.append(plan.pop(0))
                 if self.query("SELECT COUNT(*) FROM attempts WHERE state='RUNNING'")[0][0]:
-                    # A live lease must keep everyone else out until it expires.
-                    blocked = self.loopn("run", "--once")
-                    self.assertEqual((blocked.returncode, blocked.stdout.strip()), (0, "idle"), point)
+                    # A live lease must keep everyone else out until it expires: a second
+                    # controller started now changes nothing.
+                    held = "SELECT fence, stage, owner FROM attempts"
+                    before, events = self.query(held), self.query("SELECT COUNT(*) FROM events")
+                    self.assertEqual(self.loopn("run", "--once").returncode, 0, point)
+                    self.assertEqual((self.query(held), self.query("SELECT COUNT(*) FROM events")),
+                                     (before, events), point)
                     self.expire_lease()
                 continue
             self.assertEqual(result.returncode, 0, result.stderr)

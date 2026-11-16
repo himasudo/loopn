@@ -14,6 +14,9 @@ import tarfile
 import tempfile
 
 
+NETWORK_TIMEOUT = 180  # seconds for fetch, ls-remote and push; a hung remote must not hang the controller
+
+
 class GitError(RuntimeError):
     pass
 
@@ -46,16 +49,19 @@ class Repo:
             self.git("config", "core.hooksPath", os.devnull)
             self.git("config", "gc.auto", "0")
 
-    def _run(self, argv, *, cwd, data=None, env=None, check=True):
-        proc = subprocess.run(argv, cwd=cwd, input=data, env=_env(env),
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    def _run(self, argv, *, cwd, data=None, env=None, check=True, timeout=None):
+        try:
+            proc = subprocess.run(argv, cwd=cwd, input=data, env=_env(env), timeout=timeout,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        except subprocess.TimeoutExpired:
+            raise GitError("%s timed out after %ss" % (" ".join(argv[:2]), timeout)) from None
         if check and proc.returncode != 0:
             raise GitError("%s failed: %s" % (" ".join(argv[:3]), proc.stderr.decode("utf-8", "replace").strip()[-500:]))
         return proc
 
-    def git(self, *args, data=None, env=None, cwd=None, check=True):
+    def git(self, *args, data=None, env=None, cwd=None, check=True, timeout=None):
         full = {"GIT_DIR": str(self.path), **(env or {})}
-        return self._run(["git", *args], cwd=cwd, data=data, env=full, check=check).stdout
+        return self._run(["git", *args], cwd=cwd, data=data, env=full, check=check, timeout=timeout).stdout
 
     def text(self, *args, **kw):
         return self.git(*args, **kw).decode("utf-8", "replace").strip()
@@ -75,16 +81,18 @@ class Repo:
     def fetch(self, remote, branch):
         """Fetch one branch and return its commit SHA."""
         ref = "refs/loopn/base/" + branch
-        self.git("fetch", "-q", "--no-tags", remote, "+refs/heads/%s:%s" % (branch, ref), env=self._auth(remote))
+        self.git("fetch", "-q", "--no-tags", remote, "+refs/heads/%s:%s" % (branch, ref), env=self._auth(remote),
+                 timeout=NETWORK_TIMEOUT)
         return self.text("rev-parse", "--verify", ref + "^{commit}")
 
     def remote_head(self, remote, branch):
-        out = self.text("ls-remote", remote, "refs/heads/" + branch, env=self._auth(remote))
+        out = self.text("ls-remote", remote, "refs/heads/" + branch, env=self._auth(remote), timeout=NETWORK_TIMEOUT)
         return out.split()[0] if out else None
 
     def push(self, remote, sha, branch):
         """Non-force push of exactly one commit to one branch."""
-        self.git("push", "-q", remote, "%s:refs/heads/%s" % (sha, branch), env=self._auth(remote))
+        self.git("push", "-q", remote, "%s:refs/heads/%s" % (sha, branch), env=self._auth(remote),
+                 timeout=NETWORK_TIMEOUT)
 
     # ---- trees -------------------------------------------------------------------------
 
