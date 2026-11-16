@@ -20,7 +20,7 @@ Agents write code faster than anyone can review it, and they sometimes make a ta
 | 6 | Codex adapter; routing between agents; quota and login expiry handled as agent states | Built and tested against stand-in CLIs; not yet run with a real Codex login |
 | 7 | Live status page and live agent view (`loopn serve`) | Built; run against stand-in CLIs and a real browser, not yet against a real agent |
 | 7 | `loopn eval`: a fixed task set through each agent, with cheating measured | Built; run against scripted agents, not yet against real ones |
-| 7 | Routing from past outcomes | Planned |
+| 7 | Routing from past outcomes (`strategy = "outcomes"`) | Built; opt-in, run against scripted agents only |
 | 8 | Several tasks at once in one repository | Planned |
 
 With acceptance tests on, every cheat in the suite is stopped. They are off unless the project's policy turns them on (see Acceptance tests), so unattended merging on a real repository needs that setting.
@@ -98,6 +98,9 @@ config_dir = "~/.codex"
 [routing]
 order = ["claude", "codex"]     # who implements, in order of preference
 repair = "other"                # after a rejected attempt, prefer an agent that has failed this task fewer times; "same" keeps the order
+strategy = "order"              # "outcomes": choose by how each agent's earlier attempts ended (see below)
+min_judged = 3                  # outcomes: an agent with fewer judged attempts than this is tried before the record decides
+window = 20                     # outcomes: an agent's record is its latest 20 judged attempts
 independent_tests = true        # acceptance tests come from a different agent than the implementer, when there is one
 quota_cooldown_seconds = 1800
 auth_cooldown_seconds = 900
@@ -116,6 +119,17 @@ agents = ["codex", "claude"]
 | Every agent that can do the job is unavailable | The attempt, or the goal if the planner is the one missing, waits. Nobody is asked again until the first cooldown ends; then that agent is tried once more. `loopn status` says who is back when. |
 | An attempt was rejected | The next attempt goes to the agent that has failed this task fewer times, so a second model gets the repair. |
 | Acceptance tests are needed | They are written by an agent other than the one implementing, when another one is available. |
+
+With `strategy = "outcomes"`, an attempt no longer goes to the first agent in `order`. Each agent has a record: how many of its latest `window` judged attempts were merged. An attempt is judged when the work itself was decided on: it was merged, or rejected by verification or CI, or the agent failed, or left a workspace that was refused. Attempts that ended for another reason say nothing about the agent and are not counted: cancelled by the owner, a pull request changed or closed by someone else, an attempt sent back because the agent was out of quota. The choice follows these rules in order:
+
+1. A repair follows `repair`, as before: the agent that has failed this task least (`other`), or the one that failed it last (`same`).
+2. An agent with fewer than `min_judged` judged attempts goes before one with enough, the least tried first, so every agent has a record before the record decides.
+3. Then the higher share merged, counting two merged and two rejected attempts before the first result, `(merged + 2) / (judged + 4)`, so one result moves the choice little.
+4. A tie goes to `order`.
+
+Every attempt records the numbers and the rule that chose its agent (`outcomes: codex, 7 of 9 judged attempts merged; best record`), shown by `loopn status` and the page while it runs and kept in the event log. Both also show each agent's record whichever strategy is set.
+
+The record is counted over every task in this home alike, so it does not know that an agent is better at one kind of task or language. It counts merges, so it cannot tell a weak agent from a task too hard for all of them. The rule is deterministic: an agent that has stopped getting first attempts only gets work as a repair, or while the better agent is unavailable, and keeps its old record until then, since the window counts its own latest attempts and not time. This has been run against scripted agents, not real ones.
 
 `loopn agents` runs each agent's `--version` inside the sandbox, with no model call, and lists the cooldowns. Install Codex however you like (`npm install -g @openai/codex` or its native release) and sign in once with `codex login`; the sandbox mounts only `~/.codex` for it.
 
@@ -350,7 +364,7 @@ The single `[adapter]` table, with `kind = "claude"` in `[planner]` and `[tester
 | --- | --- |
 | `loopn/store.py` | SQLite state: approvals, leases and fences, stages, operations, verdicts |
 | `loopn/pipeline.py` | Goals, the stages, merging, restart recovery, kill points |
-| `loopn/agents.py` | Which agent does which job: routing, cooldowns, failover |
+| `loopn/agents.py` | Which agent does which job: routing (by order or by past outcomes), cooldowns, failover |
 | `loopn/planner.py` | Planner (any agent), mock planner, plan limits |
 | `loopn/tester.py` | Tester (any agent), mock tester, checks on the tests it writes |
 | `loopn/gitio.py` | Git plumbing in a repository only Loopn writes to |

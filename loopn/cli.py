@@ -17,7 +17,7 @@ import tomllib
 from .adapters import MockAdapter
 from .adapters.claude import ClaudeAdapter
 from .adapters.codex import CodexAdapter
-from .agents import Fleet
+from .agents import WINDOW, Fleet
 from .github import GitHub
 from .pipeline import Pipeline
 from .planner import MockPlanner
@@ -121,7 +121,8 @@ def build_fleet(store, config, adapters):
     try:
         fleet = Fleet(store, adapters, order=routing.get("order"), planners=planners, testers=testers,
                       repair=routing.get("repair", "other"),
-                      independent_tests=routing.get("independent_tests", True), cooldowns=cooldowns)
+                      independent_tests=routing.get("independent_tests", True), cooldowns=cooldowns,
+                      **{key: routing[key] for key in ("strategy", "min_judged", "window") if key in routing})
     except ValueError as exc:
         raise SystemExit("routing: %s" % exc)
     if "planner" in config and planner is None:
@@ -255,9 +256,19 @@ def _cooldown(store, info):
     return "%s, back in %d min" % (info["status"], max(1, round((info["until"] - store.clock()) / 60)))
 
 
+def _window(config):
+    """How many of an agent's latest judged attempts make up its record; `build_fleet` is what refuses a bad value."""
+    value = config.get("routing", {}).get("window", WINDOW)
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 1 else WINDOW
+
+
 def cmd_status(store, config, args):
     for name, info in store.agents_down().items():
         print("agent %-10s unavailable: %s" % (name, _cooldown(store, info)))
+    window = _window(config)
+    for name, record in sorted(store.agent_outcomes(window).items()):
+        print("agent %-10s %d of %d judged attempts merged%s" % (
+            name, record["merged"], record["judged"], " (the latest %d)" % window if record["judged"] == window else ""))
     for goal in store.read("goals"):
         print("goal  %-12s %s%s" % (goal["state"], goal["text"][:60],
                                     "  [%s]" % goal["reason"] if goal["reason"] else ""))
@@ -336,7 +347,7 @@ def cmd_serve(store, config, args):
     try:
         httpd = server.make_server(store, config["home"], repository=config["project"]["repository"], host=host, port=port,
                                    token=token, agents=agents, hosts=[*section.get("allow_hosts", []), *args.allow_host],
-                                   web_url=web_url)
+                                   web_url=web_url, window=_window(config))
     except (OSError, ValueError) as exc:
         raise SystemExit("serve: %s" % exc)
     address, bound = httpd.server_address[:2]

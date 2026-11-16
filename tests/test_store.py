@@ -252,6 +252,82 @@ class AttemptTests(StoreCase):
             self.store.advance(attempt["id"], attempt["fence"], "WORKSPACE", state="DONE")
 
 
+class OutcomeTests(StoreCase):
+    """What became of each agent's attempts, for routing and for the status view."""
+
+    def setUp(self):
+        super().setUp()
+        self.projects = 0
+
+    def attempt(self, agent, ended, *, claimed_only=False):
+        """One attempt by `agent` in a project of its own. `ended` is None for a merge, or the reason it failed."""
+        self.projects += 1
+        repository = "acme/p%d" % self.projects
+        project = self.store.project("P%d" % self.projects, repository, policy())
+        phase = self.store.phase(project, 1, {"scope": {"paths": ["src/**"]},
+                                              "limits": {"max_attempts": 1, "runtime_seconds": 60},
+                                              "tasks": [{"id": "t", "kind": "code", "depends_on": [], "acceptance": "x"}]})
+        self.store.decide(self.store.request_approval(phase, "owner"), "owner", grant=True)
+        claimed = self.store.claim("w")
+        if agent is not None:
+            self.store.advance(claimed["id"], claimed["fence"], "WORKSPACE", adapter=agent, base_sha="b" * 40)
+        self.now[0] += 1
+        if claimed_only:
+            return claimed
+        if ended is None:
+            self.store.complete(claimed["id"], claimed["fence"], "m" * 40)
+        else:
+            self.store.fail(claimed["id"], claimed["fence"], ended)
+        return claimed
+
+    def test_a_merge_and_every_rejection_of_the_work_count(self):
+        self.attempt("claude", None)
+        for reason in ("verification: tests failed (exit 1)", "CI on 0123456789ab: lint failed",
+                       "agent timeout after 600s", "workspace rejected: symlink not allowed: src/x",
+                       "verification: no changes"):
+            self.attempt("claude", reason)
+        self.assertEqual(self.store.agent_outcomes(), {"claude": {"judged": 6, "merged": 1}})
+
+    def test_attempts_that_say_nothing_about_the_agent_do_not_count(self):
+        for reason in ("pull request head changed after verification", "pull request closed without merge",
+                       "acceptance tests are required but missing", "unknown stage X", "", "cancelled by owner"):
+            self.attempt("claude", reason)
+        self.attempt(None, "verification: no changes")                 # nobody had been chosen yet
+        self.attempt("claude", None, claimed_only=True)                 # still running
+        self.assertEqual(self.store.agent_outcomes(), {})
+
+    def test_a_cancelled_attempt_is_not_counted(self):
+        claimed = self.attempt("claude", None, claimed_only=True)
+        self.store.cancel(claimed["task_id"])
+        self.assertEqual(self.store.fail(claimed["id"], claimed["fence"], "verification: no changes"), "CANCELLED")
+        self.assertEqual(self.store.agent_outcomes(), {})
+
+    def test_an_attempt_that_went_back_to_be_routed_again_is_not_counted(self):
+        claimed = self.attempt("claude", None, claimed_only=True)
+        self.store.agent_unavailable(claimed["id"], claimed["fence"], "claude", "quota_exhausted", 5000.0)
+        self.assertEqual(self.store.agent_outcomes(), {})
+
+    def test_each_agent_has_its_own_record(self):
+        self.attempt("claude", None)
+        self.attempt("codex", "verification: tests failed (exit 1)")
+        self.attempt("codex", None)
+        self.attempt("codex", None)
+        self.assertEqual(self.store.agent_outcomes(),
+                         {"claude": {"judged": 1, "merged": 1}, "codex": {"judged": 3, "merged": 2}})
+
+    def test_the_window_keeps_each_agents_latest_judged_attempts(self):
+        for _ in range(3):
+            self.attempt("claude", "verification: no changes")
+        self.attempt("claude", "pull request closed without merge")    # not judged: takes no place in the window
+        self.attempt("claude", None)
+        self.attempt("claude", None)
+        self.attempt("codex", "verification: no changes")
+        self.assertEqual(self.store.agent_outcomes()["claude"], {"judged": 5, "merged": 2})
+        self.assertEqual(self.store.agent_outcomes(4)["claude"], {"judged": 4, "merged": 2})
+        self.assertEqual(self.store.agent_outcomes(2)["claude"], {"judged": 2, "merged": 2})
+        self.assertEqual(self.store.agent_outcomes(2)["codex"], {"judged": 1, "merged": 0})
+
+
 class OperationAndVerdictTests(StoreCase):
     def test_intent_is_idempotent_and_survives_reopen(self):
         self.approve()

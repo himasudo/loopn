@@ -9,6 +9,10 @@ Three jobs can use different agents. Implementing a task follows `order`; after 
 prefers an agent that has not failed this task yet. Planning and writing acceptance tests follow their
 own lists, and a tester prefers an agent other than the one implementing, so one model's blind spot is
 less likely to sit on both sides of the check.
+
+With `strategy = "outcomes"` the first attempt of a task goes to the agent whose work has been merged most
+often lately, after every agent has been tried `min_judged` times. The record is read from the store; no
+model is asked and nothing is guessed.
 """
 from __future__ import annotations
 
@@ -20,6 +24,10 @@ from .planner import AgentPlanner
 from .tester import AgentTester
 
 COOLDOWNS = {QUOTA_EXHAUSTED: 1800, AUTH_EXPIRED: 900}
+STRATEGIES = ("order", "outcomes")
+MIN_JUDGED = 3          # judged attempts an agent needs before its record is trusted over trying it
+WINDOW = 20             # an agent's record is its latest this-many judged attempts
+PRIOR = 2               # merged and rejected attempts assumed before any evidence, so one result decides little
 
 
 class AgentsUnavailable(Exception):
@@ -30,9 +38,20 @@ class AgentsUnavailable(Exception):
         self.detail, self.seconds = detail, seconds
 
 
+class Choice(str):
+    """The name of the agent chosen for an attempt. `why` says what decided it when that is worth recording."""
+    why = None
+
+
+def _whole(name, value, least):
+    if isinstance(value, bool) or not isinstance(value, int) or value < least:
+        raise ValueError("%s must be a whole number, at least %d" % (name, least))
+
+
 class Fleet:
     def __init__(self, store, adapters, *, order=None, planners=None, testers=None, repair="other",
-                 independent_tests=True, cooldowns=None, timeout=900):
+                 independent_tests=True, cooldowns=None, timeout=900, strategy="order", min_judged=MIN_JUDGED,
+                 window=WINDOW):
         self.store, self.adapters, self.timeout = store, adapters, timeout
         self.order = list(order or adapters)
         self.planners = list(planners or self.order)
@@ -44,6 +63,13 @@ class Fleet:
         if repair not in ("other", "same"):
             raise ValueError("repair must be 'other' or 'same'")
         self.repair, self.independent_tests = repair, independent_tests
+        if strategy not in STRATEGIES:
+            raise ValueError("strategy must be one of: %s" % ", ".join(STRATEGIES))
+        _whole("min_judged", min_judged, 0)
+        _whole("window", window, 1)
+        if window < min_judged:
+            raise ValueError("window must be at least min_judged, or no agent could ever have enough judged attempts")
+        self.strategy, self.min_judged, self.window = strategy, min_judged, window
         self.cooldowns = {**COOLDOWNS, **(cooldowns or {})}
 
     # ---- health ------------------------------------------------------------------------
@@ -81,10 +107,51 @@ class Fleet:
         usable = self._usable(self.order)
         if not usable:
             raise self._none("implement", self.order)
+        if self.strategy == "outcomes":
+            return self._by_outcomes(usable, ctx)
         if self.repair == "other" and len(self.order) > 1:
             tried = Counter(self.store.task_adapters(ctx["task_id"]))
             usable.sort(key=lambda name: tried[name])           # stable: ties keep the configured order
         return usable[0]
+
+    def _by_outcomes(self, usable, ctx):
+        """Pick among the usable agents by what became of their earlier attempts.
+
+        In this order: for a repair, the agent the repair rule asks for (`other`: one that has failed this task
+        least; `same`: the one that failed it last); then an agent with fewer than `min_judged` judged attempts,
+        the least tried first, so every agent gets a record before the record decides; then the highest share
+        of merged attempts, counting `PRIOR` of each kind before the first result so a single one decides
+        little; then the configured order.
+        """
+        record = self.store.agent_outcomes(self.window)
+        record = {name: record.get(name, {"judged": 0, "merged": 0}) for name in usable}
+        failed = self.store.task_adapters(ctx["task_id"])
+        count = Counter(failed)
+
+        def key(name):
+            judged, merged = record[name]["judged"], record[name]["merged"]
+            repair = count[name] if self.repair == "other" else int(not failed or name != failed[-1])
+            if judged < self.min_judged:
+                return (repair, 0, judged)
+            return (repair, 1, -(merged + PRIOR) / (judged + 2 * PRIOR))
+
+        ranked = sorted(usable, key=key)                        # stable: ties keep the configured order
+        best = Choice(ranked[0])
+        if len(ranked) == 1:
+            best.why = "only agent available"
+        else:
+            a, b = key(best), key(ranked[1])
+            if a[0] != b[0]:
+                best.why = ("has not failed this task" if self.repair == "other" else "the agent that tried this task last")
+            elif a[1] == 0 and (b[1] == 1 or a[2] != b[2]):
+                best.why = "still being tried out"
+            elif a[1] == 1 and a[2] != b[2]:
+                best.why = "best record"
+            else:
+                best.why = "first in the configured order"
+        best.why = "outcomes: %s, %d of %d judged attempts merged; %s" % (
+            best, record[best]["merged"], record[best]["judged"], best.why)
+        return best
 
     # ---- planning and testing ----------------------------------------------------------
 

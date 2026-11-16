@@ -72,7 +72,8 @@ def _small(detail):
 class Dashboard:
     """What the page shows, and the three things it may change. No HTTP in here."""
 
-    def __init__(self, store, home, *, repository, agents=(), web_url=None):
+    def __init__(self, store, home, *, repository, agents=(), web_url=None, window=None):
+        self.window = window                    # how many of an agent's latest judged attempts make its record
         self.store = store                      # shared between threads: every use holds self.lock
         self.live_dir = Path(home) / "live"
         self.repository = repository
@@ -112,6 +113,7 @@ class Dashboard:
         events = db.execute("SELECT * FROM events ORDER BY seq DESC LIMIT ?", (EVENTS,)).fetchall()
         controller = store.controller()
         down = {row["name"]: row for row in db.execute("SELECT * FROM agent_health WHERE until>?", (now,))}
+        record = store.agent_outcomes(self.window)
         try:
             files = set(os.listdir(self.live_dir))
         except OSError:
@@ -160,7 +162,9 @@ class Dashboard:
                         "url": ("%s/%s" % (self.web_url, project["repository"])
                                 if self.web_url and REPOSITORY.fullmatch(project["repository"]) else None)} if project else None,
             "controller": {"running": True} if running else {"running": False, "last_seen": controller and controller["at"]},
-            "agents": [{**agent, "status": down[agent["name"]]["status"] if agent["name"] in down else "ready",
+            "agents": [{**agent, "judged": record.get(agent["name"], {}).get("judged", 0),
+                        "merged": record.get(agent["name"], {}).get("merged", 0),
+                        "status": down[agent["name"]]["status"] if agent["name"] in down else "ready",
                         "until": down[agent["name"]]["until"] if agent["name"] in down else None,
                         "reason": _clip(down[agent["name"]]["reason"], 300) if agent["name"] in down else ""}
                        for agent in self.agents],
@@ -375,10 +379,11 @@ def is_loopback(host):
         return False
 
 
-def make_server(store, home, *, repository, host="127.0.0.1", port=8470, token, agents=(), hosts=(), web_url=None):
+def make_server(store, home, *, repository, host="127.0.0.1", port=8470, token, agents=(), hosts=(), web_url=None,
+                window=None):
     if len(token) < MIN_TOKEN:
         raise ValueError("the access token must be at least %d characters" % MIN_TOKEN)
     if web_url and not re.fullmatch(r"https?://[^\s/]+(/\S*)?", web_url):
         raise ValueError("web_url must be an http(s) address")
-    app = Dashboard(store, home, repository=repository, agents=agents, web_url=web_url)
+    app = Dashboard(store, home, repository=repository, agents=agents, web_url=web_url, window=window)
     return Server((host, port), app=app, token=token, hosts=hosts)

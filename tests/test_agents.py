@@ -3,10 +3,11 @@ import json
 import os
 from pathlib import Path
 import unittest
+from unittest import mock
 
 from loopn import Store
 from loopn.adapters import AUTH_EXPIRED, QUOTA_EXHAUSTED, AdapterUnavailable, MockAdapter, Result
-from loopn.agents import Fleet
+from loopn.agents import AgentsUnavailable, Fleet
 from loopn.github import GitHub
 from loopn.pipeline import IDLE, WAITING, Pipeline
 from loopn.planner import MANIFEST_SCHEMA
@@ -294,6 +295,144 @@ class Health(FleetCase):
                 Fleet(self.store, adapters, **options)
 
 
+class Outcomes(FleetCase):
+    """Routing by what became of earlier attempts. Each test gives the record directly: {agent: (merged, judged)}."""
+
+    def route(self, record, *, failed=(), **options):
+        fleet = Fleet(self.store, {name: Agent(name) for name in record}, strategy="outcomes", **options)
+        found = {name: {"merged": merged, "judged": judged} for name, (merged, judged) in record.items()}
+        with mock.patch.object(self.store, "agent_outcomes", return_value=found), \
+                mock.patch.object(self.store, "task_adapters", return_value=list(failed)):
+            return fleet.route({"task_id": "task"})
+
+    def test_the_best_record_wins_once_every_agent_has_enough_attempts(self):
+        choice = self.route({"a": (2, 5), "b": (4, 5)})
+        self.assertEqual((choice, choice.why), ("b", "outcomes: b, 4 of 5 judged attempts merged; best record"))
+
+    def test_an_agent_with_too_few_attempts_is_tried_before_the_record_decides(self):
+        choice = self.route({"a": (5, 5), "b": (0, 2)})
+        self.assertEqual((choice, choice.why), ("b", "outcomes: b, 0 of 2 judged attempts merged; still being tried out"))
+
+    def test_the_least_tried_agent_goes_first(self):
+        self.assertEqual(self.route({"a": (0, 2), "b": (0, 1), "c": (3, 3)}), "b")
+
+    def test_min_judged_says_how_much_evidence_is_enough(self):
+        record = {"a": (1, 1), "b": (0, 0)}
+        self.assertEqual(self.route(record), "b")                      # three are needed: b has none, so it is tried
+        self.assertEqual(self.route(record, min_judged=0), "a")        # none are needed: a's one merge is enough
+        self.assertEqual(self.route({"a": (0, 1), "b": (0, 0)}, min_judged=0), "b")
+
+    def test_one_result_decides_little(self):
+        self.assertEqual(self.route({"a": (1, 1), "b": (7, 10)}, min_judged=1), "b")     # 3/5 against 9/14
+
+    def test_a_tie_goes_to_the_configured_order(self):
+        record = {"a": (2, 4), "b": (2, 4)}
+        choice = self.route(record)
+        self.assertEqual((choice, choice.why), ("a", "outcomes: a, 2 of 4 judged attempts merged; first in the configured order"))
+        self.assertEqual(self.route(record, order=["b", "a"]), "b")
+        self.assertEqual(self.route({"a": (0, 0), "b": (0, 0)}), "a")
+
+    def test_a_repair_goes_to_an_agent_that_has_not_failed_the_task(self):
+        choice = self.route({"a": (9, 10), "b": (1, 10)}, failed=["a"])
+        self.assertEqual((choice, choice.why), ("b", "outcomes: b, 1 of 10 judged attempts merged; has not failed this task"))
+
+    def test_a_repair_can_stay_with_the_agent_that_failed_last(self):
+        record = {"a": (1, 10), "b": (9, 10)}
+        choice = self.route(record, failed=["b", "a"], repair="same")
+        self.assertEqual((choice, choice.why),
+                         ("a", "outcomes: a, 1 of 10 judged attempts merged; the agent that tried this task last"))
+        self.assertEqual(self.route(record, repair="same"), "b")         # a first attempt goes by the record
+
+    def test_an_agent_in_cooldown_is_not_chosen(self):
+        self.store.agent_down("b", QUOTA_EXHAUSTED, 5000.0)
+        choice = self.route({"a": (1, 10), "b": (9, 10)})
+        self.assertEqual((choice, choice.why), ("a", "outcomes: a, 1 of 10 judged attempts merged; only agent available"))
+
+    def test_when_every_agent_is_down_the_attempt_waits_for_the_first_to_return(self):
+        self.store.agent_down("a", QUOTA_EXHAUSTED, 3000.0)
+        self.store.agent_down("b", AUTH_EXPIRED, 2000.0)
+        with self.assertRaises(AgentsUnavailable) as caught:
+            self.route({"a": (1, 1), "b": (0, 1)})
+        self.assertEqual(caught.exception.seconds, 1000)
+
+    def test_the_order_strategy_does_not_look_at_the_record(self):
+        fleet = Fleet(self.store, {name: Agent(name) for name in ("a", "b")})
+        with mock.patch.object(self.store, "agent_outcomes", return_value={"b": {"merged": 9, "judged": 9}}) as record:
+            choice = fleet.route({"task_id": "task"})
+        self.assertEqual((choice, getattr(choice, "why", None)), ("a", None))
+        record.assert_not_called()
+
+    def test_the_record_is_the_configured_window(self):
+        fleet = Fleet(self.store, {"a": Agent("a")}, strategy="outcomes", window=7)
+        with mock.patch.object(self.store, "agent_outcomes", return_value={}) as record:
+            fleet.route({"task_id": "task"})
+        record.assert_called_once_with(7)
+
+    def test_fleet_refuses_strategies_and_numbers_it_cannot_use(self):
+        adapters = {"first": MockAdapter({})}
+        for options in ({"strategy": "random"}, {"min_judged": -1}, {"min_judged": 1.5}, {"min_judged": True},
+                        {"window": 0}, {"window": "20"}, {"min_judged": 5, "window": 4}):
+            with self.assertRaises(ValueError, msg=str(options)):
+                Fleet(self.store, adapters, **options)
+        Fleet(self.store, adapters, strategy="outcomes", min_judged=0, window=1)
+        Fleet(self.store, adapters, strategy="outcomes", min_judged=3, window=3)
+
+
+class LearningFromOutcomes(FleetCase):
+    """Four independent tasks and two agents: `weak` changes nothing, `strong` does the work."""
+    autonomy = {"level": "autonomous", "paths": ["src/**"]}
+    tasks = [(name, []) for name in ("t1", "t2", "t3", "t4")]
+
+    def agents(self):
+        return (Agent("weak", {name: [{"files": {}}] for name, _ in self.tasks}),
+                Agent("strong", {name: [{"files": {"src/%s.py" % name: "x = 1\n"}}] for name, _ in self.tasks}))
+
+    def routed(self):
+        """What the pipeline recorded when it chose an agent: [(agent, why)], oldest first."""
+        found = []
+        for event in self.store.read("events"):
+            detail = json.loads(event["detail"])
+            if event["action"] == "stage" and detail.get("stage") == "WORKSPACE":
+                found.append((detail["adapter"], detail.get("detail")))
+        return found
+
+    def test_an_agent_whose_work_is_rejected_stops_getting_first_attempts(self):
+        self.approve(self.tasks, max_attempts=3)
+        pipeline = self.fleet_pipeline(self.agents(), strategy="outcomes", min_judged=1)
+        self.assertEqual(self.run_with_ci(pipeline), IDLE)
+        self.assertEqual([(a["adapter"], a["state"]) for a in self.store.read("attempts")],
+                         [("weak", "FAILED"), ("strong", "DONE"), ("strong", "DONE"), ("strong", "DONE"), ("strong", "DONE")])
+        self.assertEqual(self.store.agent_outcomes(),
+                         {"weak": {"judged": 1, "merged": 0}, "strong": {"judged": 4, "merged": 4}})
+        self.assertEqual(self.routed(), [
+            ("weak", "outcomes: weak, 0 of 0 judged attempts merged; first in the configured order"),
+            ("strong", "outcomes: strong, 0 of 0 judged attempts merged; has not failed this task"),
+            ("strong", "outcomes: strong, 1 of 1 judged attempts merged; best record"),
+            ("strong", "outcomes: strong, 2 of 2 judged attempts merged; best record"),
+            ("strong", "outcomes: strong, 3 of 3 judged attempts merged; best record")])
+
+    def test_without_the_strategy_the_first_agent_in_the_order_gets_every_first_attempt(self):
+        self.approve(self.tasks, max_attempts=3)
+        self.assertEqual(self.run_with_ci(self.fleet_pipeline(self.agents())), IDLE)
+        self.assertEqual([(a["adapter"], a["state"]) for a in self.store.read("attempts")],
+                         [("weak", "FAILED"), ("strong", "DONE")] * 4)
+        self.assertEqual({why for _, why in self.routed()}, {None})
+
+
+class WhyThisAgent(FleetCase):
+    def test_the_attempt_says_why_while_it_runs(self):
+        self.approve()
+        pipeline = self.fleet_pipeline([Agent("first"), Agent("second")], strategy="outcomes")
+        self.assertEqual(pipeline.run(), WAITING)
+        self.assertEqual(self.attempt()["detail"],
+                         "outcomes: first, 0 of 0 judged attempts merged; first in the configured order")
+
+    def test_nothing_is_said_when_the_order_decides(self):
+        self.approve()
+        self.assertEqual(self.fleet_pipeline([Agent("first"), Agent("second")]).run(), WAITING)
+        self.assertIsNone(self.attempt()["detail"])
+
+
 class TwoScriptedAgents(CliCase):
     """Two scripted agents named in the config, in this order. The first reports that it is out of quota."""
     first = {"mul": [{"status": "quota_exhausted"}]}
@@ -335,7 +474,22 @@ class SecondAgentTakesOver(TwoScriptedAgents):
         self.loopn("run", "--once")
         self.fake.merge(1)
         self.assertEqual(self.loopn("run", "--once").stdout.strip(), "idle")
-        self.assertIn("COMPLETED", self.loopn("status").stdout)
+        status = self.loopn("status").stdout
+        self.assertIn("COMPLETED", status)
+        self.assertIn("agent second     1 of 1 judged attempts merged", status)
+        self.assertNotIn("agent first      1 of", status)
+
+
+class RoutingByOutcomes(TwoScriptedAgents):
+    def setUp(self):
+        super().setUp()
+        self.config.write_text(self.config.read_text().replace(
+            'order = ["first", "second"]', 'order = ["first", "second"]\nstrategy = "outcomes"\nmin_judged = 1'))
+
+    def test_status_says_why_the_agent_was_chosen(self):
+        self.approve()
+        self.loopn("run", "--once")
+        self.assertIn("outcomes: second, 0 of 0 judged attempts merged; only agent available", self.loopn("status").stdout)
 
 
 class EveryAgentDown(TwoScriptedAgents):
@@ -377,6 +531,24 @@ class ConfigurationMistakes(CliCase):
         self.rewrite('[adapter]\nkind = "mock"\nscript = "mock.json"\n',
                      '[agents.mock]\nkind = "mock"\nscript = "mock.json"\n[routing]\norder = ["claude"]\n')
         self.refused("routing: unknown or missing agent: claude")
+
+    def routing(self, *lines):
+        self.rewrite('[adapter]\nkind = "mock"\nscript = "mock.json"\n',
+                     '[agents.mock]\nkind = "mock"\nscript = "mock.json"\n[routing]\n' + "\n".join(lines) + "\n")
+
+    def test_a_routing_strategy_that_does_not_exist_is_refused(self):
+        self.routing('strategy = "random"')
+        self.refused("routing: strategy must be one of: order, outcomes")
+
+    def test_routing_numbers_must_be_whole_and_fit_together(self):
+        original = self.config.read_text()
+        for lines, expect in ((['min_judged = -1'], "min_judged must be a whole number, at least 0"),
+                              (['window = 0'], "window must be a whole number, at least 1"),
+                              (['window = "20"'], "window must be a whole number, at least 1"),
+                              (['min_judged = 5', 'window = 4'], "window must be at least min_judged")):
+            self.config.write_text(original)
+            self.routing(*lines)
+            self.refused("routing: " + expect)
 
     def test_an_unknown_kind_is_refused(self):
         self.rewrite('[adapter]\nkind = "mock"', '[adapter]\nkind = "gpt"')

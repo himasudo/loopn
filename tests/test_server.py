@@ -14,7 +14,7 @@ import threading
 import unittest
 
 from loopn import Store
-from loopn.server import allowed_host, make_server
+from loopn.server import Dashboard, allowed_host, make_server
 
 from support import REPO_ROOT, CliCase
 
@@ -301,6 +301,40 @@ class State(ServerCase):
         self.assertEqual({a["name"]: a["status"] for a in self.state()["agents"]}["claude"], "ready")
         self.now[0] = 1901.0
         self.assertEqual({a["name"]: a["status"] for a in self.state()["agents"]}["codex"], "ready")
+
+    def test_agents_show_how_their_attempts_ended(self):
+        self.project()
+        _, phase = self.plan("two things", names=("mul", "docs"))
+        self.approve(phase)
+        merged = self.store.claim("w")
+        self.store.advance(merged["id"], merged["fence"], "WORKSPACE", adapter="claude", base_sha="b" * 40)
+        self.store.complete(merged["id"], merged["fence"], "m" * 40)
+        self.now[0] += 1
+        rejected = self.store.claim("w")
+        self.store.advance(rejected["id"], rejected["fence"], "WORKSPACE", adapter="claude", base_sha="b" * 40)
+        self.store.fail(rejected["id"], rejected["fence"], "verification: no changes")
+        agents = {a["name"]: a for a in self.state()["agents"]}
+        self.assertEqual((agents["claude"]["judged"], agents["claude"]["merged"]), (2, 1))
+        self.assertEqual((agents["codex"]["judged"], agents["codex"]["merged"]), (0, 0))
+
+    def test_the_record_is_the_latest_attempts_when_a_window_is_set(self):
+        self.project()
+        _, phase = self.plan("two things", names=("mul", "docs"))
+        self.approve(phase)
+        for reason in ("verification: no changes", None):
+            attempt = self.store.claim("w")
+            self.store.advance(attempt["id"], attempt["fence"], "WORKSPACE", adapter="claude", base_sha="b" * 40)
+            self.now[0] += 1
+            if reason:
+                self.store.fail(attempt["id"], attempt["fence"], reason)
+            else:
+                self.store.complete(attempt["id"], attempt["fence"], "m" * 40)
+        latest = Dashboard(self.store, self.home, repository=self.repository, agents=self.agents, window=1).state()
+        claude = {a["name"]: a for a in latest["agents"]}["claude"]
+        self.assertEqual((claude["judged"], claude["merged"]), (1, 1))
+        everything = Dashboard(self.store, self.home, repository=self.repository, agents=self.agents).state()
+        claude = {a["name"]: a for a in everything["agents"]}["claude"]
+        self.assertEqual((claude["judged"], claude["merged"]), (2, 1))
 
     def test_the_page_can_tell_whether_a_controller_is_running(self):
         self.assertFalse(self.state()["controller"]["running"])

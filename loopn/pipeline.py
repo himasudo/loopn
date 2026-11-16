@@ -244,7 +244,8 @@ class Pipeline:
                 if reason:
                     store.fail(attempt_id, fence, reason, consume=False, retry=False)
                     return PROGRESS
-                store.advance(attempt_id, fence, "WORKSPACE", base_sha=base, adapter=name, detail=None)
+                store.advance(attempt_id, fence, "WORKSPACE", base_sha=base, adapter=name,
+                              detail=getattr(name, "why", None))     # why this agent, when routing kept a reason
                 crash_point("after_workspace")
 
             elif stage == "WORKSPACE":

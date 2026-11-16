@@ -330,6 +330,7 @@ function render() {
     const ready = a.status === "ready";
     return h("span", { class: "chip " + (ready ? "ok" : "warn"), title: a.reason || null },
       h("i", { class: "dot" }), h("b", {}, a.name), a.kind !== a.name ? h("span", { class: "dim" }, a.kind) : null,
+      a.judged ? h("span", { class: "dim", title: a.merged + " of " + a.judged + " judged attempts were merged" }, a.merged + " of " + a.judged + " merged") : null,
       ready ? h("span", { class: "dim" }, "ready")
             : h("span", { class: "dim", "data-until": a.until, "data-prefix": (AGENT[a.status] || a.status) + ", back " }, (AGENT[a.status] || a.status) + ", back " + inTime(a.until)));
   }));

@@ -245,6 +245,8 @@ CREATE TABLE IF NOT EXISTS events(
 
 STAGES = ("CLAIMED", "WORKSPACE", "FROZEN", "VERIFIED", "PUBLISHED", "CI_GREEN")
 _ATTEMPT_FIELDS = {"adapter", "base_sha", "tree_sha", "commit_sha", "branch", "pr_number", "detail"}
+# How the pipeline words a rejection of the work itself; see Store.agent_outcomes.
+JUDGED = ("verification: ", "CI on ", "agent ", "workspace rejected: ")
 _TABLES = ("projects", "phases", "tasks", "approvals", "attempts", "operations", "verdicts", "goals", "hidden",
            "agent_health", "events")
 GOAL_LIVE = ("QUEUED", "PLANNED", "NEEDS_OWNER", "RUNNING")
@@ -729,6 +731,27 @@ class Store:
         rows = self.db.execute("""SELECT adapter FROM attempts WHERE task_id=? AND state='FAILED' AND adapter IS NOT NULL
             ORDER BY started, rowid""", (task_id,)).fetchall()
         return [row["adapter"] for row in rows]
+
+    def agent_outcomes(self, window=None):
+        """What became of each agent's attempts: {agent: {"judged": n, "merged": m}}.
+
+        An attempt counts once the work itself was judged: it was merged, or it was turned down by verification, by
+        CI, because the agent failed, or because its workspace was unsafe. Attempts that ended for another reason
+        (cancelled, pull request changed or closed by someone, an error in loopn) say nothing about the agent and
+        are left out. With `window`, only each agent's latest `window` such attempts are counted.
+        """
+        rows = self.db.execute("""SELECT adapter, state, detail FROM attempts
+            WHERE adapter IS NOT NULL AND state IN ('DONE', 'FAILED') ORDER BY ended DESC, rowid DESC""").fetchall()
+        outcomes = {}
+        for row in rows:
+            merged = row["state"] == "DONE"
+            if not (merged or (row["detail"] or "").startswith(JUDGED)):
+                continue
+            record = outcomes.setdefault(row["adapter"], {"judged": 0, "merged": 0})
+            if window is None or record["judged"] < window:
+                record["judged"] += 1
+                record["merged"] += merged
+        return outcomes
 
     # ---- operations: durable record of external effects -----------------------------
 
