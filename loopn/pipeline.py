@@ -22,6 +22,13 @@ from .verify import command_hash, verify
 
 IDLE, PROGRESS, WAITING = "idle", "progress", "waiting"
 
+# Every place the tests can kill the controller. tests/test_crash_matrix.py kills at each one.
+KILL_POINTS = (
+    "after_claim", "after_workspace", "after_agent", "after_freeze", "after_tests", "after_verify",
+    "publish.after_push_intent", "publish.after_push", "publish.after_pr_intent", "publish.after_pr",
+    "after_publish", "after_ci_green", "before_complete",
+)
+
 
 class Pipeline:
     def __init__(self, store, home, *, adapters, github, runner, owner=None, poll=15, route=None):
@@ -30,6 +37,9 @@ class Pipeline:
         self.owner = owner or "controller-%d" % os.getpid()
         self.poll = poll
         self.route = route or (lambda ctx: next(iter(adapters)))
+        # Nothing else runs in this home (the store lock guarantees it), so any
+        # verification checkout found here was left by a controller that died.
+        shutil.rmtree(self.home / "verify", ignore_errors=True)
 
     def repo(self, ctx):
         return Repo(self.home / "repos" / (ctx["project_id"] + ".git"))
@@ -43,6 +53,7 @@ class Pipeline:
         if attempt is None:
             return IDLE
         attempt_id, fence = attempt["id"], attempt["fence"]
+        crash_point("after_claim")
         try:
             return self._drive(attempt_id, fence)
         except Cancelled:
@@ -121,6 +132,7 @@ class Pipeline:
                 passed, reason, output = verify(
                     repo, self.runner, base_sha=ctx["base_sha"], tree_sha=ctx["tree_sha"], scope=ctx["scope"],
                     policy=policy, timeout=ctx["limits"]["runtime_seconds"], scratch=self.home / "verify")
+                crash_point("after_tests")
                 store.save_verdict(attempt_id, base_sha=ctx["base_sha"], tree_sha=ctx["tree_sha"],
                                    command_hash=command_hash(policy), policy_hash=ctx["policy_hash"],
                                    passed=passed, reason=reason, output=output)
@@ -144,6 +156,7 @@ class Pipeline:
                     store.fail(attempt_id, fence, "CI on %s: %s" % (ctx["commit_sha"][:12], detail), retry=False)
                     return PROGRESS
                 store.advance(attempt_id, fence, "CI_GREEN")
+                crash_point("after_ci_green")
 
             elif stage == "CI_GREEN":
                 pull = self.github.get_pr(ctx["repository"], ctx["pr_number"])
@@ -151,6 +164,7 @@ class Pipeline:
                     store.fail(attempt_id, fence, "pull request head changed after verification", retry=False)
                     return PROGRESS
                 if pull["merged"]:
+                    crash_point("before_complete")
                     store.complete(attempt_id, fence, pull["merge_sha"] or ctx["commit_sha"])
                     return PROGRESS
                 if pull["state"] != "open":

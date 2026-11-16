@@ -1,0 +1,97 @@
+"""Crash matrix: SIGKILL the controller process at every kill point and check what is left behind.
+
+Each case runs the real command line in a child process. The child kills itself
+with SIGKILL at one named point, exactly as an out-of-memory kill or a power cut
+would. A new process then takes over. Whatever the point, the task must end
+COMPLETED with exactly one branch and exactly one pull request.
+"""
+from pathlib import Path
+import re
+import signal
+import unittest
+
+from loopn.pipeline import KILL_POINTS
+
+from support import REPO_ROOT, CliCase, git
+
+
+class CrashMatrix(CliCase):
+    def drive(self, kill_plan):
+        """Run to completion, dying once at each point in kill_plan, in order. Returns kills delivered."""
+        plan, kills = list(kill_plan), []
+        for _ in range(len(plan) * 2 + 12):
+            point = plan[0] if plan else None
+            result = self.loopn("run", "--once", crash_at=point)
+            if result.returncode == -signal.SIGKILL:
+                kills.append(plan.pop(0))
+                # A live lease must keep everyone else out until it expires.
+                blocked = self.loopn("run", "--once")
+                self.assertEqual((blocked.returncode, blocked.stdout.strip()), (0, "idle"), point)
+                self.expire_lease()
+                continue
+            self.assertEqual(result.returncode, 0, result.stderr)
+            if self.query("SELECT state FROM tasks")[0][0] == "COMPLETED":
+                return kills
+            self.assertEqual(result.stdout.strip(), "waiting", result.stderr)
+            # Play the outside world: CI goes green on the pushed commit, then the owner merges.
+            pull = self.fake.pulls[1]
+            if pull["head_sha"] not in self.fake.checks:
+                self.fake.set_check(pull["head_sha"], "ci", "success")
+            elif not pull["merged"]:
+                self.fake.merge(1)
+        self.fail("did not complete; kills delivered: %s" % kills)
+
+    def assert_clean_result(self):
+        attempts = self.query("SELECT state, stage, commit_sha, branch, pr_number, merge_sha, n FROM attempts")
+        self.assertEqual(len(attempts), 1)                       # the same attempt was resumed, never duplicated
+        state, stage, commit, branch, number, merge_sha, n = attempts[0]
+        self.assertEqual((state, stage, number, n), ("DONE", "CI_GREEN", 1, 1))
+        self.assertEqual(self.fake.created(), 1)                 # exactly one pull request was ever created
+        self.assertEqual(len(self.fake.pulls), 1)
+        self.assertEqual(sorted(self.branches()), sorted([branch, "main"]))   # exactly one branch was pushed
+        remote_git = lambda *args: git(self.root, "--git-dir", str(self.remote), *args)
+        self.assertEqual(remote_git("rev-parse", branch), commit)
+        self.assertEqual(remote_git("rev-parse", "main"), commit)             # merged result is that commit
+        self.assertEqual(merge_sha, commit)
+        self.assertEqual(remote_git("diff", "--name-only", commit + "^", commit), "src/calc.py")
+        operations = self.query("SELECT kind, state FROM operations ORDER BY kind")
+        self.assertEqual(operations, [("PR", "CONFIRMED"), ("PUSH", "CONFIRMED")])
+        self.assertEqual(self.query("SELECT attempts_used FROM tasks")[0][0], 1)
+        for leftover in ("work", "verify"):                      # no workspace or checkout left on disk
+            directory = self.home / leftover
+            self.assertEqual(list(directory.iterdir()) if directory.exists() else [], [], leftover)
+
+    def test_kill_at_each_point(self):
+        for point in KILL_POINTS:
+            with self.subTest(kill_point=point):
+                self.tearDown()
+                self.setUp()
+                self.approve()
+                self.assertEqual(self.drive([point]), [point])
+                self.assert_clean_result()
+
+    def test_killed_at_every_point_in_one_run(self):
+        """Thirteen deaths in a row: every restart is killed at the next point."""
+        self.approve()
+        self.assertEqual(self.drive(KILL_POINTS), list(KILL_POINTS))
+        self.assert_clean_result()
+
+    def test_killed_three_times_at_the_same_point(self):
+        # Points that are reached again on every restart until the step behind them is confirmed.
+        for point in ("after_agent", "publish.after_push_intent", "publish.after_pr_intent"):
+            with self.subTest(kill_point=point):
+                self.tearDown()
+                self.setUp()
+                self.approve()
+                self.assertEqual(self.drive([point] * 3), [point] * 3)
+                self.assert_clean_result()
+
+    def test_matrix_covers_every_kill_point_in_the_source(self):
+        found = set()
+        for path in (REPO_ROOT / "loopn").rglob("*.py"):
+            found.update(re.findall(r'crash_point\("([^"]+)"\)', Path(path).read_text()))
+        self.assertEqual(found, set(KILL_POINTS))
+
+
+if __name__ == "__main__":
+    unittest.main()

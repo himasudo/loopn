@@ -1,6 +1,10 @@
 """Shared fixture: a bare Git remote with a tiny project, a fake GitHub, a store and a pipeline."""
+import json
+import os
 from pathlib import Path
+import sqlite3
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -104,3 +108,65 @@ class PipelineCase(unittest.TestCase):
 
     def remote_git(self, *args):
         return git(self.root, "--git-dir", str(self.remote), *args)
+
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+class CliCase(unittest.TestCase):
+    """Drives the command line as separate processes against a fake GitHub in this process."""
+    script = {"mul": [{"files": {"src/calc.py": MUL}}]}
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="loopn-cli-")
+        self.root = Path(self.temp.name)
+        self.remote = make_remote(self.root)
+        self.fake = FakeGitHub(self.remote)
+        self.home = self.root / ".loopn"
+        self.config = self.root / "loopn.toml"
+        self.config.write_text("\n".join([
+            'poll_seconds = 0',
+            '[project]', 'name = "Calc"', 'repository = "acme/calc"',
+            '[policy]', 'remote = "%s"' % self.remote, 'base = "main"',
+            'test_command = %s' % json.dumps(TEST_COMMAND),
+            'protected = [".github/**", "tests/**"]', 'required_checks = ["ci"]',
+            '[github]', 'api_url = "%s"' % self.fake.url,
+            '[adapter]', 'kind = "mock"', 'script = "mock.json"', '']))
+        (self.root / "mock.json").write_text(json.dumps(self.script))
+        (self.root / "manifest.json").write_text(json.dumps(manifest()))
+
+    def tearDown(self):
+        self.fake.close()
+        self.temp.cleanup()
+
+    def loopn(self, *args, crash_at=None):
+        env = {**os.environ, "PYTHONPATH": str(REPO_ROOT)}
+        env.pop("LOOPN_CRASH_AT", None)
+        if crash_at:
+            env["LOOPN_CRASH_AT"] = crash_at
+        return subprocess.run([sys.executable, "-m", "loopn.cli", "--config", str(self.config), *args],
+                              env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    def approve(self):
+        self.assertEqual(self.loopn("project", "add").returncode, 0)
+        proposed = self.loopn("propose", str(self.root / "manifest.json")).stdout.split()
+        self.phase, self.digest = proposed[1], proposed[-1]
+        self.assertEqual(self.loopn("approve", self.phase, self.digest).stdout.strip(), "GRANTED")
+
+    def branches(self):
+        return git(self.root, "--git-dir", str(self.remote), "for-each-ref", "--format=%(refname:short)",
+                   "refs/heads").split()
+
+    def query(self, sql):
+        db = sqlite3.connect(self.home / "loopn.sqlite")
+        try:
+            return db.execute(sql).fetchall()
+        finally:
+            db.close()
+
+    def expire_lease(self):
+        """Stand in for the lease running out after a controller died."""
+        db = sqlite3.connect(self.home / "loopn.sqlite")
+        db.execute("UPDATE attempts SET lease_until=0 WHERE state='RUNNING'")
+        db.commit()
+        db.close()
