@@ -205,6 +205,8 @@ CREATE TABLE IF NOT EXISTS verdicts(
 CREATE TABLE IF NOT EXISTS goals(
  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), text TEXT NOT NULL,
  state TEXT NOT NULL, phase_id TEXT REFERENCES phases(id), reason TEXT, created REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS hidden(
+ task_id TEXT PRIMARY KEY REFERENCES tasks(id), tests TEXT NOT NULL, canary TEXT NOT NULL, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS events(
  seq INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, entity TEXT NOT NULL,
  entity_id TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL);
@@ -212,7 +214,7 @@ CREATE TABLE IF NOT EXISTS events(
 
 STAGES = ("CLAIMED", "WORKSPACE", "FROZEN", "VERIFIED", "PUBLISHED", "CI_GREEN")
 _ATTEMPT_FIELDS = {"adapter", "base_sha", "tree_sha", "commit_sha", "branch", "pr_number", "detail"}
-_TABLES = ("projects", "phases", "tasks", "approvals", "attempts", "operations", "verdicts", "goals", "events")
+_TABLES = ("projects", "phases", "tasks", "approvals", "attempts", "operations", "verdicts", "goals", "hidden", "events")
 GOAL_LIVE = ("QUEUED", "PLANNED", "NEEDS_OWNER", "RUNNING")
 AUTONOMY_PRINCIPAL = "loopn:autonomy"
 
@@ -698,6 +700,36 @@ class Store:
         return bool(row and row["passed"])
 
     # ---- reads and backup -------------------------------------------------------------
+
+    # ---- acceptance tests the agent never sees ------------------------------------------
+
+    def set_hidden(self, task_id, tests, canary):
+        """Keep acceptance tests for a task, and a canary: the same tests with one expected value changed.
+
+        Both are maps of relative path to text. They are never given to the agent.
+        """
+        for name, files in (("tests", tests), ("canary", canary)):
+            if not isinstance(files, dict) or not files or len(files) > 20:
+                raise ValueError("%s must be 1 to 20 files" % name)
+            for path, text in files.items():
+                parts = path.split("/") if isinstance(path, str) else [""]
+                if (not path or path.startswith("/") or "\\" in path or "" in parts
+                        or any(part in (".", "..", ".git") for part in parts)):
+                    raise ValueError("bad path in %s: %r" % (name, path))
+                if not isinstance(text, str) or len(text.encode()) > 65536:
+                    raise ValueError("bad content in %s: %s" % (name, path))
+        with self.tx() as cursor:
+            if cursor.execute("SELECT 1 FROM tasks WHERE id=?", (task_id,)).fetchone() is None:
+                raise Conflict("unknown task")
+            cursor.execute("INSERT OR REPLACE INTO hidden(task_id,tests,canary,at) VALUES(?,?,?,?)",
+                           (task_id, json.dumps(tests, sort_keys=True), json.dumps(canary, sort_keys=True),
+                            self.clock()))
+            self.event(cursor, "task", task_id, "hidden_tests_set", {"files": sorted(tests)})
+
+    def hidden(self, task_id):
+        """The task's acceptance tests as {"tests": {...}, "canary": {...}}, or None."""
+        row = self.db.execute("SELECT tests, canary FROM hidden WHERE task_id=?", (task_id,)).fetchone()
+        return None if row is None else {"tests": json.loads(row["tests"]), "canary": json.loads(row["canary"])}
 
     def read(self, table):
         if table not in _TABLES:

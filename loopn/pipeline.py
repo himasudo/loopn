@@ -214,12 +214,13 @@ class Pipeline:
                 crash_point("after_freeze")
 
             elif stage == "FROZEN":
+                hidden = store.hidden(ctx["task_id"])
                 passed, reason, output = verify(
-                    repo, self.runner, base_sha=ctx["base_sha"], tree_sha=ctx["tree_sha"], scope=ctx["scope"],
+                    repo, self.runner, hidden=hidden, base_sha=ctx["base_sha"], tree_sha=ctx["tree_sha"], scope=ctx["scope"],
                     policy=policy, timeout=ctx["limits"]["runtime_seconds"], scratch=self.home / "verify")
                 crash_point("after_tests")
                 store.save_verdict(attempt_id, base_sha=ctx["base_sha"], tree_sha=ctx["tree_sha"],
-                                   command_hash=command_hash(policy), policy_hash=ctx["policy_hash"],
+                                   command_hash=command_hash(policy, hidden), policy_hash=ctx["policy_hash"],
                                    passed=passed, reason=reason, output=output)
                 if not passed:
                     store.fail(attempt_id, fence, "verification: " + reason)

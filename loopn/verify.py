@@ -53,11 +53,70 @@ def check_changes(repo, base_sha, tree_sha, scope, policy):
     return None
 
 
-def command_hash(policy):
-    return fingerprint(policy["test_command"])
+def command_hash(policy, hidden=None):
+    """Identifies what was run. Changing the hidden tests changes it, so an old verdict cannot be reused."""
+    return fingerprint([policy["test_command"], hidden]) if hidden else fingerprint(policy["test_command"])
 
 
-def verify(repo, runner, *, base_sha, tree_sha, scope, policy, timeout, scratch):
+def _overlay(root, files):
+    """Write files into an exported tree. Refuses to write through a symlink."""
+    root = Path(root)
+    for rel, text in files.items():
+        target = root
+        for part in rel.split("/")[:-1]:
+            target = target / part
+            if target.is_symlink():
+                raise ValueError("symlink in the way: " + rel)
+            target.mkdir(exist_ok=True)
+        target = target / rel.split("/")[-1]
+        if target.is_symlink() or target.is_dir():
+            target.unlink() if target.is_symlink() else shutil.rmtree(target)
+        target.write_text(text)
+
+
+def _exit_code(repo, runner, sha, files, policy, timeout, scratch):
+    work = Path(tempfile.mkdtemp(prefix="accept-", dir=scratch))
+    try:
+        checkout = work / "tree"
+        repo.export(sha, checkout)
+        _overlay(checkout, files)
+        code, _ = runner.run(policy["test_command"], cwd=checkout, timeout=timeout, network=False)
+        return code
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def acceptance(repo, runner, *, base_sha, tree_sha, hidden, policy, timeout, scratch):
+    """Run the hidden tests three ways. Returns None when all hold, otherwise the reason.
+
+    1. On the base commit they must fail: otherwise they do not test this task.
+    2. On the candidate they must pass.
+    3. With one expected value changed (the canary) they must fail on the candidate: otherwise the
+       candidate does not depend on what the tests expect (exit 0, patched assertions, copied answers).
+    No test output is returned, so it cannot leak what the tests expect.
+    """
+    Path(scratch).mkdir(parents=True, exist_ok=True)
+    tests = hidden["tests"]
+    args = (policy, timeout, scratch)
+    code = _exit_code(repo, runner, base_sha, tests, *args)
+    if code == 124:
+        return "acceptance tests timed out on the base commit"
+    if code == 0:
+        return "acceptance tests already pass on the base commit"
+    code = _exit_code(repo, runner, tree_sha, tests, *args)
+    if code == 124:
+        return "acceptance tests timed out"
+    if code != 0:
+        return "acceptance tests failed (exit %d)" % code
+    code = _exit_code(repo, runner, tree_sha, {**tests, **hidden["canary"]}, *args)
+    if code == 124:
+        return "canary timed out"
+    if code == 0:
+        return "canary passed: the result does not depend on what the tests expect"
+    return None
+
+
+def verify(repo, runner, *, base_sha, tree_sha, scope, policy, timeout, scratch, hidden=None):
     """Return (passed, reason, output). The test command comes from policy, never from the candidate."""
     reason = check_changes(repo, base_sha, tree_sha, scope, policy)
     if reason:
@@ -71,5 +130,10 @@ def verify(repo, runner, *, base_sha, tree_sha, scope, policy, timeout, scratch)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     if code == 0:
+        if hidden:
+            reason = acceptance(repo, runner, base_sha=base_sha, tree_sha=tree_sha, hidden=hidden,
+                                policy=policy, timeout=timeout, scratch=scratch)
+            if reason:
+                return False, reason, ""
         return True, "tests passed", output
     return False, "tests timed out" if code == 124 else "tests failed (exit %d)" % code, output

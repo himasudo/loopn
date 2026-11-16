@@ -35,7 +35,8 @@ def publish(store, repo, github, attempt_id, fence):
     """Returns (commit_sha, branch, pr_number). Safe to call again after any interruption."""
     ctx = store.context(attempt_id)
     policy, base, tree = ctx["policy"], ctx["base_sha"], ctx["tree_sha"]
-    if not store.passing_verdict(base_sha=base, tree_sha=tree, command_hash=command_hash(policy),
+    hidden = store.hidden(ctx["task_id"])
+    if not store.passing_verdict(base_sha=base, tree_sha=tree, command_hash=command_hash(policy, hidden),
                                  policy_hash=ctx["policy_hash"]):
         raise PublishRefused("no passing verdict for this exact tree, base, test command and policy")
     title = "%s: %s" % (ctx["local_id"], ctx["acceptance"].strip().splitlines()[0][:72])
