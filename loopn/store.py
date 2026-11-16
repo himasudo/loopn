@@ -1,7 +1,7 @@
-"""Durable, fail-closed M1 controller. No Codex, GitHub, shell, web, or agent execution.
+"""Durable state for Loopn: projects, approved phases, tasks, attempts, operations, verdicts.
 
-The fake-attempt API exists exclusively for exercising persistence and recovery
-semantics. This module is not an authenticated public server.
+One SQLite file, one writer process (enforced with flock). Every state change is
+a single transaction, so a restart can always resume from the recorded stage.
 """
 from __future__ import annotations
 
@@ -26,7 +26,19 @@ class BusyController(Conflict):
     pass
 
 
+class StaleFence(Conflict):
+    """The caller no longer holds the attempt (its lease was taken over)."""
+
+
+class Cancelled(Conflict):
+    """The owner cancelled the task while the attempt was running."""
+
+
 class InvalidManifest(ValueError):
+    pass
+
+
+class InvalidPolicy(ValueError):
     pass
 
 
@@ -92,11 +104,52 @@ def validate_manifest(manifest):
         raise InvalidManifest("noncanonical manifest") from exc
 
 
+POLICY_DEFAULTS = {
+    "protected": [".github/**", ".gitmodules", ".gitattributes"],
+    "required_checks": [],
+    "max_files": 200,
+    "max_file_bytes": 1_000_000,
+    "author": {"name": "Loopn", "email": ""},
+}
+
+
+def _strings(value):
+    return isinstance(value, list) and all(isinstance(x, str) and x for x in value)
+
+
+def validate_policy(policy):
+    """Return the policy with defaults applied, or raise InvalidPolicy."""
+    if not isinstance(policy, dict):
+        raise InvalidPolicy("policy must be a table")
+    known = {"remote", "base", "test_command", *POLICY_DEFAULTS}
+    if set(policy) - known:
+        raise InvalidPolicy("unknown policy field: " + ", ".join(sorted(set(policy) - known)))
+    full = {**POLICY_DEFAULTS, **policy}
+    if not isinstance(full.get("remote"), str) or not full["remote"]:
+        raise InvalidPolicy("remote is required")
+    if not isinstance(full.get("base"), str) or not full["base"] or full["base"].startswith("-"):
+        raise InvalidPolicy("base branch is required")
+    if not _strings(full.get("test_command")) or not full["test_command"]:
+        raise InvalidPolicy("test_command must be a non-empty list of strings")
+    if not _strings(full["protected"]) or not _strings(full["required_checks"]):
+        raise InvalidPolicy("protected and required_checks must be lists of strings")
+    for key in ("max_files", "max_file_bytes"):
+        if type(full[key]) is not int or full[key] <= 0:
+            raise InvalidPolicy(key + " must be a positive integer")
+    author = full["author"]
+    if (not isinstance(author, dict) or set(author) != {"name", "email"}
+            or not isinstance(author["name"], str) or not author["name"].strip()
+            or not isinstance(author["email"], str)
+            or any(ch in author["name"] + author["email"] for ch in "<>\n")):
+        raise InvalidPolicy("author needs name and email")
+    return full
+
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS projects(
- id TEXT PRIMARY KEY, repository_id INTEGER NOT NULL UNIQUE, name TEXT NOT NULL,
- policy_hash TEXT NOT NULL, policy_version INTEGER NOT NULL DEFAULT 1);
+ id TEXT PRIMARY KEY, repository TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+ policy TEXT NOT NULL, policy_hash TEXT NOT NULL, policy_version INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS phases(
  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
  revision INTEGER NOT NULL, hash TEXT NOT NULL, manifest TEXT NOT NULL,
@@ -106,7 +159,9 @@ CREATE TABLE IF NOT EXISTS phases(
 CREATE TABLE IF NOT EXISTS tasks(
  id TEXT PRIMARY KEY, phase_id TEXT NOT NULL REFERENCES phases(id),
  local_id TEXT NOT NULL, kind TEXT NOT NULL, dependencies TEXT NOT NULL,
- state TEXT NOT NULL, UNIQUE(phase_id,local_id));
+ acceptance TEXT NOT NULL, state TEXT NOT NULL,
+ attempts_used INTEGER NOT NULL DEFAULT 0, reason TEXT,
+ UNIQUE(phase_id,local_id));
 CREATE TABLE IF NOT EXISTS approvals(
  nonce TEXT PRIMARY KEY, phase_id TEXT NOT NULL REFERENCES phases(id),
  principal TEXT NOT NULL, subject_hash TEXT NOT NULL, policy_hash TEXT NOT NULL,
@@ -114,28 +169,36 @@ CREATE TABLE IF NOT EXISTS approvals(
  state TEXT NOT NULL, decided REAL);
 CREATE TABLE IF NOT EXISTS attempts(
  id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(id),
- generation INTEGER NOT NULL, state TEXT NOT NULL, started REAL NOT NULL, ended REAL);
-CREATE UNIQUE INDEX IF NOT EXISTS one_active_attempt ON attempts(state) WHERE state='RUNNING';
+ project_id TEXT NOT NULL REFERENCES projects(id), n INTEGER NOT NULL,
+ state TEXT NOT NULL, stage TEXT NOT NULL, fence INTEGER NOT NULL,
+ owner TEXT NOT NULL, lease_until REAL NOT NULL,
+ adapter TEXT, base_sha TEXT, tree_sha TEXT, commit_sha TEXT, branch TEXT,
+ pr_number INTEGER, merge_sha TEXT, detail TEXT,
+ started REAL NOT NULL, ended REAL);
+CREATE UNIQUE INDEX IF NOT EXISTS one_active_attempt_per_project
+ ON attempts(project_id) WHERE state='RUNNING';
 CREATE TABLE IF NOT EXISTS operations(
  id TEXT PRIMARY KEY, attempt_id TEXT NOT NULL REFERENCES attempts(id),
  idem_key TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, input_hash TEXT NOT NULL,
  state TEXT NOT NULL, external_ref TEXT);
-CREATE TABLE IF NOT EXISTS outbox(
- id TEXT PRIMARY KEY, operation_id TEXT NOT NULL UNIQUE REFERENCES operations(id),
- state TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS verdicts(
+ base_sha TEXT NOT NULL, tree_sha TEXT NOT NULL, command_hash TEXT NOT NULL,
+ policy_hash TEXT NOT NULL, attempt_id TEXT NOT NULL REFERENCES attempts(id),
+ passed INTEGER NOT NULL, reason TEXT NOT NULL, output TEXT NOT NULL, at REAL NOT NULL,
+ PRIMARY KEY(base_sha,tree_sha,command_hash,policy_hash));
 CREATE TABLE IF NOT EXISTS events(
  seq INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, entity TEXT NOT NULL,
  entity_id TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL);
 """
 
+STAGES = ("CLAIMED", "WORKSPACE", "FROZEN", "VERIFIED", "PUBLISHED", "CI_GREEN")
+_ATTEMPT_FIELDS = {"adapter", "base_sha", "tree_sha", "commit_sha", "branch", "pr_number", "detail"}
+_TABLES = ("projects", "phases", "tasks", "approvals", "attempts", "operations", "verdicts", "events")
 
-class Controller:
-    """Exclusive SQLite writer with crash fencing and simulated attempts only.
 
-    A second controller is rejected by flock. After a crash, an in-flight
-    attempt is marked INTERRUPTED, its task BLOCKED_RECONCILIATION, and all
-    unconfirmed operations UNKNOWN; it is never automatically re-run.
-    """
+class Store:
+    """Exclusive SQLite writer. A second process on the same file is refused."""
+
     def __init__(self, path, *, clock=time.time):
         self.path = Path(path).expanduser().absolute()
         self.clock = clock
@@ -154,8 +217,6 @@ class Controller:
                 fcntl.flock(self.lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as exc:
                 raise BusyController("controller already running") from exc
-            # Refuse pre-existing database files that are readable/writable
-            # by other users, foreign-owned, or not regular files.
             try:
                 db_info = os.stat(self.path, follow_symlinks=False)
             except FileNotFoundError:
@@ -165,7 +226,6 @@ class Controller:
                         or db_info.st_uid != os.getuid()
                         or db_info.st_mode & 0o077):
                     raise Conflict("unsafe database permissions or file type")
-            # New files must not be group/world readable.
             old_umask = os.umask(0o077)
             try:
                 self.db = sqlite3.connect(self.path, isolation_level=None, timeout=5)
@@ -181,31 +241,11 @@ class Controller:
                 raise Conflict("database integrity check failed")
             if self.db.execute("PRAGMA foreign_key_check").fetchone() is not None:
                 raise Conflict("database foreign key check failed")
-            columns = {row[1] for row in self.db.execute("PRAGMA table_info(phases)")}
-            if "authorized_until" not in columns:
+            columns = {row[1] for row in self.db.execute("PRAGMA table_info(attempts)")}
+            if "fence" not in columns:
                 raise Conflict("incompatible local schema: migration required")
             with self.tx() as cursor:
-                cursor.execute("INSERT OR IGNORE INTO settings VALUES ('generation','0')")
-                cursor.execute("UPDATE settings SET v=CAST(v AS INTEGER)+1 WHERE k='generation'")
-                self.generation = int(cursor.execute("SELECT v FROM settings WHERE k='generation'").fetchone()[0])
-                # There is deliberately no integration that can resume real work.
-                for attempt in cursor.execute("SELECT id,task_id FROM attempts WHERE state='RUNNING'").fetchall():
-                    cursor.execute("UPDATE attempts SET state='INTERRUPTED',ended=? WHERE id=?",
-                                   (self.clock(), attempt["id"]))
-                    cursor.execute("UPDATE tasks SET state='BLOCKED_RECONCILIATION' WHERE id=?",
-                                   (attempt["task_id"],))
-                    cursor.execute("UPDATE operations SET state='UNKNOWN' WHERE attempt_id=? AND state='INTENT'",
-                                   (attempt["id"],))
-                    cursor.execute("UPDATE outbox SET state='HELD' WHERE operation_id IN (SELECT id FROM operations WHERE attempt_id=?) AND state='PENDING'",
-                                   (attempt["id"],))
-                    self.event(cursor, "attempt", attempt["id"], "interrupted_on_restart", {})
-                # Restarted or restored approval records cannot authorize
-                # work until controller reconciliation is implemented in M2.
-                cursor.execute("UPDATE phases SET state='PAUSED_RECOVERY',version=version+1 WHERE state='APPROVED'")
-                cursor.execute("""UPDATE tasks SET state='BLOCKED_RECONCILIATION'
-                    WHERE state='QUEUED' AND phase_id IN
-                    (SELECT id FROM phases WHERE state='PAUSED_RECOVERY')""")
-                cursor.execute("UPDATE approvals SET state='RECONCILIATION_REQUIRED' WHERE state='REQUESTED'")
+                cursor.execute("INSERT OR IGNORE INTO settings VALUES ('fence','0')")
         except BaseException:
             self.close()
             raise
@@ -227,7 +267,7 @@ class Controller:
     @contextmanager
     def tx(self):
         if self.db is None:
-            raise Conflict("closed controller")
+            raise Conflict("closed store")
         cursor = self.db.cursor()
         cursor.execute("BEGIN IMMEDIATE")
         try:
@@ -243,15 +283,33 @@ class Controller:
         cursor.execute("INSERT INTO events(at,entity,entity_id,action,detail) VALUES(?,?,?,?,?)",
                        (self.clock(), entity, ident, action, encode(details)))
 
-    def project(self, name, repository_id, policy):
-        if not isinstance(name, str) or not name.strip() or type(repository_id) is not int or repository_id <= 0 or not isinstance(policy, dict) or not policy:
-            raise ValueError("invalid project")
+    # ---- projects, phases, approvals -------------------------------------------------
+
+    def project(self, name, repository, policy):
+        if (not isinstance(name, str) or not name.strip() or not isinstance(repository, str)
+                or repository.count("/") != 1 or not all(repository.split("/"))):
+            raise ValueError("project needs a name and an owner/name repository")
+        policy = validate_policy(policy)
         ident = secrets.token_hex(16)
         with self.tx() as cursor:
-            cursor.execute("INSERT INTO projects(id,repository_id,name,policy_hash) VALUES(?,?,?,?)",
-                           (ident, repository_id, name, fingerprint(policy)))
-            self.event(cursor, "project", ident, "registered", {"repository_id": repository_id})
+            cursor.execute("INSERT INTO projects(id,repository,name,policy,policy_hash) VALUES(?,?,?,?,?)",
+                           (ident, repository, name, encode(policy), fingerprint(policy)))
+            self.event(cursor, "project", ident, "registered", {"repository": repository})
         return ident
+
+    def change_policy(self, project_id, policy):
+        """A policy change invalidates every approval made under the old policy."""
+        policy = validate_policy(policy)
+        with self.tx() as cursor:
+            cursor.execute("UPDATE projects SET policy=?,policy_hash=?,policy_version=policy_version+1 WHERE id=?",
+                           (encode(policy), fingerprint(policy), project_id))
+            if cursor.rowcount != 1:
+                raise Conflict("unknown project")
+            cursor.execute("UPDATE phases SET state='PAUSED',version=version+1 WHERE project_id=? AND state IN ('AWAITING_APPROVAL','APPROVED')",
+                           (project_id,))
+            cursor.execute("UPDATE tasks SET state='BLOCKED',reason='policy changed' WHERE state='QUEUED' AND phase_id IN (SELECT id FROM phases WHERE project_id=?)",
+                           (project_id,))
+            self.event(cursor, "project", project_id, "policy_changed", {})
 
     def phase(self, project_id, revision, manifest):
         validate_manifest(manifest)
@@ -268,7 +326,7 @@ class Controller:
                 raise Conflict("phase revision is stale")
             cursor.execute("UPDATE phases SET state='SUPERSEDED',version=version+1 WHERE project_id=? AND state IN ('AWAITING_APPROVAL','APPROVED')",
                            (project_id,))
-            cursor.execute("UPDATE tasks SET state='BLOCKED' WHERE state='QUEUED' AND phase_id IN (SELECT id FROM phases WHERE project_id=? AND state='SUPERSEDED')",
+            cursor.execute("UPDATE tasks SET state='BLOCKED',reason='phase superseded' WHERE state='QUEUED' AND phase_id IN (SELECT id FROM phases WHERE project_id=? AND state='SUPERSEDED')",
                            (project_id,))
             cursor.execute("UPDATE approvals SET state='SUPERSEDED' WHERE state='REQUESTED' AND phase_id IN (SELECT id FROM phases WHERE project_id=? AND state='SUPERSEDED')",
                            (project_id,))
@@ -291,7 +349,7 @@ class Controller:
         return nonce
 
     def decide(self, nonce, principal, *, grant):
-        """Idempotent decision on exact frozen manifest. Principal is not authenticated in M1."""
+        """Idempotent decision on the exact manifest hash, phase version and policy hash."""
         with self.tx() as cursor:
             approval = cursor.execute("SELECT * FROM approvals WHERE nonce=?", (nonce,)).fetchone()
             if approval is None or approval["principal"] != principal:
@@ -320,64 +378,134 @@ class Controller:
                            ("APPROVED" if grant else "REJECTED", self.clock() + 7 * 86400 if grant else None, phase["id"]))
             if grant:
                 for task in json.loads(phase["manifest"])["tasks"]:
-                    cursor.execute("INSERT INTO tasks VALUES(?,?,?,?,?,?)",
+                    cursor.execute("INSERT INTO tasks(id,phase_id,local_id,kind,dependencies,acceptance,state) VALUES(?,?,?,?,?,?,?)",
                                    (secrets.token_hex(16), phase["id"], task["id"], task["kind"],
-                                    encode(task["depends_on"]), "QUEUED"))
+                                    encode(task["depends_on"]), task["acceptance"], "QUEUED"))
             self.event(cursor, "approval", nonce, "granted" if grant else "rejected", {})
             return intended
 
-    def claim_fake(self, task_id):
-        """Test adapter only. No actual job, external API, or network call."""
-        with self.tx() as cursor:
-            task = cursor.execute("""SELECT t.*,p.project_id,p.policy_hash,p.state AS phase_state,p.authorized_until
-                FROM tasks t JOIN phases p ON t.phase_id=p.id WHERE t.id=?""", (task_id,)).fetchone()
-            if (task is None or task["state"] != "QUEUED" or task["phase_state"] != "APPROVED"
-                    or task["authorized_until"] is None or self.clock() >= task["authorized_until"]):
-                raise Conflict("task not approved and queued")
-            current = cursor.execute("SELECT policy_hash FROM projects WHERE id=?", (task["project_id"],)).fetchone()
-            if current["policy_hash"] != task["policy_hash"]:
-                raise Conflict("policy changed")
-            if cursor.execute("SELECT 1 FROM attempts WHERE state='RUNNING'").fetchone():
-                raise BusyController("one active task globally")
-            for predecessor in json.loads(task["dependencies"]):
-                row = cursor.execute("SELECT state FROM tasks WHERE phase_id=? AND local_id=?",
-                                     (task["phase_id"], predecessor)).fetchone()
-                if row is None or row["state"] != "COMPLETED":
-                    raise Conflict("dependency has not completed")
-            attempt_id = secrets.token_hex(16)
-            cursor.execute("INSERT INTO attempts VALUES(?,?,?,?,?,?)",
-                           (attempt_id, task_id, self.generation, "RUNNING", self.clock(), None))
-            cursor.execute("UPDATE tasks SET state='ACTIVE' WHERE id=?", (task_id,))
-            self.event(cursor, "attempt", attempt_id, "fake_claim", {"generation": self.generation})
-        return attempt_id
+    # ---- attempts: claim, lease, fence, stage ----------------------------------------
 
-    def finish_fake(self, attempt_id, *, outcome):
-        if outcome not in ("passed", "failed", "cancelled"):
-            raise ValueError("invalid fake outcome")
+    def _next_fence(self, cursor):
+        cursor.execute("UPDATE settings SET v=CAST(v AS INTEGER)+1 WHERE k='fence'")
+        return int(cursor.execute("SELECT v FROM settings WHERE k='fence'").fetchone()[0])
+
+    def _authorized(self, cursor, task_id):
+        row = cursor.execute("""SELECT p.state, p.policy_hash, p.authorized_until, pr.policy_hash AS current
+            FROM tasks t JOIN phases p ON t.phase_id=p.id JOIN projects pr ON p.project_id=pr.id
+            WHERE t.id=?""", (task_id,)).fetchone()
+        return (row is not None and row["state"] == "APPROVED" and row["policy_hash"] == row["current"]
+                and row["authorized_until"] is not None and self.clock() < row["authorized_until"])
+
+    def claim(self, owner, *, ttl=120):
+        """Take over an expired attempt, or start one for the next runnable task.
+
+        Returns the attempt as a dict, or None when nothing is runnable. A
+        takeover issues a new fence, so the previous holder's writes are refused.
+        """
+        now = self.clock()
         with self.tx() as cursor:
-            row = cursor.execute("""SELECT a.*,t.kind,t.state AS task_state
-                FROM attempts a JOIN tasks t ON t.id=a.task_id WHERE a.id=?""", (attempt_id,)).fetchone()
-            if row is None or row["state"] != "RUNNING" or row["generation"] != self.generation:
-                raise Conflict("stale or inactive attempt")
-            if cursor.execute("SELECT 1 FROM operations WHERE attempt_id=? AND state!='CONFIRMED'",
-                              (attempt_id,)).fetchone():
-                raise Conflict("unreconciled operation")
-            policy = cursor.execute("""SELECT p.state, p.policy_hash, p.authorized_until,
-                       pr.policy_hash AS current_policy
-                FROM tasks t JOIN phases p ON t.phase_id=p.id
-                JOIN projects pr ON p.project_id=pr.id WHERE t.id=?""",
-                (row["task_id"],)).fetchone()
-            unauthorized = (policy["state"] != "APPROVED" or policy["policy_hash"] != policy["current_policy"]
-                            or policy["authorized_until"] is None or self.clock() >= policy["authorized_until"])
-            new_state = ("CANCELLED" if outcome == "cancelled" or row["task_state"] == "STOPPING"
-                         else ("BLOCKED" if unauthorized
-                               else ("AWAITING_MERGE" if outcome == "passed" and row["kind"] == "code"
-                                     else "COMPLETED" if outcome == "passed" else "BLOCKED")))
-            cursor.execute("UPDATE attempts SET state=?,ended=? WHERE id=?",
-                           (outcome.upper(), self.clock(), attempt_id))
-            cursor.execute("UPDATE tasks SET state=? WHERE id=?", (new_state, row["task_id"]))
-            self.event(cursor, "attempt", attempt_id, "fake_finished",
-                       {"outcome": outcome, "task_state": new_state})
+            for row in cursor.execute("SELECT * FROM attempts WHERE state='RUNNING' AND lease_until<=? ORDER BY started",
+                                      (now,)).fetchall():
+                if not self._authorized(cursor, row["task_id"]):
+                    self._end(cursor, row, "FAILED", "BLOCKED", "authorization lost")
+                    continue
+                fence = self._next_fence(cursor)
+                cursor.execute("UPDATE attempts SET fence=?,owner=?,lease_until=? WHERE id=?",
+                               (fence, owner, now + ttl, row["id"]))
+                self.event(cursor, "attempt", row["id"], "resumed", {"fence": fence, "stage": row["stage"]})
+                return dict(cursor.execute("SELECT * FROM attempts WHERE id=?", (row["id"],)).fetchone())
+            for task in cursor.execute("""SELECT t.*, p.project_id FROM tasks t JOIN phases p ON t.phase_id=p.id
+                    WHERE t.state='QUEUED' AND t.kind='code' ORDER BY t.rowid""").fetchall():
+                if not self._authorized(cursor, task["id"]):
+                    continue
+                if cursor.execute("SELECT 1 FROM attempts WHERE project_id=? AND state='RUNNING'",
+                                  (task["project_id"],)).fetchone():
+                    continue
+                done = all((cursor.execute("SELECT state FROM tasks WHERE phase_id=? AND local_id=?",
+                                           (task["phase_id"], dep)).fetchone() or {"state": None})["state"] == "COMPLETED"
+                           for dep in json.loads(task["dependencies"]))
+                if not done:
+                    continue
+                attempt_id, fence = secrets.token_hex(16), self._next_fence(cursor)
+                cursor.execute("""INSERT INTO attempts(id,task_id,project_id,n,state,stage,fence,owner,lease_until,started)
+                    VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                               (attempt_id, task["id"], task["project_id"], task["attempts_used"] + 1,
+                                "RUNNING", "CLAIMED", fence, owner, now + ttl, now))
+                cursor.execute("UPDATE tasks SET state='ACTIVE',attempts_used=attempts_used+1,reason=NULL WHERE id=?",
+                               (task["id"],))
+                self.event(cursor, "attempt", attempt_id, "claimed", {"fence": fence})
+                return dict(cursor.execute("SELECT * FROM attempts WHERE id=?", (attempt_id,)).fetchone())
+        return None
+
+    def _held(self, cursor, attempt_id, fence):
+        row = cursor.execute("""SELECT a.*, t.state AS task_state FROM attempts a JOIN tasks t ON t.id=a.task_id
+            WHERE a.id=?""", (attempt_id,)).fetchone()
+        if row is None or row["state"] != "RUNNING" or row["fence"] != fence:
+            raise StaleFence("attempt is no longer held by this caller")
+        if row["task_state"] == "STOPPING":
+            raise Cancelled("task was cancelled")
+        return row
+
+    def advance(self, attempt_id, fence, stage, *, ttl=120, **fields):
+        """Record a completed stage and its results in one transaction."""
+        if stage not in STAGES or set(fields) - _ATTEMPT_FIELDS:
+            raise ValueError("unknown stage or field")
+        with self.tx() as cursor:
+            self._held(cursor, attempt_id, fence)
+            sets = ",".join(k + "=?" for k in ("stage", "lease_until", *fields))
+            cursor.execute("UPDATE attempts SET " + sets + " WHERE id=?",
+                           (stage, self.clock() + ttl, *fields.values(), attempt_id))
+            self.event(cursor, "attempt", attempt_id, "stage", {"stage": stage, **fields})
+
+    def heartbeat(self, attempt_id, fence, *, ttl=120):
+        with self.tx() as cursor:
+            self._held(cursor, attempt_id, fence)
+            cursor.execute("UPDATE attempts SET lease_until=? WHERE id=?", (self.clock() + ttl, attempt_id))
+
+    def release(self, attempt_id, fence, *, retry_in=0):
+        """Give up the lease without ending the attempt (used while waiting on CI or merge).
+
+        The attempt becomes claimable again after retry_in seconds.
+        """
+        with self.tx() as cursor:
+            self._held(cursor, attempt_id, fence)
+            cursor.execute("UPDATE attempts SET lease_until=? WHERE id=?", (self.clock() + retry_in, attempt_id))
+
+    def _end(self, cursor, attempt, state, task_state, reason, merge_sha=None):
+        cursor.execute("UPDATE attempts SET state=?,ended=?,detail=?,merge_sha=? WHERE id=?",
+                       (state, self.clock(), reason, merge_sha, attempt["id"]))
+        cursor.execute("UPDATE tasks SET state=?,reason=? WHERE id=?", (task_state, reason, attempt["task_id"]))
+        self.event(cursor, "attempt", attempt["id"], "ended",
+                   {"state": state, "task_state": task_state, "reason": reason})
+
+    def complete(self, attempt_id, fence, merge_sha):
+        with self.tx() as cursor:
+            row = self._held(cursor, attempt_id, fence)
+            self._end(cursor, row, "DONE", "COMPLETED", None, merge_sha)
+
+    def fail(self, attempt_id, fence, reason, *, consume=True, retry=True):
+        """End the attempt. The task is queued again while approved attempts remain.
+
+        consume=False gives the attempt back (adapter quota or login failure).
+        retry=False blocks the task regardless of remaining attempts.
+        """
+        with self.tx() as cursor:
+            try:
+                row = self._held(cursor, attempt_id, fence)
+            except Cancelled:
+                row = cursor.execute("SELECT * FROM attempts WHERE id=?", (attempt_id,)).fetchone()
+                self._end(cursor, row, "CANCELLED", "CANCELLED", "cancelled by owner")
+                return "CANCELLED"
+            if not consume:
+                cursor.execute("UPDATE tasks SET attempts_used=attempts_used-1 WHERE id=?", (row["task_id"],))
+            task = cursor.execute("""SELECT t.attempts_used, p.manifest FROM tasks t JOIN phases p ON p.id=t.phase_id
+                WHERE t.id=?""", (row["task_id"],)).fetchone()
+            limit = json.loads(task["manifest"])["limits"]["max_attempts"]
+            again = retry and task["attempts_used"] < limit and self._authorized(cursor, row["task_id"])
+            task_state = "QUEUED" if again else "BLOCKED"
+            self._end(cursor, row, "FAILED", task_state, reason)
+            return task_state
 
     def cancel(self, task_id):
         with self.tx() as cursor:
@@ -387,103 +515,89 @@ class Controller:
             state = row["state"]
             if state in ("CANCELLED", "COMPLETED", "STOPPING"):
                 return state
-            if state == "ACTIVE":
-                new_state = "STOPPING"
-            elif state in ("QUEUED", "BLOCKED", "AWAITING_MERGE", "BLOCKED_RECONCILIATION"):
-                new_state = "CANCELLED"
-            else:
-                raise Conflict("unsupported cancellation transition")
+            new_state = "STOPPING" if state == "ACTIVE" else "CANCELLED"
             cursor.execute("UPDATE tasks SET state=? WHERE id=?", (new_state, task_id))
+            if new_state == "STOPPING":
+                cursor.execute("UPDATE attempts SET lease_until=0 WHERE task_id=? AND state='RUNNING'", (task_id,))
             self.event(cursor, "task", task_id, "cancel_requested", {"state": new_state})
             return new_state
 
-    def intent_fake(self, attempt_id, key, kind, request):
-        """Durable operation/outbox intent only; never sends anything."""
-        if not isinstance(key, str) or not key or kind not in ("FAKE_PUSH", "FAKE_PR", "FAKE_NOTICE"):
-            raise ValueError("unsupported operation")
+    def context(self, attempt_id):
+        """Everything a stage needs: attempt, task, manifest scope and limits, project policy."""
+        row = self.db.execute("""SELECT a.*, t.local_id, t.acceptance, t.kind, p.manifest,
+                   pr.repository, pr.policy, pr.policy_hash, pr.name AS project_name
+            FROM attempts a JOIN tasks t ON t.id=a.task_id JOIN phases p ON p.id=t.phase_id
+            JOIN projects pr ON pr.id=a.project_id WHERE a.id=?""", (attempt_id,)).fetchone()
+        if row is None:
+            raise Conflict("unknown attempt")
+        value = dict(row)
+        manifest = json.loads(value.pop("manifest"))
+        value["scope"], value["limits"] = manifest["scope"], manifest["limits"]
+        value["policy"] = json.loads(value["policy"])
+        return value
+
+    # ---- operations: durable record of external effects -----------------------------
+
+    def intent(self, attempt_id, fence, key, kind, request):
+        """Record the intent to perform an external effect before performing it.
+
+        Returns the operation as a dict. A repeated key returns the existing
+        record, so the caller can see whether the effect was already confirmed.
+        """
         value_hash = fingerprint(request)
         with self.tx() as cursor:
+            self._held(cursor, attempt_id, fence)
             prev = cursor.execute("SELECT * FROM operations WHERE idem_key=?", (key,)).fetchone()
             if prev:
                 if (prev["attempt_id"], prev["kind"], prev["input_hash"]) != (attempt_id, kind, value_hash):
                     raise Conflict("idempotency mismatch")
-                return prev["id"]
-            attempt = cursor.execute("""SELECT a.state, a.generation, t.state AS task_state,
-                       p.state AS phase_state, p.authorized_until, p.policy_hash,
-                       pr.policy_hash AS current_policy
-                FROM attempts a JOIN tasks t ON a.task_id=t.id
-                JOIN phases p ON t.phase_id=p.id
-                JOIN projects pr ON p.project_id=pr.id WHERE a.id=?""", (attempt_id,)).fetchone()
-            if (attempt is None or attempt["state"] != "RUNNING"
-                    or attempt["generation"] != self.generation or attempt["task_state"] != "ACTIVE"
-                    or attempt["phase_state"] != "APPROVED"
-                    or attempt["policy_hash"] != attempt["current_policy"]
-                    or attempt["authorized_until"] is None or self.clock() >= attempt["authorized_until"]):
-                raise Conflict("attempt is stale, cancelled or unauthorized")
+                return dict(prev)
             operation_id = secrets.token_hex(16)
             cursor.execute("INSERT INTO operations VALUES(?,?,?,?,?,?,?)",
                            (operation_id, attempt_id, key, kind, value_hash, "INTENT", None))
-            cursor.execute("INSERT INTO outbox VALUES(?,?,?)",
-                           (secrets.token_hex(16), operation_id, "PENDING"))
-            self.event(cursor, "operation", operation_id, "fake_intent", {"kind": kind})
-            return operation_id
+            self.event(cursor, "operation", operation_id, "intent", {"kind": kind})
+            return dict(cursor.execute("SELECT * FROM operations WHERE id=?", (operation_id,)).fetchone())
 
-    def uncertain(self, operation_id):
-        with self.tx() as cursor:
-            row = cursor.execute("SELECT state FROM operations WHERE id=?", (operation_id,)).fetchone()
-            if row is None or row["state"] not in ("INTENT", "UNKNOWN"):
-                raise Conflict("not a pending operation")
-            cursor.execute("UPDATE operations SET state='UNKNOWN' WHERE id=?", (operation_id,))
-            cursor.execute("UPDATE outbox SET state='HELD' WHERE operation_id=?", (operation_id,))
-            self.event(cursor, "operation", operation_id, "outcome_unknown", {})
-
-    def observe_fake(self, operation_id, observed_id):
-        """Only simulation; external IDs will need trusted API verification in M2."""
-        if not isinstance(observed_id, str) or not observed_id.strip() or len(observed_id) > 128:
-            raise Conflict("observed id required")
+    def confirm(self, operation_id, external_ref):
+        if not isinstance(external_ref, str) or not external_ref.strip() or len(external_ref) > 128:
+            raise Conflict("external reference required")
         with self.tx() as cursor:
             operation = cursor.execute("SELECT state,external_ref FROM operations WHERE id=?",
                                        (operation_id,)).fetchone()
-            if operation is None or (operation["state"] == "CONFIRMED" and operation["external_ref"] != observed_id):
+            if operation is None or (operation["state"] == "CONFIRMED" and operation["external_ref"] != external_ref):
                 raise Conflict("unknown or conflicting observation")
             cursor.execute("UPDATE operations SET state='CONFIRMED',external_ref=? WHERE id=?",
-                           (observed_id, operation_id))
-            cursor.execute("UPDATE outbox SET state='ACKNOWLEDGED' WHERE operation_id=?", (operation_id,))
-            self.event(cursor, "operation", operation_id, "fake_confirmed", {})
+                           (external_ref, operation_id))
+            self.event(cursor, "operation", operation_id, "confirmed", {"ref": external_ref})
 
-    def change_policy(self, project_id, policy):
-        if not isinstance(policy, dict) or not policy:
-            raise ValueError("policy required")
+    # ---- verdicts ---------------------------------------------------------------------
+
+    def save_verdict(self, attempt_id, *, base_sha, tree_sha, command_hash, policy_hash, passed, reason, output):
         with self.tx() as cursor:
-            cursor.execute("UPDATE projects SET policy_hash=?,policy_version=policy_version+1 WHERE id=?",
-                           (fingerprint(policy), project_id))
-            if cursor.rowcount != 1:
-                raise Conflict("unknown project")
-            cursor.execute("UPDATE phases SET state='PAUSED',version=version+1 WHERE project_id=? AND state IN ('AWAITING_APPROVAL','APPROVED')",
-                           (project_id,))
-            cursor.execute("UPDATE tasks SET state='BLOCKED' WHERE state='QUEUED' AND phase_id IN (SELECT id FROM phases WHERE project_id=?)",
-                           (project_id,))
-            self.event(cursor, "project", project_id, "policy_changed", {})
+            cursor.execute("INSERT OR REPLACE INTO verdicts VALUES(?,?,?,?,?,?,?,?,?)",
+                           (base_sha, tree_sha, command_hash, policy_hash, attempt_id,
+                            1 if passed else 0, reason, output[-4000:], self.clock()))
+            self.event(cursor, "attempt", attempt_id, "verdict",
+                       {"tree_sha": tree_sha, "passed": bool(passed), "reason": reason})
+
+    def passing_verdict(self, *, base_sha, tree_sha, command_hash, policy_hash):
+        row = self.db.execute("""SELECT passed FROM verdicts WHERE base_sha=? AND tree_sha=?
+            AND command_hash=? AND policy_hash=?""", (base_sha, tree_sha, command_hash, policy_hash)).fetchone()
+        return bool(row and row["passed"])
+
+    # ---- reads and backup -------------------------------------------------------------
 
     def read(self, table):
-        if table not in ("projects", "phases", "tasks", "approvals", "attempts", "operations", "outbox", "events"):
+        if table not in _TABLES:
             raise ValueError("unsupported table")
         return [dict(row) for row in self.db.execute("SELECT * FROM " + table)]
 
     def backup(self, destination):
-        """Publish a verified, consistent UNENCRYPTED SQLite snapshot atomically.
-
-        No final-path file appears until backup, integrity check and file sync
-        succeed. A crash may leave a hidden .partial fixture, not a complete
-        snapshot. The operator must use an encrypted storage destination.
-        """
+        """Write a verified, consistent, unencrypted snapshot. It appears only when complete."""
         dest = Path(destination).expanduser().absolute()
         if dest == self.path or dest.exists() or dest.is_symlink():
             raise Conflict("backup destination exists or is source")
-        # Exclusive temp file on the destination filesystem. Hard-link publish
-        # below refuses to overwrite a destination created concurrently.
-        fd, partial = tempfile.mkstemp(prefix="." + dest.name + ".",
-                                      suffix=".partial", dir=dest.parent)
+        fd, partial = tempfile.mkstemp(prefix="." + dest.name + ".", suffix=".partial", dir=dest.parent)
         published = False
         try:
             os.fchmod(fd, 0o600)

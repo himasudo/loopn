@@ -1,0 +1,167 @@
+"""Git plumbing in a repository that only Loopn writes to.
+
+The agent's workspace is read as plain files. Its `.git`, hooks, config and
+attributes are never used: trees are built from file bytes with filters off.
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import stat
+import subprocess
+import tarfile
+import tempfile
+
+
+class GitError(RuntimeError):
+    pass
+
+
+class UnsafeWorkspace(RuntimeError):
+    pass
+
+
+def _env(extra=None):
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": "/nonexistent",
+        "LC_ALL": "C",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_OPTIONAL_LOCKS": "0",
+    }
+    env.update(extra or {})
+    return env
+
+
+class Repo:
+    def __init__(self, path):
+        self.path = Path(path)
+        if not (self.path / "HEAD").exists():
+            self.path.mkdir(parents=True, exist_ok=True)
+            self._run(["git", "init", "--bare", "-q", str(self.path)], cwd=None)
+            self.git("config", "core.hooksPath", os.devnull)
+            self.git("config", "gc.auto", "0")
+
+    def _run(self, argv, *, cwd, data=None, env=None, check=True):
+        proc = subprocess.run(argv, cwd=cwd, input=data, env=_env(env),
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if check and proc.returncode != 0:
+            raise GitError("%s failed: %s" % (" ".join(argv[:3]), proc.stderr.decode("utf-8", "replace").strip()[-500:]))
+        return proc
+
+    def git(self, *args, data=None, env=None, cwd=None, check=True):
+        full = {"GIT_DIR": str(self.path), **(env or {})}
+        return self._run(["git", *args], cwd=cwd, data=data, env=full, check=check).stdout
+
+    def text(self, *args, **kw):
+        return self.git(*args, **kw).decode("utf-8", "replace").strip()
+
+    # ---- remote ------------------------------------------------------------------------
+
+    def fetch(self, remote, branch):
+        """Fetch one branch and return its commit SHA."""
+        ref = "refs/loopn/base/" + branch
+        self.git("fetch", "-q", "--no-tags", remote, "+refs/heads/%s:%s" % (branch, ref))
+        return self.text("rev-parse", "--verify", ref + "^{commit}")
+
+    def remote_head(self, remote, branch):
+        out = self.text("ls-remote", remote, "refs/heads/" + branch)
+        return out.split()[0] if out else None
+
+    def push(self, remote, sha, branch):
+        """Non-force push of exactly one commit to one branch."""
+        self.git("push", "-q", remote, "%s:refs/heads/%s" % (sha, branch))
+
+    # ---- trees -------------------------------------------------------------------------
+
+    def export(self, treeish, dest):
+        """Write the files of a commit or tree into a new directory. No `.git` is created."""
+        dest = Path(dest)
+        dest.mkdir(parents=True, exist_ok=False)
+        with tempfile.TemporaryFile() as tar:
+            proc = subprocess.run(["git", "archive", "--format=tar", treeish], stdout=tar,
+                                  stderr=subprocess.PIPE, env=_env({"GIT_DIR": str(self.path)}))
+            if proc.returncode != 0:
+                raise GitError("git archive failed: " + proc.stderr.decode("utf-8", "replace")[-300:])
+            tar.seek(0)
+            with tarfile.open(fileobj=tar, mode="r:") as archive:
+                archive.extractall(dest, filter="tar")
+
+    def capture(self, directory):
+        """Build a tree object from the files in a directory and return its SHA.
+
+        Reads files as data. Skips every `.git` entry. Refuses anything that is
+        not a regular file, a directory or a symlink.
+        """
+        root = Path(directory)
+        files, links = [], []
+
+        def walk(path, prefix):
+            with os.scandir(path) as entries:
+                for entry in sorted(entries, key=lambda e: e.name):
+                    if entry.name == ".git":
+                        continue
+                    rel = prefix + entry.name
+                    if any(ord(ch) < 32 for ch in rel) or '"' in rel or "\\" in rel:
+                        raise UnsafeWorkspace("unsupported character in path")
+                    info = entry.stat(follow_symlinks=False)
+                    if stat.S_ISDIR(info.st_mode):
+                        walk(entry.path, rel + "/")
+                    elif stat.S_ISLNK(info.st_mode):
+                        links.append((rel, os.readlink(entry.path)))
+                    elif stat.S_ISREG(info.st_mode):
+                        files.append((rel, "100755" if info.st_mode & 0o111 else "100644"))
+                    else:
+                        raise UnsafeWorkspace("unsupported file type: " + rel)
+
+        walk(root, "")
+        lines = []
+        if files:
+            names = "\n".join(rel for rel, _ in files) + "\n"
+            shas = self.git("hash-object", "-w", "--no-filters", "--stdin-paths",
+                            data=names.encode("utf-8"), cwd=str(root)).decode().split()
+            if len(shas) != len(files):
+                raise GitError("hash-object returned an unexpected number of objects")
+            lines += ["%s %s\t%s" % (mode, sha, rel) for (rel, mode), sha in zip(files, shas)]
+        for rel, target in links:
+            sha = self.git("hash-object", "-w", "--stdin", data=os.fsencode(target)).decode().strip()
+            lines.append("120000 %s\t%s" % (sha, rel))
+        with tempfile.TemporaryDirectory() as tmp:
+            index = {"GIT_INDEX_FILE": os.path.join(tmp, "index")}
+            if lines:
+                self.git("update-index", "--add", "--index-info",
+                         data=("\n".join(lines) + "\n").encode("utf-8"), env=index)
+            else:
+                self.git("read-tree", "--empty", env=index)
+            return self.git("write-tree", env=index).decode().strip()
+
+    def tree_of(self, commit):
+        return self.text("rev-parse", "--verify", commit + "^{tree}")
+
+    def changes(self, base, tree):
+        """[(status, path)] between two trees. Renames are reported as delete plus add."""
+        out = self.git("diff-tree", "-r", "--no-renames", "--name-status", "-z", base, tree)
+        parts = out.decode("utf-8", "surrogateescape").split("\0")
+        return [(parts[i], parts[i + 1]) for i in range(0, len(parts) - 1, 2)]
+
+    def entries(self, tree):
+        """{path: (mode, sha, size)} for every blob in a tree."""
+        out = self.git("ls-tree", "-r", "-l", "-z", tree).decode("utf-8", "surrogateescape")
+        result = {}
+        for record in filter(None, out.split("\0")):
+            meta, path = record.split("\t", 1)
+            mode, _kind, sha, size = meta.split()
+            result[path] = (mode, sha, int(size) if size != "-" else 0)
+        return result
+
+    def blob(self, sha):
+        return self.git("cat-file", "blob", sha)
+
+    def commit(self, tree, parent, message, *, name, email, when):
+        """Create a commit whose SHA depends only on its inputs, so a retry yields the same SHA."""
+        stamp = "@%d +0000" % int(when)
+        ident = {"GIT_AUTHOR_NAME": name, "GIT_AUTHOR_EMAIL": email, "GIT_AUTHOR_DATE": stamp,
+                 "GIT_COMMITTER_NAME": name, "GIT_COMMITTER_EMAIL": email, "GIT_COMMITTER_DATE": stamp}
+        return self.git("commit-tree", tree, "-p", parent, data=message.encode("utf-8"), env=ident).decode().strip()

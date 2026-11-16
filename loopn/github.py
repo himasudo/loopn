@@ -1,0 +1,71 @@
+"""Minimal GitHub REST client: pull requests and check runs. Standard library only."""
+from __future__ import annotations
+
+import json
+import urllib.error
+import urllib.parse
+import urllib.request
+
+
+class GitHubError(RuntimeError):
+    def __init__(self, status, message=""):
+        super().__init__("GitHub request failed (%s) %s" % (status, message))
+        self.status = status
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None  # never forward the token to another host
+
+
+def _pr(value):
+    return {"number": value["number"], "head_sha": value["head"]["sha"], "branch": value["head"]["ref"],
+            "state": value["state"], "merged": bool(value.get("merged_at")),
+            "merge_sha": value.get("merge_commit_sha"), "body": value.get("body") or ""}
+
+
+class GitHub:
+    def __init__(self, api_url="https://api.github.com", token_provider=lambda: "", timeout=30):
+        self.api = api_url.rstrip("/")
+        self.token_provider = token_provider
+        self.timeout = timeout
+        self.opener = urllib.request.build_opener(_NoRedirect)
+
+    def _request(self, method, path, body=None):
+        headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
+                   "User-Agent": "loopn"}
+        token = self.token_provider()
+        if token:
+            headers["Authorization"] = "Bearer " + token
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        request = urllib.request.Request(self.api + path, data=data, headers=headers, method=method)
+        try:
+            with self.opener.open(request, timeout=self.timeout) as response:
+                return json.loads(response.read().decode("utf-8") or "null")
+        except urllib.error.HTTPError as exc:
+            raise GitHubError(exc.code, exc.read().decode("utf-8", "replace")[:200]) from None
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            raise GitHubError("network", type(exc).__name__) from None
+
+    def find_pr(self, repository, branch):
+        """The pull request whose head is this branch of this repository, or None."""
+        owner = repository.split("/")[0]
+        query = urllib.parse.urlencode({"head": owner + ":" + branch, "state": "all", "per_page": "100"})
+        rows = [row for row in self._request("GET", "/repos/%s/pulls?%s" % (repository, query))
+                if row["head"]["ref"] == branch]
+        return _pr(rows[0]) if rows else None
+
+    def create_pr(self, repository, *, base, branch, title, body):
+        return _pr(self._request("POST", "/repos/%s/pulls" % repository,
+                                 {"base": base, "head": branch, "title": title, "body": body}))
+
+    def get_pr(self, repository, number):
+        return _pr(self._request("GET", "/repos/%s/pulls/%d" % (repository, number)))
+
+    def check_runs(self, repository, sha):
+        value = self._request("GET", "/repos/%s/commits/%s/check-runs?per_page=100" % (repository, sha))
+        return [{"name": run["name"], "status": run["status"], "conclusion": run.get("conclusion")}
+                for run in value["check_runs"]]

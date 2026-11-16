@@ -1,63 +1,58 @@
-"""Offline M1 tests. Uses only temporary SQLite databases and fake attempts."""
+"""Store tests: manifests, approvals, leases and fences, operations, verdicts, backup."""
 import os
 from pathlib import Path
 import sqlite3
 import subprocess
 import sys
-import time
-import stat
 import tempfile
 import unittest
 from unittest import mock
 
-from loopn import Controller, Conflict, BusyController, InvalidManifest
-from loopn.store import validate_manifest
+from loopn import (BusyController, Cancelled, Conflict, InvalidManifest, InvalidPolicy, StaleFence, Store,
+                   validate_manifest, validate_policy)
 
 
-def manifest():
+def manifest(max_attempts=1):
     return {
-        "scope": {"paths": ["src/**"], "network": "none"},
-        "limits": {"max_attempts": 1, "runtime_seconds": 60},
+        "scope": {"paths": ["src/**"]},
+        "limits": {"max_attempts": max_attempts, "runtime_seconds": 60},
         "tasks": [
-            {"id": "probe", "kind": "investigation", "depends_on": [], "acceptance": "synthetic report"},
-            {"id": "change", "kind": "code", "depends_on": ["probe"], "acceptance": "reviewable PR"},
+            {"id": "first", "kind": "code", "depends_on": [], "acceptance": "add a function"},
+            {"id": "second", "kind": "code", "depends_on": ["first"], "acceptance": "use the function"},
         ],
     }
 
 
-class ControllerTests(unittest.TestCase):
+def policy(**extra):
+    return {"remote": "/nonexistent/remote.git", "base": "main", "test_command": ["true"], **extra}
+
+
+class StoreCase(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix="loopn-m1-")
-        self.path = Path(self.temp.name) / "controller.sqlite"
-        self.now = [1000.]
-        self.controller = Controller(self.path, clock=lambda: self.now[0])
+        self.temp = tempfile.TemporaryDirectory(prefix="loopn-store-")
+        self.path = Path(self.temp.name) / "loopn.sqlite"
+        self.now = [1000.0]
+        self.store = Store(self.path, clock=lambda: self.now[0])
 
     def tearDown(self):
-        self.controller.close()
+        self.store.close()
         self.temp.cleanup()
 
-    def prepare(self, *, project_repo=100):
-        project_id = self.controller.project("KVStore", project_repo, {"max_cost": 0})
-        phase_id = self.controller.phase(project_id, 1, manifest())
-        return project_id, phase_id
-
-    def approve(self):
-        project, phase = self.prepare()
-        nonce = self.controller.request_approval(phase, "owner")
-        self.assertEqual(self.controller.decide(nonce, "owner", grant=True), "GRANTED")
+    def approve(self, repository="acme/widgets", max_attempts=1):
+        project = self.store.project("Widgets", repository, policy())
+        phase = self.store.phase(project, 1, manifest(max_attempts))
+        nonce = self.store.request_approval(phase, "owner")
+        self.assertEqual(self.store.decide(nonce, "owner", grant=True), "GRANTED")
         return project, phase
 
     def task(self, local_id):
-        return next(t for t in self.controller.read("tasks") if t["local_id"] == local_id)["id"]
+        return next(t for t in self.store.read("tasks") if t["local_id"] == local_id)
 
-    def test_initially_empty_and_no_automated_execution(self):
-        self.assertEqual(self.controller.read("tasks"), [])
-        self.assertEqual(self.controller.read("attempts"), [])
-        self.assertFalse(hasattr(self.controller, "run_agent"))
 
-    def test_invalid_graph_cycle(self):
+class ManifestAndPolicyTests(unittest.TestCase):
+    def test_dependency_cycle(self):
         m = manifest()
-        m["tasks"][0]["depends_on"] = ["change"]
+        m["tasks"][0]["depends_on"] = ["second"]
         with self.assertRaises(InvalidManifest):
             validate_manifest(m)
 
@@ -67,405 +62,271 @@ class ControllerTests(unittest.TestCase):
         with self.assertRaises(InvalidManifest):
             validate_manifest(m)
         m = manifest()
-        m["tasks"][1]["id"] = "probe"
+        m["tasks"][1]["id"] = "first"
         with self.assertRaises(InvalidManifest):
             validate_manifest(m)
 
-    def test_extra_fields_or_unsupported_unbounded_resources(self):
-        m = manifest()
-        m["shell"] = "rm -rf /"
-        with self.assertRaises(InvalidManifest):
-            validate_manifest(m)
-        m = manifest()
-        m["limits"]["runtime_seconds"] = 999999
-        with self.assertRaises(InvalidManifest):
-            validate_manifest(m)
+    def test_extra_fields_and_unbounded_limits(self):
+        for change in (lambda m: m.update(extra=1),
+                       lambda m: m["tasks"][0].update(shell="rm -rf /"),
+                       lambda m: m["limits"].update(max_attempts=4),
+                       lambda m: m["limits"].update(runtime_seconds=3601),
+                       lambda m: m["tasks"][0].update(kind="deploy")):
+            m = manifest()
+            change(m)
+            with self.assertRaises(InvalidManifest):
+                validate_manifest(m)
 
-    def test_approval_once_and_duplicate_tap(self):
-        self.approve()
-        phase = self.controller.read("phases")[0]
-        approval = self.controller.read("approvals")[0]
-        self.assertEqual(self.controller.decide(approval["nonce"], "owner", grant=True), "GRANTED")
-        self.assertEqual(len(self.controller.read("tasks")), 2)
-        self.assertEqual(phase["state"], "APPROVED")
+    def test_policy_defaults_and_rejections(self):
+        full = validate_policy(policy())
+        self.assertIn(".github/**", full["protected"])
+        self.assertEqual(full["required_checks"], [])
+        for bad in (policy(test_command="pytest"), policy(test_command=[]), policy(unknown=1),
+                    policy(base="--upload-pack=x"), policy(max_files=0),
+                    policy(author={"name": "a<b", "email": ""}), {"base": "main", "test_command": ["true"]}):
+            with self.assertRaises(InvalidPolicy):
+                validate_policy(bad)
+
+
+class ApprovalTests(StoreCase):
+    def test_approval_materializes_tasks_once(self):
+        project = self.store.project("Widgets", "acme/widgets", policy())
+        phase = self.store.phase(project, 1, manifest())
+        nonce = self.store.request_approval(phase, "owner")
+        self.assertEqual(self.store.read("tasks"), [])
+        self.store.decide(nonce, "owner", grant=True)
+        self.store.decide(nonce, "owner", grant=True)
+        self.assertEqual(len(self.store.read("tasks")), 2)
         with self.assertRaises(Conflict):
-            self.controller.decide(approval["nonce"], "owner", grant=False)
+            self.store.decide(nonce, "owner", grant=False)
 
     def test_wrong_principal_and_expiry(self):
-        _, phase = self.prepare()
-        nonce = self.controller.request_approval(phase, "owner", ttl=10)
+        project = self.store.project("Widgets", "acme/widgets", policy())
+        phase = self.store.phase(project, 1, manifest())
+        nonce = self.store.request_approval(phase, "owner", ttl=10)
         with self.assertRaises(Conflict):
-            self.controller.decide(nonce, "other", grant=True)
+            self.store.decide(nonce, "someone-else", grant=True)
         self.now[0] += 11
         with self.assertRaises(Conflict):
-            self.controller.decide(nonce, "owner", grant=True)
-        self.assertEqual(self.controller.read("tasks"), [])
+            self.store.decide(nonce, "owner", grant=True)
 
-    def test_policy_revision_invalidates_approval(self):
-        project, phase = self.prepare()
-        nonce = self.controller.request_approval(phase, "owner")
-        self.controller.change_policy(project, {"max_cost": 0, "paths": []})
+    def test_reject_materializes_nothing(self):
+        project = self.store.project("Widgets", "acme/widgets", policy())
+        phase = self.store.phase(project, 1, manifest())
+        self.store.decide(self.store.request_approval(phase, "owner"), "owner", grant=False)
+        self.assertEqual(self.store.read("tasks"), [])
+
+    def test_policy_change_invalidates_pending_approval_and_queued_work(self):
+        project = self.store.project("Widgets", "acme/widgets", policy())
+        phase = self.store.phase(project, 1, manifest())
+        nonce = self.store.request_approval(phase, "owner")
+        self.store.change_policy(project, policy(max_files=5))
         with self.assertRaises(Conflict):
-            self.controller.decide(nonce, "owner", grant=True)
-        self.assertEqual(self.controller.read("tasks"), [])
+            self.store.decide(nonce, "owner", grant=True)
+        project2, _ = self.approve("acme/other")
+        self.store.change_policy(project2, policy(max_files=5))
+        self.assertIsNone(self.store.claim("w"))
+        self.assertEqual(self.task("first")["state"], "BLOCKED")
 
-    def test_reject_phase_materializes_no_tasks(self):
-        _, phase = self.prepare()
-        nonce = self.controller.request_approval(phase, "owner")
-        self.assertEqual(self.controller.decide(nonce, "owner", grant=False), "REJECTED")
-        self.assertEqual(self.controller.read("tasks"), [])
-
-    def test_dependency_blocks_until_completed(self):
-        self.approve()
+    def test_new_phase_supersedes_old_one(self):
+        project, _ = self.approve()
+        self.store.phase(project, 2, manifest())
+        self.assertEqual(self.task("first")["state"], "BLOCKED")
         with self.assertRaises(Conflict):
-            self.controller.claim_fake(self.task("change"))
-        attempt = self.controller.claim_fake(self.task("probe"))
-        self.controller.finish_fake(attempt, outcome="passed")
-        self.assertEqual(next(t for t in self.controller.read("tasks") if t["local_id"] == "probe")["state"], "COMPLETED")
-        second = self.controller.claim_fake(self.task("change"))
-        self.controller.finish_fake(second, outcome="passed")
-        self.assertEqual(next(t for t in self.controller.read("tasks") if t["local_id"] == "change")["state"], "AWAITING_MERGE")
+            self.store.phase(project, 2, manifest())
 
-    def test_one_global_active_attempt(self):
+    def test_authorization_expires(self):
         self.approve()
-        active = self.controller.claim_fake(self.task("probe"))
-        other_project = self.controller.project("Other", 201, {"max_cost": 0})
-        other_manifest = manifest()
-        other_manifest["tasks"] = [other_manifest["tasks"][0]]
-        other_phase = self.controller.phase(other_project, 1, other_manifest)
-        other_nonce = self.controller.request_approval(other_phase, "owner")
-        self.controller.decide(other_nonce, "owner", grant=True)
-        other_task = next(t["id"] for t in self.controller.read("tasks") if t["phase_id"] == other_phase)
-        with self.assertRaises(BusyController):
-            self.controller.claim_fake(other_task)
-        self.controller.finish_fake(active, outcome="failed")
+        self.now[0] += 7 * 86400 + 1
+        self.assertIsNone(self.store.claim("w"))
 
-    def test_fake_attempt_cancellation_stops_then_finishes(self):
-        self.approve()
-        task = self.task("probe")
-        attempt = self.controller.claim_fake(task)
-        self.assertEqual(self.controller.cancel(task), "STOPPING")
-        self.assertEqual(next(t for t in self.controller.read("tasks") if t["id"] == task)["state"], "STOPPING")
-        self.controller.finish_fake(attempt, outcome="cancelled")
-        self.assertEqual(next(t for t in self.controller.read("tasks") if t["id"] == task)["state"], "CANCELLED")
-
-    def test_cancel_queued_is_terminal(self):
-        self.approve()
-        task = self.task("probe")
-        self.assertEqual(self.controller.cancel(task), "CANCELLED")
-        with self.assertRaises(Conflict):
-            self.controller.claim_fake(task)
-
-    def test_idempotent_operation_and_durable_outbox(self):
-        self.approve()
-        attempt = self.controller.claim_fake(self.task("probe"))
-        operation = self.controller.intent_fake(attempt, "unique-operation", "FAKE_NOTICE", {"text": "pending"})
-        self.assertEqual(self.controller.intent_fake(attempt, "unique-operation", "FAKE_NOTICE", {"text": "pending"}), operation)
-        self.assertEqual(len(self.controller.read("outbox")), 1)
-        with self.assertRaises(Conflict):
-            self.controller.intent_fake(attempt, "unique-operation", "FAKE_NOTICE", {"text": "different"})
-        with self.assertRaises(Conflict):
-            self.controller.finish_fake(attempt, outcome="passed")
-        self.controller.uncertain(operation)
-        self.assertEqual(self.controller.read("operations")[0]["state"], "UNKNOWN")
-        with self.assertRaises(Conflict):
-            self.controller.finish_fake(attempt, outcome="passed")
-        self.controller.observe_fake(operation, "simulated-receipt")
-        self.controller.finish_fake(attempt, outcome="passed")
-        self.assertEqual(self.controller.read("outbox")[0]["state"], "ACKNOWLEDGED")
-
-    def test_conflicting_observation_rejected(self):
-        self.approve()
-        attempt = self.controller.claim_fake(self.task("probe"))
-        operation = self.controller.intent_fake(attempt, "once", "FAKE_PR", {"head": "abc"})
-        self.controller.observe_fake(operation, "pr1")
-        with self.assertRaises(Conflict):
-            self.controller.observe_fake(operation, "pr2")
-
-    def test_crash_recovery_blocks_attempt_and_uncertain_effect(self):
-        self.approve()
-        attempt = self.controller.claim_fake(self.task("probe"))
-        self.controller.intent_fake(attempt, "maybe-posted", "FAKE_PUSH", {"sha": "abc"})
-        self.controller.close()
-        self.controller = Controller(self.path, clock=lambda: self.now[0])
-        self.assertEqual(self.controller.read("attempts")[0]["state"], "INTERRUPTED")
-        self.assertEqual(self.controller.read("tasks")[0]["state"], "BLOCKED_RECONCILIATION")
-        self.assertEqual(self.controller.read("operations")[0]["state"], "UNKNOWN")
-        self.assertEqual(self.controller.read("outbox")[0]["state"], "HELD")
-        with self.assertRaises(Conflict):
-            self.controller.finish_fake(attempt, outcome="passed")
-
-    def test_second_controller_is_refused(self):
-        with self.assertRaises(BusyController):
-            Controller(self.path, clock=lambda: self.now[0])
-
-    def test_event_journal_commits_with_mutations(self):
-        self.approve()
-        events = self.controller.read("events")
-        self.assertEqual([x["seq"] for x in events], list(range(1, len(events)+1)))
-        self.assertTrue(any(x["action"] == "granted" for x in events))
-
-    def test_project_scoping_unique_repository_id(self):
-        self.controller.project("first", 101, {"allow": False})
+    def test_repository_is_unique(self):
+        self.store.project("Widgets", "acme/widgets", policy())
         with self.assertRaises(sqlite3.IntegrityError):
-            self.controller.project("second", 101, {"allow": False})
-        self.assertEqual(len(self.controller.read("projects")), 1)
-
-    def test_policy_change_blocks_inflight_fake_result(self):
-        project, phase = self.approve()
-        attempt = self.controller.claim_fake(self.task("probe"))
-        self.controller.change_policy(project, {"max_cost": 0, "revision": 2})
-        self.controller.finish_fake(attempt, outcome="passed")
-        task = next(t for t in self.controller.read("tasks") if t["local_id"] == "probe")
-        self.assertEqual(task["state"], "BLOCKED")
+            self.store.project("Again", "acme/widgets", policy())
+        with self.assertRaises(ValueError):
+            self.store.project("Bad", "no-slash", policy())
 
 
-    def test_new_phase_supersedes_pending_approval(self):
-        project, first = self.prepare()
-        old_nonce = self.controller.request_approval(first, "owner")
-        second = self.controller.phase(project, 2, manifest())
-        self.assertEqual(next(x for x in self.controller.read("phases") if x["id"] == first)["state"], "SUPERSEDED")
-        with self.assertRaises(Conflict):
-            self.controller.decide(old_nonce, "owner", grant=True)
-        self.assertEqual(self.controller.read("tasks"), [])
-        new_nonce = self.controller.request_approval(second, "owner")
-        self.controller.decide(new_nonce, "owner", grant=True)
-        self.assertEqual(len(self.controller.read("tasks")), 2)
-        with self.assertRaises(Conflict):
-            self.controller.phase(project, 1, manifest())
-
-    def test_new_phase_blocks_old_queued_tasks(self):
-        project, first = self.approve()
-        old_task = self.task("probe")
-        self.controller.phase(project, 2, manifest())
-        self.assertEqual(next(t for t in self.controller.read("tasks") if t["id"] == old_task)["state"], "BLOCKED")
-        with self.assertRaises(Conflict):
-            self.controller.claim_fake(old_task)
-
-    def test_new_revision_fences_active_attempt(self):
-        project, first = self.approve()
-        task = self.task("probe")
-        attempt = self.controller.claim_fake(task)
-        self.controller.phase(project, 2, manifest())
-        with self.assertRaises(Conflict):
-            self.controller.intent_fake(attempt, "late", "FAKE_PR", {"x": 1})
-        self.controller.finish_fake(attempt, outcome="passed")
-        self.assertEqual(next(t for t in self.controller.read("tasks") if t["id"] == task)["state"], "BLOCKED")
-
-    def test_cancelled_attempt_cannot_intend_new_side_effect(self):
+class AttemptTests(StoreCase):
+    def test_claim_respects_dependencies_and_one_attempt_per_project(self):
         self.approve()
-        task = self.task("probe")
-        attempt = self.controller.claim_fake(task)
-        self.controller.cancel(task)
-        with self.assertRaises(Conflict):
-            self.controller.intent_fake(attempt, "too-late", "FAKE_PUSH", {"head": "x"})
-        self.controller.finish_fake(attempt, outcome="cancelled")
+        attempt = self.store.claim("w")
+        self.assertEqual(self.store.context(attempt["id"])["local_id"], "first")
+        self.assertIsNone(self.store.claim("w2"))  # lease is live, dependency not done
+        self.store.advance(attempt["id"], attempt["fence"], "WORKSPACE", base_sha="b" * 40)
+        self.store.complete(attempt["id"], attempt["fence"], "m" * 40)
+        self.assertEqual(self.task("first")["state"], "COMPLETED")
+        second = self.store.claim("w")
+        self.assertEqual(self.store.context(second["id"])["local_id"], "second")
 
-    def test_policy_change_blocks_new_operation_intents(self):
-        project, phase = self.approve()
-        attempt = self.controller.claim_fake(self.task("probe"))
-        self.controller.change_policy(project, {"max_cost": 0, "scope": "changed"})
-        with self.assertRaises(Conflict):
-            self.controller.intent_fake(attempt, "late", "FAKE_NOTICE", {"message": "no"})
-        self.controller.finish_fake(attempt, outcome="passed")
-        self.assertEqual(next(t for t in self.controller.read("tasks") if t["local_id"] == "probe")["state"], "BLOCKED")
+    def test_two_projects_run_independently(self):
+        self.approve("acme/one")
+        self.approve("acme/two")
+        first, second = self.store.claim("w"), self.store.claim("w")
+        self.assertNotEqual(first["project_id"], second["project_id"])
+        self.assertIsNone(self.store.claim("w"))
 
-    def test_phase_authorization_expires_without_reauthorizing(self):
+    def test_expired_lease_is_taken_over_and_old_fence_is_refused(self):
         self.approve()
-        self.now[0] += 7 * 86400
-        with self.assertRaises(Conflict):
-            self.controller.claim_fake(self.task("probe"))
+        old = self.store.claim("crashed-worker", ttl=60)
+        self.store.advance(old["id"], old["fence"], "WORKSPACE", base_sha="b" * 40, ttl=60)
+        self.now[0] += 61
+        new = self.store.claim("new-worker", ttl=60)
+        self.assertEqual(new["id"], old["id"])
+        self.assertEqual(new["stage"], "WORKSPACE")
+        self.assertGreater(new["fence"], old["fence"])
+        for stale_write in (lambda: self.store.advance(old["id"], old["fence"], "FROZEN", tree_sha="t" * 40),
+                            lambda: self.store.heartbeat(old["id"], old["fence"]),
+                            lambda: self.store.intent(old["id"], old["fence"], "k", "PUSH", {}),
+                            lambda: self.store.complete(old["id"], old["fence"], "m" * 40),
+                            lambda: self.store.fail(old["id"], old["fence"], "late failure")):
+            with self.assertRaises(StaleFence):
+                stale_write()
+        # The stale holder changed nothing, and the valid holder is not blocked by it.
+        self.store.advance(new["id"], new["fence"], "FROZEN", tree_sha="t" * 40)
+        self.assertEqual(self.store.read("attempts")[0]["stage"], "FROZEN")
+        self.assertEqual(self.task("first")["state"], "ACTIVE")
 
-    def test_expiry_while_fake_attempt_active_blocks_completion(self):
+    def test_heartbeat_keeps_the_lease(self):
         self.approve()
-        task = self.task("probe")
-        attempt = self.controller.claim_fake(task)
-        self.now[0] += 7 * 86400
-        with self.assertRaises(Conflict):
-            self.controller.intent_fake(attempt, "expired", "FAKE_NOTICE", {"x": 1})
-        self.controller.finish_fake(attempt, outcome="passed")
-        self.assertEqual(next(t for t in self.controller.read("tasks") if t["id"] == task)["state"], "BLOCKED")
+        attempt = self.store.claim("w", ttl=60)
+        self.now[0] += 50
+        self.store.heartbeat(attempt["id"], attempt["fence"], ttl=60)
+        self.now[0] += 50
+        self.assertIsNone(self.store.claim("other"))
 
-
-    def test_restart_pauses_approved_queued_work(self):
+    def test_release_makes_attempt_claimable_after_delay(self):
         self.approve()
-        task_id = self.task("probe")
-        old_nonce = self.controller.read("approvals")[0]["nonce"]
-        self.controller.close()
-        self.controller = Controller(self.path, clock=lambda: self.now[0])
-        self.assertEqual(self.controller.read("phases")[0]["state"], "PAUSED_RECOVERY")
-        self.assertEqual(next(t for t in self.controller.read("tasks") if t["id"] == task_id)["state"],
-                         "BLOCKED_RECONCILIATION")
-        with self.assertRaises(Conflict):
-            self.controller.claim_fake(task_id)
-        with self.assertRaises(Conflict):
-            self.controller.decide(old_nonce, "owner", grant=True)
+        attempt = self.store.claim("w")
+        self.store.release(attempt["id"], attempt["fence"], retry_in=15)
+        self.assertIsNone(self.store.claim("w"))
+        self.now[0] += 15
+        self.assertEqual(self.store.claim("w")["id"], attempt["id"])
 
-    def test_restart_invalidates_unanswered_nonce(self):
-        _, phase = self.prepare()
-        old_nonce = self.controller.request_approval(phase, "owner")
-        self.controller.close()
-        self.controller = Controller(self.path, clock=lambda: self.now[0])
-        with self.assertRaises(Conflict):
-            self.controller.decide(old_nonce, "owner", grant=True)
-        fresh_nonce = self.controller.request_approval(phase, "owner")
-        self.assertEqual(self.controller.decide(fresh_nonce, "owner", grant=True), "GRANTED")
+    def test_failure_requeues_until_attempts_are_used(self):
+        self.approve(max_attempts=2)
+        first = self.store.claim("w")
+        self.assertEqual(self.store.fail(first["id"], first["fence"], "tests failed"), "QUEUED")
+        second = self.store.claim("w")
+        self.assertEqual(second["n"], 2)
+        self.assertEqual(self.store.fail(second["id"], second["fence"], "tests failed"), "BLOCKED")
+        self.assertEqual(self.task("first")["reason"], "tests failed")
+        self.assertIsNone(self.store.claim("w"))
 
-    def test_old_backup_does_not_reactivate_approved_queue(self):
+    def test_adapter_failure_does_not_consume_an_attempt(self):
+        self.approve(max_attempts=1)
+        attempt = self.store.claim("w")
+        self.store.fail(attempt["id"], attempt["fence"], "quota", consume=False, retry=False)
+        self.assertEqual(self.task("first")["attempts_used"], 0)
+        self.assertEqual(self.task("first")["state"], "BLOCKED")
+
+    def test_cancel_active_task_stops_the_attempt(self):
         self.approve()
-        original_task = self.task("probe")
-        snapshot = Path(self.temp.name) / "precrash-backup.sqlite"
-        self.controller.backup(snapshot)
-        self.controller.close()
-        self.controller = Controller(snapshot, clock=lambda: self.now[0])
-        self.assertEqual(self.controller.read("phases")[0]["state"], "PAUSED_RECOVERY")
+        attempt = self.store.claim("w")
+        self.assertEqual(self.store.cancel(self.task("first")["id"]), "STOPPING")
+        with self.assertRaises(Cancelled):
+            self.store.advance(attempt["id"], attempt["fence"], "WORKSPACE")
+        self.assertEqual(self.store.fail(attempt["id"], attempt["fence"], "x"), "CANCELLED")
+        self.assertEqual(self.task("first")["state"], "CANCELLED")
+
+    def test_cancel_queued_task_is_terminal(self):
+        self.approve()
+        self.assertEqual(self.store.cancel(self.task("first")["id"]), "CANCELLED")
+        self.assertIsNone(self.store.claim("w"))
+
+    def test_resume_after_authorization_loss_blocks_the_task(self):
+        project, _ = self.approve()
+        self.store.claim("w", ttl=60)
+        self.store.change_policy(project, policy(max_files=5))
+        self.now[0] += 61
+        self.assertIsNone(self.store.claim("w"))
+        self.assertEqual(self.task("first")["state"], "BLOCKED")
+
+    def test_unknown_stage_or_field_is_rejected(self):
+        self.approve()
+        attempt = self.store.claim("w")
+        with self.assertRaises(ValueError):
+            self.store.advance(attempt["id"], attempt["fence"], "MERGED")
+        with self.assertRaises(ValueError):
+            self.store.advance(attempt["id"], attempt["fence"], "WORKSPACE", state="DONE")
+
+
+class OperationAndVerdictTests(StoreCase):
+    def test_intent_is_idempotent_and_survives_reopen(self):
+        self.approve()
+        attempt = self.store.claim("w")
+        first = self.store.intent(attempt["id"], attempt["fence"], "a:push", "PUSH", {"sha": "1"})
+        self.assertEqual(first["state"], "INTENT")
+        self.store.confirm(first["id"], "abc")
         with self.assertRaises(Conflict):
-            self.controller.claim_fake(original_task)
-
-
-    def test_other_process_cannot_be_second_controller(self):
-        program = ("import sys\nfrom loopn import Controller, BusyController\n"
-                   "try:\n c=Controller(sys.argv[1]); c.close()\n"
-                   "except BusyController:\n print('BUSY')\n"
-                   "else:\n print('OPENED')\n")
-        child = subprocess.run([sys.executable, "-c", program, str(self.path)],
-                               capture_output=True, text=True, timeout=10, check=True)
-        self.assertEqual(child.stdout.strip(), "BUSY")
-
-    def test_sigkill_of_owned_synthetic_child_fences_restart(self):
-        # The child creates its own authorization after startup. Restarting
-        # the controller intentionally invalidates authorizations from a
-        # previous process, so pre-creating a task here would be incorrect.
-        self.controller.close()
-        ready = Path(self.temp.name) / "child-ready"
-        program = (
-            "import sys,time\nfrom pathlib import Path\nfrom loopn import Controller\n"
-            "with Controller(sys.argv[1]) as c:\n"
-            " p=c.project('KVStore',100,{'max_cost':0})\n"
-            " m={'scope':{'paths':['src/**']},'limits':{'max_attempts':1,'runtime_seconds':60},"
-            "'tasks':[{'id':'probe','kind':'investigation','depends_on':[],'acceptance':'synthetic'}]}\n"
-            " phase=c.phase(p,1,m)\n"
-            " nonce=c.request_approval(phase,'owner')\n"
-            " c.decide(nonce,'owner',grant=True)\n"
-            " attempt=c.claim_fake(c.read('tasks')[0]['id'])\n"
-            " c.intent_fake(attempt,'crash-probe','FAKE_PUSH',{'tree':'synthetic'})\n"
-            " Path(sys.argv[2]).write_text('ready')\n time.sleep(300)\n"
-        )
-        child = subprocess.Popen([sys.executable, "-c", program, str(self.path), str(ready)],
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        try:
-            deadline = time.monotonic() + 8
-            while not ready.exists() and time.monotonic() < deadline:
-                if child.poll() is not None:
-                    self.fail("synthetic child terminated before ready")
-                time.sleep(0.05)
-            self.assertTrue(ready.exists(), "synthetic child did not become ready")
-        finally:
-            if child.poll() is None:
-                child.kill()
-            child.wait(timeout=5)
-        self.controller = Controller(self.path, clock=lambda: self.now[0])
-        self.assertEqual(self.controller.read("attempts")[0]["state"], "INTERRUPTED")
-        self.assertEqual(self.controller.read("operations")[0]["state"], "UNKNOWN")
-        self.assertEqual(self.controller.read("outbox")[0]["state"], "HELD")
-        self.assertEqual(self.controller.read("tasks")[0]["state"], "BLOCKED_RECONCILIATION")
-
-
-    def test_partial_backup_failure_never_publishes_final_name(self):
-        self.prepare()
-        destination = Path(self.temp.name) / "backup-atomic.sqlite"
-        with mock.patch("loopn.store.os.link", side_effect=OSError("simulated disk failure")):
-            with self.assertRaises(OSError):
-                self.controller.backup(destination)
-        self.assertFalse(destination.exists())
-        self.assertEqual(list(Path(self.temp.name).glob(".backup-atomic.sqlite.*.partial")), [])
-        self.assertEqual(len(self.controller.read("projects")), 1)
-
-    def test_backup_never_overwrites_existing_destination(self):
-        self.prepare()
-        destination = Path(self.temp.name) / "unrelated.sqlite"
-        destination.write_bytes(b"DO_NOT_REPLACE")
+            self.store.intent(attempt["id"], attempt["fence"], "a:push", "PUSH", {"sha": "2"})
         with self.assertRaises(Conflict):
-            self.controller.backup(destination)
-        self.assertEqual(destination.read_bytes(), b"DO_NOT_REPLACE")
+            self.store.confirm(first["id"], "different")
+        self.store.close()
+        self.store = Store(self.path, clock=lambda: self.now[0])
+        again = self.store.intent(attempt["id"], attempt["fence"], "a:push", "PUSH", {"sha": "1"})
+        self.assertEqual((again["id"], again["state"], again["external_ref"]), (first["id"], "CONFIRMED", "abc"))
+        self.assertEqual(len(self.store.read("operations")), 1)
 
-    def test_backup_publish_is_atomic_exclusive(self):
-        self.prepare()
-        destination = Path(self.temp.name) / "backup-published.sqlite"
-        original_link = os.link
+    def test_verdict_is_bound_to_every_input(self):
+        self.approve()
+        attempt = self.store.claim("w")
+        key = dict(base_sha="b", tree_sha="t", command_hash="c", policy_hash="p")
+        self.store.save_verdict(attempt["id"], passed=True, reason="ok", output="", **key)
+        self.assertTrue(self.store.passing_verdict(**key))
+        for field in key:
+            self.assertFalse(self.store.passing_verdict(**{**key, field: "other"}))
+        self.store.save_verdict(attempt["id"], passed=False, reason="failed", output="", **key)
+        self.assertFalse(self.store.passing_verdict(**key))
 
-        def check_publish(src, dst, *, follow_symlinks=True):
-            self.assertFalse(Path(dst).exists())
-            with sqlite3.connect(src) as snapshot:
-                self.assertEqual(snapshot.execute("PRAGMA integrity_check").fetchone()[0], "ok")
-                self.assertEqual(snapshot.execute("SELECT COUNT(*) FROM projects").fetchone()[0], 1)
-            return original_link(src, dst, follow_symlinks=follow_symlinks)
+    def test_event_failure_rolls_back_the_whole_change(self):
+        self.approve()
+        with mock.patch.object(self.store, "event", side_effect=RuntimeError("disk full")):
+            with self.assertRaises(RuntimeError):
+                self.store.claim("w")
+        self.assertEqual(self.store.read("attempts"), [])
+        self.assertEqual(self.task("first")["state"], "QUEUED")
 
-        with mock.patch("loopn.store.os.link", side_effect=check_publish):
-            self.controller.backup(destination)
-        self.assertTrue(destination.exists())
-        self.assertEqual(list(Path(self.temp.name).glob(".backup-published.sqlite.*.partial")), [])
+
+class FileSafetyTests(StoreCase):
+    def test_second_store_in_same_process_is_refused(self):
+        with self.assertRaises(BusyController):
+            Store(self.path)
+
+    def test_second_process_is_refused(self):
+        code = "import sys; from loopn import Store, BusyController\ntry:\n Store(sys.argv[1])\nexcept BusyController:\n sys.exit(7)"
+        result = subprocess.run([sys.executable, "-c", code, str(self.path)], cwd=os.getcwd())
+        self.assertEqual(result.returncode, 7)
 
     def test_database_permissions_fail_closed(self):
-        self.prepare()
-        self.controller.close()
+        self.store.close()
         os.chmod(self.path, 0o644)
         with self.assertRaises(Conflict):
-            Controller(self.path, clock=lambda: self.now[0])
+            Store(self.path)
         os.chmod(self.path, 0o600)
-        self.controller = Controller(self.path, clock=lambda: self.now[0])
-        self.assertEqual(len(self.controller.read("projects")), 1)
+        self.store = Store(self.path)
 
-    def test_database_corrupt_foreign_key_fails_startup(self):
-        self.controller.close()
-        with sqlite3.connect(self.path) as outside:
-            outside.execute("PRAGMA foreign_keys=OFF")
-            outside.execute("INSERT INTO tasks(id,phase_id,local_id,kind,dependencies,state) VALUES(?,?,?,?,?,?)",
-                            ("orphan", "missing-phase", "orphan", "code", "[]", "QUEUED"))
-        with self.assertRaises(Conflict):
-            Controller(self.path, clock=lambda: self.now[0])
-
-    def test_event_failure_rolls_back_entire_mutation(self):
-        self.controller.db.executescript("""
-            CREATE TEMP TRIGGER simulated_storage_error BEFORE INSERT ON events
-            BEGIN SELECT RAISE(ABORT, 'synthetic storage error'); END;
-        """)
-        with self.assertRaisesRegex(sqlite3.IntegrityError, "synthetic storage error"):
-            self.controller.project("KVStore", 1234, {"max_cost": 0})
-        # Failure of the event insert must roll back the preceding project insert.
-        self.assertEqual(self.controller.read("projects"), [])
-        self.assertEqual(self.controller.read("events"), [])
-        # The connection must also remain usable after rolling back the failure.
-        self.controller.db.execute("DROP TRIGGER simulated_storage_error")
-        project_id = self.controller.project("KVStore", 1234, {"max_cost": 0})
-        self.assertEqual(self.controller.read("projects")[0]["id"], project_id)
-        self.assertEqual(self.controller.read("events")[0]["action"], "registered")
-
-    def test_backup_from_wal_contains_committed_events(self):
-        project, phase = self.prepare()
-        nonce = self.controller.request_approval(phase, "owner")
-        self.controller.decide(nonce, "owner", grant=True)
-        target = Path(self.temp.name) / "wal-consistent.sqlite"
-        self.controller.backup(target)
-        with sqlite3.connect(target) as snapshot:
-            self.assertEqual(snapshot.execute("SELECT COUNT(*) FROM projects").fetchone()[0], 1)
-            self.assertEqual(snapshot.execute("SELECT COUNT(*) FROM tasks").fetchone()[0], 2)
-            self.assertEqual(snapshot.execute("SELECT COUNT(*) FROM events").fetchone()[0], len(self.controller.read("events")))
-
-    def test_sql_table_allowlist(self):
+    def test_read_allows_known_tables_only(self):
         with self.assertRaises(ValueError):
-            self.controller.read("projects;DROP TABLE projects")
+            self.store.read("sqlite_master")
 
-    def test_consistent_sqlite_backup(self):
-        self.prepare()
-        target = Path(self.temp.name) / "offline-copy.sqlite"
-        self.controller.backup(target)
-        self.assertTrue(target.exists())
-        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
-        with sqlite3.connect(target) as connection:
-            self.assertEqual(connection.execute("SELECT COUNT(*) FROM projects").fetchone()[0], 1)
+    def test_backup_is_consistent_and_never_overwrites(self):
+        self.approve()
+        dest = Path(self.temp.name) / "backup.sqlite"
+        self.store.backup(dest)
+        copy = sqlite3.connect(dest)
+        self.assertEqual(copy.execute("SELECT COUNT(*) FROM tasks").fetchone()[0], 2)
+        copy.close()
         with self.assertRaises(Conflict):
-            self.controller.backup(target)
+            self.store.backup(dest)
+
+    def test_failed_backup_leaves_no_file(self):
+        dest = Path(self.temp.name) / "backup.sqlite"
+        with mock.patch("os.link", side_effect=OSError("no space")):
+            with self.assertRaises(OSError):
+                self.store.backup(dest)
+        self.assertEqual([p.name for p in Path(self.temp.name).iterdir() if "backup" in p.name], [])
 
 
 if __name__ == "__main__":

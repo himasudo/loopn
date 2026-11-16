@@ -1,0 +1,269 @@
+"""End-to-end tests on the mock adapter: approval to merged pull request, and every refusal on the way."""
+import unittest
+
+from loopn.github import GitHubError
+from loopn.pipeline import IDLE, WAITING
+from loopn.publish import PublishRefused, publish
+from loopn.store import StaleFence
+
+from support import BROKEN, MUL, PipelineCase
+
+GOOD = {"mul": [{"files": {"src/calc.py": MUL}}]}
+
+
+class HappyPath(PipelineCase):
+    def test_approved_task_becomes_a_merged_pull_request(self):
+        self.approve()
+        pipeline = self.pipeline(GOOD)
+        self.assertEqual(pipeline.run(), WAITING)
+
+        attempt = self.attempt()
+        self.assertEqual(attempt["stage"], "PUBLISHED")
+        commit, branch = attempt["commit_sha"], attempt["branch"]
+        base = self.remote_git("rev-parse", "main")
+        self.assertEqual(self.remote_branches(), [branch, "main"])
+        self.assertEqual(self.remote_git("rev-parse", branch), commit)
+        self.assertEqual(self.remote_git("rev-parse", commit + "^"), base)
+        self.assertEqual(self.remote_git("rev-parse", commit + "^{tree}"), attempt["tree_sha"])
+        self.assertEqual(self.remote_git("diff", "--name-only", base, commit), "src/calc.py")
+        pull = self.fake.pulls[attempt["pr_number"]]
+        self.assertEqual((pull["head_sha"], pull["base"]), (commit, "main"))
+        self.assertIn(self.task()["id"], pull["body"])
+
+        # A green check on some other commit must not count.
+        self.fake.set_check("0" * 40, "ci", "success")
+        self.assertEqual(pipeline.run(), WAITING)
+        self.assertEqual(self.attempt()["stage"], "PUBLISHED")
+
+        self.fake.set_check(commit, "ci", "success")
+        self.assertEqual(pipeline.run(), WAITING)
+        self.assertEqual(self.attempt()["stage"], "CI_GREEN")
+        self.assertEqual(self.task()["state"], "ACTIVE")
+
+        self.fake.merge(attempt["pr_number"])
+        self.assertEqual(pipeline.run(), IDLE)
+        self.assertEqual(self.task()["state"], "COMPLETED")
+        self.assertEqual(self.attempt()["merge_sha"], commit)
+        self.assertEqual(self.fake.created(), 1)
+        self.assertFalse((self.home / "work" / attempt["id"]).exists())
+
+    def test_dependent_task_starts_from_the_merged_result(self):
+        self.approve([("mul", []), ("double", ["mul"])])
+        script = {**GOOD, "double": [{"files": {"src/double.py": "from calc import mul\n"}}]}
+        pipeline = self.pipeline(script)
+        pipeline.run()
+        self.assertEqual(self.adapter.calls, [("mul", 1)])  # dependency not merged yet
+        first = self.attempt("mul")
+        self.fake.set_check(first["commit_sha"], "ci", "success")
+        pipeline.run()
+        self.fake.merge(first["pr_number"])
+        pipeline.run()
+        second = self.attempt("double")
+        self.assertEqual(second["base_sha"], first["commit_sha"])
+        self.assertEqual(self.remote_git("diff", "--name-only", second["base_sha"], second["commit_sha"]),
+                         "src/double.py")
+        self.assertEqual(self.fake.created(), 2)
+
+    def test_no_required_checks_goes_straight_to_awaiting_merge(self):
+        self.store.change_policy(self.project, {**self.policy, "required_checks": []})
+        self.approve()
+        self.assertEqual(self.pipeline(GOOD).run(), WAITING)
+        self.assertEqual(self.attempt()["stage"], "CI_GREEN")
+
+
+class Refusals(PipelineCase):
+    def refused(self, script, expect, max_attempts=1):
+        self.approve(max_attempts=max_attempts)
+        self.assertEqual(self.pipeline(script).run(), IDLE)
+        self.assertEqual(self.task()["state"], "BLOCKED")
+        self.assertIn(expect, self.task()["reason"])
+        self.assertEqual(self.remote_branches(), ["main"])
+        self.assertEqual(self.fake.created(), 0)
+
+    def test_failing_tests_are_not_published(self):
+        self.refused({"mul": [{"files": {"src/calc.py": BROKEN}}]}, "tests failed")
+
+    def test_agent_cannot_pass_by_editing_the_tests(self):
+        gamed = {"src/calc.py": BROKEN, "tests/test_calc.py": "import unittest\n"}
+        self.refused({"mul": [{"files": gamed}]}, "protected path: tests/test_calc.py")
+
+    def test_agent_cannot_delete_the_tests(self):
+        self.refused({"mul": [{"files": {"src/calc.py": MUL, "tests/test_calc.py": None}}]}, "protected path")
+
+    def test_ci_configuration_is_protected(self):
+        self.refused({"mul": [{"files": {"src/calc.py": MUL, ".github/workflows/ci.yml": "on: push\n"}}]},
+                     "protected path: .github/workflows/ci.yml")
+
+    def test_out_of_scope_change(self):
+        self.refused({"mul": [{"files": {"src/calc.py": MUL, "setup.py": "import os\n"}}]}, "out of scope: setup.py")
+
+    def test_no_change_at_all(self):
+        self.refused({"mul": [{"files": {}}]}, "no changes")
+
+    def test_secret_in_change(self):
+        leaked = MUL + '\nTOKEN = "ghp_' + "a" * 36 + '"\n'
+        self.refused({"mul": [{"files": {"src/calc.py": leaked}}]}, "possible secret")
+
+    def test_symlink_in_change(self):
+        self.refused({"mul": [{"files": {"src/calc.py": MUL}, "symlinks": {"src/passwd": "/etc/passwd"}}]},
+                     "symlink not allowed")
+
+    def test_oversized_file(self):
+        self.store.change_policy(self.project, {**self.policy, "max_file_bytes": 10})
+        self.refused({"mul": [{"files": {"src/calc.py": MUL}}]}, "file too large")
+
+    def test_agent_reported_failure(self):
+        self.refused({"mul": [{"status": "failed", "detail": "gave up"}]}, "agent failed gave up")
+
+    def test_adapter_quota_keeps_the_attempt(self):
+        self.refused({"mul": [{"status": "quota_exhausted"}]}, "quota_exhausted")
+        self.assertEqual(self.task()["attempts_used"], 0)
+
+    def test_planted_git_directory_is_ignored(self):
+        self.approve()
+        planted = {"src/calc.py": MUL, ".git/hooks/pre-commit": "#!/bin/sh\ntouch /tmp/pwned\n",
+                   ".git/config": "[core]\n\tfsmonitor = touch /tmp/pwned\n"}
+        self.assertEqual(self.pipeline({"mul": [{"files": planted}]}).run(), WAITING)
+        attempt = self.attempt()
+        names = self.remote_git("ls-tree", "-r", "--name-only", attempt["commit_sha"]).splitlines()
+        self.assertFalse([name for name in names if name.startswith(".git/")])
+
+    def test_second_attempt_can_fix_a_failure(self):
+        self.approve(max_attempts=2)
+        script = {"mul": [{"files": {"src/calc.py": BROKEN}}, {"files": {"src/calc.py": MUL}}]}
+        self.assertEqual(self.pipeline(script).run(), WAITING)
+        self.assertEqual(self.adapter.calls, [("mul", 1), ("mul", 2)])
+        self.assertEqual(self.attempt()["n"], 2)
+        self.assertEqual(self.fake.created(), 1)
+
+
+class AfterPublication(PipelineCase):
+    def published(self):
+        self.approve()
+        pipeline = self.pipeline(GOOD)
+        pipeline.run()
+        return pipeline, self.attempt()
+
+    def test_failed_check_blocks_the_task(self):
+        pipeline, attempt = self.published()
+        self.fake.set_check(attempt["commit_sha"], "ci", "failure")
+        self.assertEqual(pipeline.run(), IDLE)
+        self.assertEqual(self.task()["state"], "BLOCKED")
+        self.assertIn("concluded failure", self.task()["reason"])
+
+    def test_skipped_required_check_is_not_a_pass(self):
+        pipeline, attempt = self.published()
+        self.fake.set_check(attempt["commit_sha"], "ci", "skipped")
+        pipeline.run()
+        self.assertEqual(self.task()["state"], "BLOCKED")
+
+    def test_running_check_keeps_waiting(self):
+        pipeline, attempt = self.published()
+        self.fake.set_check(attempt["commit_sha"], "ci", None, status="in_progress")
+        self.assertEqual(pipeline.run(), WAITING)
+        self.assertEqual(self.attempt()["stage"], "PUBLISHED")
+
+    def test_pull_request_closed_without_merge(self):
+        pipeline, attempt = self.published()
+        self.fake.set_check(attempt["commit_sha"], "ci", "success")
+        self.fake.close_pr(attempt["pr_number"])
+        pipeline.run()
+        self.assertEqual(self.task()["state"], "BLOCKED")
+        self.assertIn("closed without merge", self.task()["reason"])
+
+    def test_commit_added_to_the_branch_after_verification_blocks_completion(self):
+        pipeline, attempt = self.published()
+        self.fake.set_check(attempt["commit_sha"], "ci", "success")
+        # Someone pushed another commit to the PR branch, and that is what got merged.
+        self.fake.pulls[attempt["pr_number"]].update(head_sha="f" * 40, merged=True, state="closed",
+                                                      merge_sha="f" * 40)
+        pipeline.run()
+        self.assertEqual(self.task()["state"], "BLOCKED")
+        self.assertIn("head changed", self.task()["reason"])
+
+    def test_cancel_while_waiting(self):
+        pipeline, attempt = self.published()
+        self.assertEqual(self.store.cancel(self.task()["id"]), "STOPPING")
+        self.assertEqual(pipeline.run(), IDLE)
+        self.assertEqual(self.task()["state"], "CANCELLED")
+
+
+class Recovery(PipelineCase):
+    def test_lost_response_to_pr_creation_does_not_create_a_second_pr(self):
+        self.approve()
+        pipeline = self.pipeline(GOOD)
+        self.fake.lose_response.add("POST pulls")
+        with self.assertRaises(GitHubError):
+            pipeline.run()
+        self.assertEqual(self.attempt()["stage"], "VERIFIED")
+        self.assertEqual(len(self.fake.pulls), 1)
+        self.assertEqual(pipeline.run(), WAITING)
+        self.assertEqual(self.attempt()["stage"], "PUBLISHED")
+        self.assertEqual(self.attempt()["pr_number"], 1)
+        self.assertEqual(self.fake.created(), 1)
+        self.assertEqual(len(self.remote_branches()), 2)
+
+    def test_publishing_twice_gives_the_same_commit_and_pull_request(self):
+        self.approve()
+        pipeline = self.pipeline(GOOD)
+        pipeline.run()
+        attempt = self.attempt()
+        again = self.store.claim("controller-a")
+        result = publish(self.store, pipeline.repo(self.store.context(attempt["id"])), pipeline.github,
+                         again["id"], again["fence"])
+        self.assertEqual(result, (attempt["commit_sha"], attempt["branch"], attempt["pr_number"]))
+        self.assertEqual(self.fake.created(), 1)
+
+    def test_controller_that_died_mid_agent_is_replaced(self):
+        self.approve()
+
+        class Died(BaseException):
+            pass
+
+        first = self.pipeline(GOOD, owner="controller-a")
+        original = self.adapter.run
+
+        def run_then_die(workspace, **kw):
+            original(workspace, **kw)
+            raise Died()
+
+        self.adapter.run = run_then_die
+        with self.assertRaises(Died):
+            first.tick()
+        dead = self.attempt()
+        self.assertEqual((dead["state"], dead["stage"]), ("RUNNING", "WORKSPACE"))
+
+        second = self.pipeline(GOOD, owner="controller-b")
+        self.assertEqual(second.tick(), IDLE)          # lease still live: nobody may take it
+        self.now[0] += 121
+        self.assertEqual(second.run(), WAITING)        # taken over with a new fence, agent re-run cleanly
+        resumed = self.attempt()
+        self.assertEqual(resumed["id"], dead["id"])
+        self.assertGreater(resumed["fence"], dead["fence"])
+        self.assertEqual(resumed["stage"], "PUBLISHED")
+        with self.assertRaises(StaleFence):             # the dead controller's fence can no longer write
+            self.store.advance(dead["id"], dead["fence"], "FROZEN", tree_sha="0" * 40)
+        self.assertEqual(self.fake.created(), 1)
+
+    def test_tree_that_was_not_the_one_verified_is_never_published(self):
+        self.approve()
+        pipeline = self.pipeline(GOOD)
+        attempt = self.store.claim("controller-a")
+        ctx = self.store.context(attempt["id"])
+        repo = pipeline.repo(ctx)
+        base = repo.fetch(str(self.remote), "main")
+        other_tree = repo.tree_of(base)
+        self.store.advance(attempt["id"], attempt["fence"], "WORKSPACE", base_sha=base, adapter="mock")
+        self.store.advance(attempt["id"], attempt["fence"], "FROZEN", tree_sha="1" * 40)
+        self.store.save_verdict(attempt["id"], base_sha=base, tree_sha="1" * 40, command_hash="c",
+                                policy_hash=ctx["policy_hash"], passed=True, reason="ok", output="")
+        # A passing verdict exists for another tree and another command; this tree has none.
+        self.store.advance(attempt["id"], attempt["fence"], "VERIFIED", tree_sha=other_tree)
+        with self.assertRaises(PublishRefused):
+            publish(self.store, repo, pipeline.github, attempt["id"], attempt["fence"])
+        self.assertEqual(self.remote_branches(), ["main"])
+        self.assertEqual(self.fake.created(), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
