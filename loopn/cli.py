@@ -13,6 +13,7 @@ import tomllib
 from .adapters import MockAdapter
 from .github import GitHub
 from .pipeline import IDLE, Pipeline
+from .planner import MockPlanner
 from .sandbox import PlainRunner
 from .store import Conflict, Store, fingerprint
 
@@ -35,10 +36,19 @@ def build_pipeline(store, config):
         raise SystemExit("only the mock adapter exists so far")
     script = json.loads((config["base_dir"] / adapter.get("script", "mock.json")).read_text())
     github = config.get("github", {})
+    api = github.get("api_url", "https://api.github.com")
     token_env = github.get("token_env", "GITHUB_TOKEN")
-    client = GitHub(github.get("api_url", "https://api.github.com"), lambda: os.environ.get(token_env, ""))
-    return Pipeline(store, config["home"], adapters={"mock": MockAdapter(script)}, github=client,
-                    runner=PlainRunner(), poll=int(config.get("poll_seconds", 15)))
+    # Merging can use its own token, so the token that pushes branches need not be able to merge.
+    merge_env = github.get("merge_token_env", token_env)
+    planner = None
+    if "planner" in config:
+        if config["planner"].get("kind", "mock") != "mock":
+            raise SystemExit("only the mock planner exists so far")
+        planner = MockPlanner(json.loads((config["base_dir"] / config["planner"].get("plans", "plans.json")).read_text()))
+    return Pipeline(store, config["home"], adapters={"mock": MockAdapter(script)},
+                    github=GitHub(api, lambda: os.environ.get(token_env, "")),
+                    merge_github=GitHub(api, lambda: os.environ.get(merge_env, "")),
+                    planner=planner, runner=PlainRunner(), poll=int(config.get("poll_seconds", 15)))
 
 
 def _project_id(store, config):
@@ -80,7 +90,17 @@ def cmd_run(store, config, args):
         time.sleep(pipeline.poll)
 
 
+def cmd_goal_add(store, config, args):
+    print(store.add_goal(_project_id(store, config), args.text))
+
+
 def cmd_status(store, config, args):
+    for goal in store.read("goals"):
+        print("goal  %-12s %s%s" % (goal["state"], goal["text"][:60],
+                                    "  [%s]" % goal["reason"] if goal["reason"] else ""))
+    for phase in store.read("phases"):
+        if phase["state"] == "AWAITING_APPROVAL":
+            print("plan  awaiting your approval: loopn approve %s %s" % (phase["id"], phase["hash"]))
     attempts = {}
     for row in store.read("attempts"):
         attempts[row["task_id"]] = row
@@ -104,6 +124,10 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="command", required=True)
     project = sub.add_parser("project").add_subparsers(dest="action", required=True)
     project.add_parser("add").set_defaults(func=cmd_project_add)
+    goal = sub.add_parser("goal", help="give Loopn a goal to plan and carry out").add_subparsers(dest="action", required=True)
+    goal_add = goal.add_parser("add")
+    goal_add.add_argument("text")
+    goal_add.set_defaults(func=cmd_goal_add)
     propose = sub.add_parser("propose", help="propose a phase manifest (JSON) for approval")
     propose.add_argument("manifest")
     propose.set_defaults(func=cmd_propose)

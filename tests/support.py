@@ -13,6 +13,7 @@ from loopn.adapters import MockAdapter
 from loopn.fakegithub import FakeGitHub
 from loopn.github import GitHub
 from loopn.pipeline import Pipeline
+from loopn.planner import MockPlanner
 from loopn.sandbox import PlainRunner
 
 CALC = "def add(a, b):\n    return a + b\n"
@@ -66,6 +67,8 @@ def manifest(tasks=None, max_attempts=1):
 
 class PipelineCase(unittest.TestCase):
     required_checks = ["ci"]
+    autonomy = {"level": "supervised"}   # the owner approves and merges, unless a test class says otherwise
+    plans = {}
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="loopn-e2e-")
@@ -76,7 +79,8 @@ class PipelineCase(unittest.TestCase):
         self.home = self.root / "home"
         self.store = Store(self.home / "loopn.sqlite", clock=lambda: self.now[0])
         self.policy = {"remote": str(self.remote), "base": "main", "test_command": TEST_COMMAND,
-                       "protected": [".github/**", "tests/**"], "required_checks": self.required_checks}
+                       "protected": [".github/**", "tests/**"], "required_checks": self.required_checks,
+                       "autonomy": self.autonomy}
         self.project = self.store.project("Calc", "acme/calc", self.policy)
         self.revision = 0
 
@@ -92,8 +96,23 @@ class PipelineCase(unittest.TestCase):
 
     def pipeline(self, script, owner="controller-a"):
         self.adapter = MockAdapter(script)
-        return Pipeline(self.store, self.home, adapters={"mock": self.adapter},
+        self.planner = MockPlanner(self.plans)
+        return Pipeline(self.store, self.home, adapters={"mock": self.adapter}, planner=self.planner,
                         github=GitHub(self.fake.url), runner=PlainRunner(), owner=owner, poll=0)
+
+    def run_with_ci(self, pipeline, conclusion="success", rounds=20):
+        """Run until idle, playing only CI: every open pull request head gets the given check result."""
+        for _ in range(rounds):
+            state = pipeline.run()
+            if state == "idle":
+                return state
+            for pull in self.fake.pulls.values():
+                if pull["state"] == "open" and pull["head_sha"] not in self.fake.checks:
+                    self.fake.set_check(pull["head_sha"], "ci", conclusion)
+        return state
+
+    def goal(self, text=None):
+        return next(g for g in self.store.read("goals") if text is None or g["text"] == text)
 
     def task(self, local_id="mul"):
         return next(t for t in self.store.read("tasks") if t["local_id"] == local_id)
@@ -116,6 +135,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 class CliCase(unittest.TestCase):
     """Drives the command line as separate processes against a fake GitHub in this process."""
     script = {"mul": [{"files": {"src/calc.py": MUL}}]}
+    level = "supervised"
+    goal_text = "add multiplication to the calculator"
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="loopn-cli-")
@@ -130,8 +151,11 @@ class CliCase(unittest.TestCase):
             '[policy]', 'remote = "%s"' % self.remote, 'base = "main"',
             'test_command = %s' % json.dumps(TEST_COMMAND),
             'protected = [".github/**", "tests/**"]', 'required_checks = ["ci"]',
+            '[policy.autonomy]', 'level = "%s"' % self.level,
             '[github]', 'api_url = "%s"' % self.fake.url,
-            '[adapter]', 'kind = "mock"', 'script = "mock.json"', '']))
+            '[adapter]', 'kind = "mock"', 'script = "mock.json"',
+            '[planner]', 'kind = "mock"', 'plans = "plans.json"', '']))
+        (self.root / "plans.json").write_text(json.dumps({self.goal_text: manifest()}))
         (self.root / "mock.json").write_text(json.dumps(self.script))
         (self.root / "manifest.json").write_text(json.dumps(manifest()))
 

@@ -1,54 +1,71 @@
-"""Drive one attempt through its stages.
+"""Drive goals and attempts.
+
+A goal becomes a plan (a task manifest), the plan is approved, and each task
+runs as an attempt through these stages:
 
     CLAIMED -> WORKSPACE -> FROZEN -> VERIFIED -> PUBLISHED -> CI_GREEN -> done
 
 The recorded stage is the last one that finished. After a restart the attempt
 is claimed again with a new fence and continues from that stage. Stages before
-PUBLISHED have no external effect and are simply redone; publishing reconciles
-with the remote before sending anything.
+PUBLISHED have no external effect and are simply redone; publishing and merging
+reconcile with GitHub before sending anything.
+
+What happens without the owner depends on the project's autonomy level:
+`autonomous` approves plans that are inside the project limits and merges pull
+requests; `assisted` only merges; `supervised` waits for the owner for both.
 """
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import shutil
 
 from . import ci
 from .adapters.base import ADAPTER_UNAVAILABLE, OK
+from .github import GitHubError
 from .gitio import Repo, UnsafeWorkspace
+from .planner import check_plan
 from .publish import crash_point, publish
-from .store import Cancelled, Conflict, StaleFence
+from .store import AUTONOMY_PRINCIPAL, Cancelled, Conflict, InvalidManifest, StaleFence
 from .verify import command_hash, verify
 
 IDLE, PROGRESS, WAITING = "idle", "progress", "waiting"
 
 # Every place the tests can kill the controller. tests/test_crash_matrix.py kills at each one.
 KILL_POINTS = (
+    "after_plan", "after_plan_recorded", "after_plan_approved",
     "after_claim", "after_workspace", "after_agent", "after_freeze", "after_tests", "after_verify",
     "publish.after_push_intent", "publish.after_push", "publish.after_pr_intent", "publish.after_pr",
-    "after_publish", "after_ci_green", "before_complete",
+    "after_publish", "after_ci_green", "merge.after_intent", "merge.after_merge", "before_complete",
 )
 
 
 class Pipeline:
-    def __init__(self, store, home, *, adapters, github, runner, owner=None, poll=15, route=None):
+    def __init__(self, store, home, *, adapters, github, runner, planner=None, merge_github=None,
+                 owner=None, poll=15, route=None):
         self.store, self.home = store, Path(home)
         self.adapters, self.github, self.runner = adapters, github, runner
+        self.planner = planner
+        self.merge_github = merge_github or github   # merging can use its own credential
         self.owner = owner or "controller-%d" % os.getpid()
         self.poll = poll
         self.route = route or (lambda ctx: next(iter(adapters)))
         # Nothing else runs in this home (the store lock guarantees it), so any
-        # verification checkout found here was left by a controller that died.
-        shutil.rmtree(self.home / "verify", ignore_errors=True)
+        # checkout found here was left by a controller that died.
+        for leftover in ("verify", "plan"):
+            shutil.rmtree(self.home / leftover, ignore_errors=True)
 
-    def repo(self, ctx):
-        return Repo(self.home / "repos" / (ctx["project_id"] + ".git"))
+    def repo(self, project_id):
+        return Repo(self.home / "repos" / (project_id + ".git"))
 
     def workspace(self, attempt_id):
         return self.home / "work" / attempt_id
 
     def tick(self):
-        """Claim one attempt and move it as far as it can go. Returns idle, progress or waiting."""
+        """Move one goal or one attempt as far as it can go. Returns idle, progress or waiting."""
+        if self._goals():
+            return PROGRESS
         attempt = self.store.claim(self.owner)
         if attempt is None:
             return IDLE
@@ -89,11 +106,77 @@ class Pipeline:
     def _cleanup(self, attempt_id):
         shutil.rmtree(self.workspace(attempt_id), ignore_errors=True)
 
+    # ---- goals: plan, approve, finish ---------------------------------------------------
+
+    def _goals(self):
+        """Advance each project's current goal by one step. True if anything changed.
+
+        Every step is decided from recorded state, so a restart repeats at most
+        the planner run, which has no external effect.
+        """
+        store, changed = self.store, False
+        for goal in store.live_goals():
+            state, policy = goal["state"], goal["policy"]
+            if state == "QUEUED":
+                if self.planner is None:
+                    store.set_goal(goal["id"], "BLOCKED", "no planner is configured")
+                else:
+                    self._plan(goal)
+                changed = True
+            elif state in ("PLANNED", "NEEDS_OWNER"):
+                phase = goal["phase_state"]
+                if phase == "APPROVED":
+                    store.set_goal(goal["id"], "RUNNING")
+                    changed = True
+                elif phase != "AWAITING_APPROVAL":
+                    store.set_goal(goal["id"], "BLOCKED", "plan was %s" % phase.lower())
+                    changed = True
+                elif state == "PLANNED":
+                    manifest = next(p for p in store.read("phases") if p["id"] == goal["phase_id"])["manifest"]
+                    reason = check_plan(json.loads(manifest), policy)
+                    if policy["autonomy"]["level"] != "autonomous":
+                        reason = "autonomy level is %s" % policy["autonomy"]["level"]
+                    if reason:
+                        store.set_goal(goal["id"], "NEEDS_OWNER", reason)
+                    else:
+                        nonce = store.request_approval(goal["phase_id"], AUTONOMY_PRINCIPAL)
+                        store.decide(nonce, AUTONOMY_PRINCIPAL, grant=True)
+                        crash_point("after_plan_approved")
+                        store.set_goal(goal["id"], "RUNNING")
+                    changed = True
+            elif state == "RUNNING":
+                finished, reason = store.goal_progress(goal["id"])
+                if finished:
+                    store.set_goal(goal["id"], finished, reason)
+                    changed = True
+        return changed
+
+    def _plan(self, goal):
+        store, policy = self.store, goal["policy"]
+        repo = self.repo(goal["project_id"])
+        work = self.home / "plan" / goal["id"]
+        shutil.rmtree(work, ignore_errors=True)
+        work.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            repo.export(repo.fetch(policy["remote"], policy["base"]), work)
+            try:
+                manifest = self.planner.plan(goal["text"], work)
+                crash_point("after_plan")
+                store.plan_goal(goal["id"], manifest)
+            except (InvalidManifest, ValueError, TypeError, KeyError) as exc:
+                store.set_goal(goal["id"], "BLOCKED", "planner did not produce a usable plan: %s" % exc)
+                return
+            crash_point("after_plan_recorded")
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+    # ---- attempts -------------------------------------------------------------------------
+
     def _drive(self, attempt_id, fence):
         store = self.store
         while True:
             ctx = store.context(attempt_id)
-            repo, policy, stage = self.repo(ctx), ctx["policy"], ctx["stage"]
+            repo, policy, stage = self.repo(ctx["project_id"]), ctx["policy"], ctx["stage"]
 
             if stage == "CLAIMED":
                 base = repo.fetch(policy["remote"], policy["base"])
@@ -106,8 +189,9 @@ class Pipeline:
                 work.parent.mkdir(parents=True, exist_ok=True)
                 repo.export(ctx["base_sha"], work)
                 adapter = self.adapters[ctx["adapter"]]
-                result = adapter.run(work, task_id=ctx["local_id"], attempt=ctx["n"],
-                                     prompt=ctx["acceptance"], timeout=ctx["limits"]["runtime_seconds"])
+                result = adapter.run(work, task_id=ctx["local_id"], attempt=ctx["n"], prompt=ctx["acceptance"],
+                                     timeout=ctx["limits"]["runtime_seconds"],
+                                     feedback=store.last_failure(ctx["task_id"]))
                 crash_point("after_agent")
                 if result.status in ADAPTER_UNAVAILABLE:
                     store.fail(attempt_id, fence, "adapter %s: %s" % (ctx["adapter"], result.status),
@@ -153,7 +237,17 @@ class Pipeline:
                     store.release(attempt_id, fence, retry_in=self.poll)
                     return WAITING
                 if state == ci.FAILURE:
-                    store.fail(attempt_id, fence, "CI on %s: %s" % (ctx["commit_sha"][:12], detail), retry=False)
+                    reason = "CI on %s: %s" % (ctx["commit_sha"][:12], detail)
+                    if store.attempts_left(attempt_id) > 0:
+                        # Another attempt will open its own pull request; close this one first.
+                        close = store.intent(attempt_id, fence, attempt_id + ":close", "CLOSE",
+                                             {"number": ctx["pr_number"]})
+                        if close["state"] != "CONFIRMED":
+                            self.github.close_pr(ctx["repository"], ctx["pr_number"])
+                            store.confirm(close["id"], str(ctx["pr_number"]))
+                        store.fail(attempt_id, fence, reason)
+                    else:
+                        store.fail(attempt_id, fence, reason, retry=False)
                     return PROGRESS
                 store.advance(attempt_id, fence, "CI_GREEN")
                 crash_point("after_ci_green")
@@ -163,15 +257,45 @@ class Pipeline:
                 if pull["head_sha"] != ctx["commit_sha"]:
                     store.fail(attempt_id, fence, "pull request head changed after verification", retry=False)
                     return PROGRESS
+                merges = policy["autonomy"]["level"] in ("autonomous", "assisted")
                 if pull["merged"]:
+                    merge_sha = pull["merge_sha"] or ctx["commit_sha"]
+                    if merges:
+                        self._record_merge(attempt_id, fence, ctx, merge_sha)
                     crash_point("before_complete")
-                    store.complete(attempt_id, fence, pull["merge_sha"] or ctx["commit_sha"])
+                    store.complete(attempt_id, fence, merge_sha)
                     return PROGRESS
                 if pull["state"] != "open":
                     store.fail(attempt_id, fence, "pull request closed without merge", retry=False)
                     return PROGRESS
-                store.release(attempt_id, fence, retry_in=self.poll)
-                return WAITING
+                if not merges:
+                    store.release(attempt_id, fence, retry_in=self.poll)
+                    return WAITING
+                self._merge(attempt_id, fence, ctx)   # then loop: the next pass sees it merged
 
             else:
                 raise Conflict("unknown stage " + stage)
+
+    def _merge_intent(self, attempt_id, fence, ctx):
+        return self.store.intent(attempt_id, fence, attempt_id + ":merge", "MERGE",
+                                 {"number": ctx["pr_number"], "sha": ctx["commit_sha"]})
+
+    def _merge(self, attempt_id, fence, ctx):
+        """Merge the pull request, only if its head is still the verified commit."""
+        operation = self._merge_intent(attempt_id, fence, ctx)
+        crash_point("merge.after_intent")
+        try:
+            merge_sha = self.merge_github.merge_pr(ctx["repository"], ctx["pr_number"], sha=ctx["commit_sha"],
+                                                   method=ctx["policy"]["autonomy"]["merge_method"])
+        except GitHubError as exc:
+            if exc.status in (405, 409, 422):
+                raise Conflict("GitHub refused the merge (%s)" % exc.status) from None
+            raise
+        crash_point("merge.after_merge")
+        self.store.confirm(operation["id"], merge_sha)
+
+    def _record_merge(self, attempt_id, fence, ctx, merge_sha):
+        """The merge is visible on GitHub; make sure its operation record says so (it may predate a crash)."""
+        operation = self._merge_intent(attempt_id, fence, ctx)
+        if operation["state"] != "CONFIRMED":
+            self.store.confirm(operation["id"], merge_sha)

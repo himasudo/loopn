@@ -20,7 +20,9 @@ class FakeGitHub:
         self.pulls = {}            # number -> dict
         self.checks = {}           # sha -> {name: {"status", "conclusion"}}
         self.requests = []         # (method, path)
-        self.lose_response = set() # e.g. {"POST pulls"}: apply the effect once, then drop the reply
+        self.lose_response = set() # {"POST pulls"} or {"PUT merge"}: apply the effect once, then drop the reply
+        self.refuse_merge = False  # answer merge requests with 405, as branch protection would
+        self.merges = 0            # merges performed through the API
         self._lock = threading.Lock()
         fake = self
 
@@ -54,6 +56,12 @@ class FakeGitHub:
             def do_POST(self):
                 self._handle("POST")
 
+            def do_PUT(self):
+                self._handle("PUT")
+
+            def do_PATCH(self):
+                self._handle("PATCH")
+
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = "http://127.0.0.1:%d" % self.server.server_address[1]
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -76,9 +84,11 @@ class FakeGitHub:
     def merge(self, number):
         """Fast-forward the base branch to the pull request's head, as an owner merge would."""
         with self._lock:
-            pull = self.pulls[number]
-            self._git("update-ref", "refs/heads/" + pull["base"], pull["head_sha"])
-            pull.update(state="closed", merged=True, merge_sha=pull["head_sha"])
+            self._merge(self.pulls[number])
+
+    def _merge(self, pull):
+        self._git("update-ref", "refs/heads/" + pull["base"], pull["head_sha"])
+        pull.update(state="closed", merged=True, merge_sha=pull["head_sha"])
 
     def close_pr(self, number):
         with self._lock:
@@ -123,6 +133,27 @@ class FakeGitHub:
         if match and method == "GET":
             pull = self.pulls.get(int(match.group(1)))
             return (200, self._view(pull), False) if pull else (404, {"message": "Not Found"}, False)
+        if match and method == "PATCH":
+            pull = self.pulls.get(int(match.group(1)))
+            if pull is None:
+                return 404, {"message": "Not Found"}, False
+            if body.get("state") == "closed" and not pull["merged"]:
+                pull["state"] = "closed"
+            return 200, self._view(pull), False
+        match = re.fullmatch(r"/repos/[^/]+/[^/]+/pulls/(\d+)/merge", path)
+        if match and method == "PUT":
+            pull = self.pulls.get(int(match.group(1)))
+            if pull is None:
+                return 404, {"message": "Not Found"}, False
+            if self.refuse_merge or pull["state"] != "open":
+                return 405, {"message": "Pull Request is not mergeable"}, False
+            if body.get("sha") != pull["head_sha"]:
+                return 409, {"message": "Head branch was modified. Review and try the merge again."}, False
+            self._merge(pull)
+            self.merges += 1
+            drop = "PUT merge" in self.lose_response
+            self.lose_response.discard("PUT merge")
+            return 200, {"merged": True, "sha": pull["merge_sha"], "message": "Pull Request successfully merged"}, drop
         match = re.fullmatch(r"/repos/[^/]+/[^/]+/commits/([0-9a-f]+)/check-runs", path)
         if match and method == "GET":
             runs = [{"name": name, **value} for name, value in self.checks.get(match.group(1), {}).items()]

@@ -209,7 +209,7 @@ class Recovery(PipelineCase):
         pipeline.run()
         attempt = self.attempt()
         again = self.store.claim("controller-a")
-        result = publish(self.store, pipeline.repo(self.store.context(attempt["id"])), pipeline.github,
+        result = publish(self.store, pipeline.repo(self.project), pipeline.github,
                          again["id"], again["fence"])
         self.assertEqual(result, (attempt["commit_sha"], attempt["branch"], attempt["pr_number"]))
         self.assertEqual(self.fake.created(), 1)
@@ -250,7 +250,7 @@ class Recovery(PipelineCase):
         pipeline = self.pipeline(GOOD)
         attempt = self.store.claim("controller-a")
         ctx = self.store.context(attempt["id"])
-        repo = pipeline.repo(ctx)
+        repo = pipeline.repo(self.project)
         base = repo.fetch(str(self.remote), "main")
         other_tree = repo.tree_of(base)
         self.store.advance(attempt["id"], attempt["fence"], "WORKSPACE", base_sha=base, adapter="mock")

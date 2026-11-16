@@ -65,6 +65,17 @@ class GitHub:
     def get_pr(self, repository, number):
         return _pr(self._request("GET", "/repos/%s/pulls/%d" % (repository, number)))
 
+    def merge_pr(self, repository, number, *, sha, method):
+        """Merge only if the pull request head is still exactly `sha`. Returns the merge commit SHA."""
+        value = self._request("PUT", "/repos/%s/pulls/%d/merge" % (repository, number),
+                              {"sha": sha, "merge_method": method})
+        if not value.get("merged"):
+            raise GitHubError(405, value.get("message", "not merged"))
+        return value["sha"]
+
+    def close_pr(self, repository, number):
+        self._request("PATCH", "/repos/%s/pulls/%d" % (repository, number), {"state": "closed"})
+
     def check_runs(self, repository, sha):
         value = self._request("GET", "/repos/%s/commits/%s/check-runs?per_page=100" % (repository, sha))
         return [{"name": run["name"], "status": run["status"], "conclusion": run.get("conclusion")}

@@ -1,9 +1,10 @@
 """Crash matrix: SIGKILL the controller process at every kill point and check what is left behind.
 
-Each case runs the real command line in a child process. The child kills itself
-with SIGKILL at one named point, exactly as an out-of-memory kill or a power cut
-would. A new process then takes over. Whatever the point, the task must end
-COMPLETED with exactly one branch and exactly one pull request.
+Each case runs the real command line in a child process, in autonomous mode: a
+goal is added and nothing else is done by hand. The child kills itself with
+SIGKILL at one named point, exactly as an out-of-memory kill or a power cut
+would. A new process then takes over. Whatever the point, the goal must end
+DONE with exactly one plan, one branch, one pull request and one merge.
 """
 from pathlib import Path
 import re
@@ -16,6 +17,12 @@ from support import REPO_ROOT, CliCase, git
 
 
 class CrashMatrix(CliCase):
+    level = "autonomous"
+
+    def start(self):
+        self.assertEqual(self.loopn("project", "add").returncode, 0)
+        self.assertEqual(self.loopn("goal", "add", self.goal_text).returncode, 0)
+
     def drive(self, kill_plan):
         """Run to completion, dying once at each point in kill_plan, in order. Returns kills delivered."""
         plan, kills = list(kill_plan), []
@@ -24,21 +31,20 @@ class CrashMatrix(CliCase):
             result = self.loopn("run", "--once", crash_at=point)
             if result.returncode == -signal.SIGKILL:
                 kills.append(plan.pop(0))
-                # A live lease must keep everyone else out until it expires.
-                blocked = self.loopn("run", "--once")
-                self.assertEqual((blocked.returncode, blocked.stdout.strip()), (0, "idle"), point)
-                self.expire_lease()
+                if self.query("SELECT COUNT(*) FROM attempts WHERE state='RUNNING'")[0][0]:
+                    # A live lease must keep everyone else out until it expires.
+                    blocked = self.loopn("run", "--once")
+                    self.assertEqual((blocked.returncode, blocked.stdout.strip()), (0, "idle"), point)
+                    self.expire_lease()
                 continue
             self.assertEqual(result.returncode, 0, result.stderr)
-            if self.query("SELECT state FROM tasks")[0][0] == "COMPLETED":
+            if self.query("SELECT state FROM goals")[0][0] == "DONE":
                 return kills
             self.assertEqual(result.stdout.strip(), "waiting", result.stderr)
-            # Play the outside world: CI goes green on the pushed commit, then the owner merges.
+            # The only outside event: CI goes green on the pushed commit. Nobody approves or merges by hand.
             pull = self.fake.pulls[1]
             if pull["head_sha"] not in self.fake.checks:
                 self.fake.set_check(pull["head_sha"], "ci", "success")
-            elif not pull["merged"]:
-                self.fake.merge(1)
         self.fail("did not complete; kills delivered: %s" % kills)
 
     def assert_clean_result(self):
@@ -55,7 +61,11 @@ class CrashMatrix(CliCase):
         self.assertEqual(merge_sha, commit)
         self.assertEqual(remote_git("diff", "--name-only", commit + "^", commit), "src/calc.py")
         operations = self.query("SELECT kind, state FROM operations ORDER BY kind")
-        self.assertEqual(operations, [("PR", "CONFIRMED"), ("PUSH", "CONFIRMED")])
+        self.assertEqual(operations, [("MERGE", "CONFIRMED"), ("PR", "CONFIRMED"), ("PUSH", "CONFIRMED")])
+        self.assertEqual(self.fake.merges, 1)                    # merged once, through the API, by Loopn
+        self.assertEqual(self.query("SELECT state FROM phases"), [("APPROVED",)])     # exactly one plan
+        self.assertEqual(self.query("SELECT principal, state FROM approvals"), [("loopn:autonomy", "GRANTED")])
+        self.assertEqual(self.query("SELECT state FROM tasks"), [("COMPLETED",)])
         self.assertEqual(self.query("SELECT attempts_used FROM tasks")[0][0], 1)
         for leftover in ("work", "verify"):                      # no workspace or checkout left on disk
             directory = self.home / leftover
@@ -66,13 +76,13 @@ class CrashMatrix(CliCase):
             with self.subTest(kill_point=point):
                 self.tearDown()
                 self.setUp()
-                self.approve()
+                self.start()
                 self.assertEqual(self.drive([point]), [point])
                 self.assert_clean_result()
 
     def test_killed_at_every_point_in_one_run(self):
-        """Thirteen deaths in a row: every restart is killed at the next point."""
-        self.approve()
+        """A death at every point in a row: each restart is killed at the next point."""
+        self.start()
         self.assertEqual(self.drive(KILL_POINTS), list(KILL_POINTS))
         self.assert_clean_result()
 
@@ -82,7 +92,7 @@ class CrashMatrix(CliCase):
             with self.subTest(kill_point=point):
                 self.tearDown()
                 self.setUp()
-                self.approve()
+                self.start()
                 self.assertEqual(self.drive([point] * 3), [point] * 3)
                 self.assert_clean_result()
 

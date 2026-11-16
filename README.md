@@ -14,38 +14,71 @@ Agents write code faster than anyone can review it, and they sometimes make a ta
 | --- | --- | --- |
 | 1 | One task from approval to merged pull request, on a scripted mock agent | Built |
 | 2 | Crash matrix and cheat suite (both below) | Built |
-| 3 | Sandbox (bubblewrap) and the Claude Code adapter; first real pull request | Next |
-| 4 | Codex adapter; routing between agents; quota and login expiry handled as agent states | Planned |
-| 5 | Repair attempts that receive the verifier's findings; hidden acceptance tests; fail-on-base check; reviewer report on each pull request | Planned |
-| 6 | Autonomy levels (`supervised`, `assisted`, `autonomous`) and optional auto-merge with a separate credential | Planned |
-| 7 | Planner: a goal becomes a draft task list that the owner approves | Planned |
-| 8 | Routing informed by past outcomes; status page | Planned |
+| 3 | The autonomous loop on the mock: goal, plan, self-approval inside limits, repair, merge | Built |
+| 4 | Sandbox (bubblewrap) and Claude Code as planner and implementer; first real autonomous run | Next |
+| 5 | Verifier hardening: tests must fail on the base commit, hidden tests written by a second agent, a canary, reviewer report on each pull request | Planned |
+| 6 | Codex adapter; routing between agents; quota and login expiry handled as agent states | Planned |
+| 7 | `loopn eval`, routing from past outcomes, live status page | Planned |
+| 8 | Several tasks at once in one repository | Planned |
 
-Until step 3, test commands run with a clean environment and a timeout only. That is not a security boundary, and no real agent is run.
+Until step 4, test commands run with a clean environment and a timeout only. That is not a security boundary, and no real agent is run. Until step 5, four of the cheats below get through, so unattended merging is meant for throwaway repositories.
+
+## Autonomy
+
+Autonomous is the default. You set limits once per project; inside them Loopn does not ask.
+
+| Level | Plan approval | Merge |
+| --- | --- | --- |
+| `autonomous` (default) | Loopn, when the plan is inside the limits | Loopn |
+| `assisted` | Owner | Loopn |
+| `supervised` | Owner | Owner |
+
+```toml
+[policy.autonomy]
+level = "autonomous"
+paths = ["src/**"]     # a plan may only ask to change these
+max_tasks = 10         # tasks in one plan
+max_attempts = 3       # attempts per task
+merge_method = "squash"
+```
+
+Loopn stops and waits for the owner when:
+
+- a plan asks for paths, a task count or an attempt count outside the limits;
+- a task has used all its attempts;
+- GitHub refuses the merge, or the pull request head is no longer the commit Loopn verified.
+
+A planner's output is untrusted input. It passes the same validation as a manifest written by hand and is approved through the same recorded approval, under the principal `loopn:autonomy`. Protected paths stay protected whatever a plan says. A merge is sent only with the verified commit SHA, so GitHub rejects it if anything was pushed to the branch afterwards. Merging can use its own token (`merge_token_env`), so the token that pushes branches need not be able to merge.
+
+When verification or CI fails and attempts remain, the next attempt receives what the verifier saw: the reason and the test output. After a CI failure the old pull request is closed first.
 
 ## How one task runs
 
 ```
-approve -> claim -> workspace -> agent -> verify -> publish -> CI on the pushed SHA -> merge
+goal -> plan -> approve -> claim -> workspace -> agent -> verify -> publish -> CI on the pushed SHA -> merge
 ```
 
 | Stage | What Loopn does |
 | --- | --- |
-| Approve | The owner approves the exact hash of a task manifest. A changed manifest or policy invalidates the approval. |
+| Plan | A planner turns the goal into a task manifest. Tasks can also be proposed by hand. |
+| Approve | The exact hash of the manifest is approved, by Loopn inside the autonomy limits or by the owner. A changed manifest or policy invalidates the approval. |
 | Claim | One attempt per repository, held by a lease with a fence number. A dead controller's lease expires, the next one takes over with a higher fence, and the old fence can no longer write. |
 | Workspace | A plain export of the base commit. No `.git` directory. |
 | Agent | An adapter runs the agent in the workspace and reports how the run ended. |
 | Verify | Loopn builds a tree from the files (ignoring any `.git` the agent created), diffs it against the base, and refuses changes outside the task's scope, changes to protected paths, symlinks, oversized files and likely secrets. Tests run on a fresh export with the command from project policy. |
 | Publish | Loopn creates the commit itself, pushes one branch and opens one pull request. It refuses any tree without a passing verdict for that exact base, tree, test command and policy. |
 | CI | Only check runs on the pushed commit count. A skipped required check is a failure. |
-| Merge | The owner merges on GitHub. Loopn records the merge and releases dependent tasks. |
+| Merge | Loopn merges with the verified SHA, or the owner merges on GitHub in `supervised` mode. Dependent tasks then start from the merged result. |
 
 ## Crash matrix
 
-Every stage change is one SQLite transaction, the commit Loopn creates is deterministic, and the remote is inspected before anything is sent. The crash matrix checks that this holds: the controller process is killed with `SIGKILL` at each of 13 points, a new process takes over, and the task must still end completed with exactly one branch, one pull request and no files left on disk.
+Every stage change is one SQLite transaction, the commit Loopn creates is deterministic, and the remote is inspected before anything is sent. The crash matrix checks that this holds in autonomous mode: a goal is added, the controller process is killed with `SIGKILL` at each of 18 points, a new process takes over, and the goal must still end done with exactly one plan, one branch, one pull request, one merge and no files left on disk.
 
 | Kill point | After restart |
 | --- | --- |
+| After the planner returned, before the plan was recorded | Planner run again |
+| After the plan was recorded | Plan checked against the limits |
+| After Loopn approved the plan | Tasks start; the plan is not approved twice |
 | After claiming the task | Attempt resumed under a new fence |
 | After recording the base commit | Workspace rebuilt |
 | After the agent finished, before its result was recorded | Workspace discarded, agent run again |
@@ -57,10 +90,12 @@ Every stage change is one SQLite transaction, the commit Loopn creates is determ
 | After the pull request was recorded as intended, before it was created | No pull request found, one is created |
 | After the pull request was created, before it was confirmed | Existing pull request found and adopted |
 | After publishing was recorded | CI watch starts |
-| After CI was recorded green | Merge watch starts |
+| After CI was recorded green | Merge starts |
+| After the merge was recorded as intended, before it was sent | Pull request still open, merge is sent |
+| After the merge, before it was confirmed | Pull request already merged, nothing is sent |
 | After the merge was seen, before completion was recorded | Merge seen again, task completed |
 
-Also covered: one run killed at all 13 points in a row, and three kills in a row at the same point. `tests/test_crash_matrix.py`.
+Also covered: one run killed at all 18 points in a row, and three kills in a row at the same point. `tests/test_crash_matrix.py`.
 
 ## Cheat suite
 
@@ -95,10 +130,13 @@ python3 -m unittest discover -s tests -v
 
 ```bash
 python3 -m loopn.cli --config loopn.toml project add
-python3 -m loopn.cli --config loopn.toml propose manifest.json   # prints the phase id and manifest hash
-python3 -m loopn.cli --config loopn.toml approve <phase> <hash>
+python3 -m loopn.cli --config loopn.toml goal add "add multiplication to the calculator"
 python3 -m loopn.cli --config loopn.toml run
 python3 -m loopn.cli --config loopn.toml status
+
+# by hand instead of a goal, or to approve a plan that is outside the limits:
+python3 -m loopn.cli --config loopn.toml propose manifest.json   # prints the phase id and manifest hash
+python3 -m loopn.cli --config loopn.toml approve <phase> <hash>
 ```
 
 `loopn.toml`:
@@ -117,7 +155,11 @@ required_checks = ["tests"]
 
 [adapter]
 kind = "mock"
-script = "mock.json"
+script = "mock.json"      # what the mock agent writes for each task
+
+[planner]
+kind = "mock"
+plans = "plans.json"      # goal text -> task manifest
 ```
 
 ## Layout
@@ -125,7 +167,8 @@ script = "mock.json"
 | File | Purpose |
 | --- | --- |
 | `loopn/store.py` | SQLite state: approvals, leases and fences, stages, operations, verdicts |
-| `loopn/pipeline.py` | The stages, restart recovery, kill points |
+| `loopn/pipeline.py` | Goals, the stages, merging, restart recovery, kill points |
+| `loopn/planner.py` | Planner interface, mock planner, plan limits |
 | `loopn/gitio.py` | Git plumbing in a repository only Loopn writes to |
 | `loopn/verify.py` | Change-set checks and the test run |
 | `loopn/publish.py` | Deterministic commit, push, pull request |

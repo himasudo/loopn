@@ -110,7 +110,14 @@ POLICY_DEFAULTS = {
     "max_files": 200,
     "max_file_bytes": 1_000_000,
     "author": {"name": "Loopn", "email": ""},
+    "autonomy": {},
 }
+
+# What Loopn may do without the owner. `autonomous` approves its own plans when they stay inside
+# these limits and merges its own pull requests; `assisted` only merges; `supervised` does neither.
+AUTONOMY_DEFAULTS = {"level": "autonomous", "max_tasks": 10, "max_attempts": 3, "paths": ["**"],
+                     "merge_method": "squash"}
+LEVELS = ("autonomous", "assisted", "supervised")
 
 
 def _strings(value):
@@ -136,6 +143,15 @@ def validate_policy(policy):
     for key in ("max_files", "max_file_bytes"):
         if type(full[key]) is not int or full[key] <= 0:
             raise InvalidPolicy(key + " must be a positive integer")
+    autonomy = full["autonomy"]
+    if not isinstance(autonomy, dict) or set(autonomy) - set(AUTONOMY_DEFAULTS):
+        raise InvalidPolicy("unknown autonomy field")
+    autonomy = full["autonomy"] = {**AUTONOMY_DEFAULTS, **autonomy}
+    if (autonomy["level"] not in LEVELS or autonomy["merge_method"] not in ("merge", "squash", "rebase")
+            or not _strings(autonomy["paths"])
+            or type(autonomy["max_tasks"]) is not int or not 1 <= autonomy["max_tasks"] <= 100
+            or type(autonomy["max_attempts"]) is not int or not 1 <= autonomy["max_attempts"] <= 3):
+        raise InvalidPolicy("invalid autonomy settings")
     author = full["author"]
     if (not isinstance(author, dict) or set(author) != {"name", "email"}
             or not isinstance(author["name"], str) or not author["name"].strip()
@@ -186,6 +202,9 @@ CREATE TABLE IF NOT EXISTS verdicts(
  policy_hash TEXT NOT NULL, attempt_id TEXT NOT NULL REFERENCES attempts(id),
  passed INTEGER NOT NULL, reason TEXT NOT NULL, output TEXT NOT NULL, at REAL NOT NULL,
  PRIMARY KEY(base_sha,tree_sha,command_hash,policy_hash));
+CREATE TABLE IF NOT EXISTS goals(
+ id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), text TEXT NOT NULL,
+ state TEXT NOT NULL, phase_id TEXT REFERENCES phases(id), reason TEXT, created REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS events(
  seq INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, entity TEXT NOT NULL,
  entity_id TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL);
@@ -193,7 +212,9 @@ CREATE TABLE IF NOT EXISTS events(
 
 STAGES = ("CLAIMED", "WORKSPACE", "FROZEN", "VERIFIED", "PUBLISHED", "CI_GREEN")
 _ATTEMPT_FIELDS = {"adapter", "base_sha", "tree_sha", "commit_sha", "branch", "pr_number", "detail"}
-_TABLES = ("projects", "phases", "tasks", "approvals", "attempts", "operations", "verdicts", "events")
+_TABLES = ("projects", "phases", "tasks", "approvals", "attempts", "operations", "verdicts", "goals", "events")
+GOAL_LIVE = ("QUEUED", "PLANNED", "NEEDS_OWNER", "RUNNING")
+AUTONOMY_PRINCIPAL = "loopn:autonomy"
 
 
 class Store:
@@ -315,24 +336,29 @@ class Store:
         validate_manifest(manifest)
         if type(revision) is not int or revision <= 0:
             raise ValueError("revision must be positive")
-        ident = secrets.token_hex(16)
         with self.tx() as cursor:
-            project = cursor.execute("SELECT policy_hash FROM projects WHERE id=?", (project_id,)).fetchone()
-            if project is None:
-                raise Conflict("unknown project")
-            previous = cursor.execute("SELECT MAX(revision) AS latest FROM phases WHERE project_id=?",
-                                      (project_id,)).fetchone()["latest"]
-            if previous is not None and revision <= previous:
-                raise Conflict("phase revision is stale")
-            cursor.execute("UPDATE phases SET state='SUPERSEDED',version=version+1 WHERE project_id=? AND state IN ('AWAITING_APPROVAL','APPROVED')",
-                           (project_id,))
-            cursor.execute("UPDATE tasks SET state='BLOCKED',reason='phase superseded' WHERE state='QUEUED' AND phase_id IN (SELECT id FROM phases WHERE project_id=? AND state='SUPERSEDED')",
-                           (project_id,))
-            cursor.execute("UPDATE approvals SET state='SUPERSEDED' WHERE state='REQUESTED' AND phase_id IN (SELECT id FROM phases WHERE project_id=? AND state='SUPERSEDED')",
-                           (project_id,))
-            cursor.execute("INSERT INTO phases(id,project_id,revision,hash,manifest,policy_hash,state) VALUES(?,?,?,?,?,?,?)",
-                           (ident, project_id, revision, fingerprint(manifest), encode(manifest), project["policy_hash"], "AWAITING_APPROVAL"))
-            self.event(cursor, "phase", ident, "proposed", {"hash": fingerprint(manifest)})
+            return self._phase(cursor, project_id, revision, manifest)
+
+    def _phase(self, cursor, project_id, revision, manifest):
+        ident = secrets.token_hex(16)
+        project = cursor.execute("SELECT policy_hash FROM projects WHERE id=?", (project_id,)).fetchone()
+        if project is None:
+            raise Conflict("unknown project")
+        previous = cursor.execute("SELECT MAX(revision) AS latest FROM phases WHERE project_id=?",
+                                  (project_id,)).fetchone()["latest"]
+        if revision is None:
+            revision = (previous or 0) + 1
+        if previous is not None and revision <= previous:
+            raise Conflict("phase revision is stale")
+        cursor.execute("UPDATE phases SET state='SUPERSEDED',version=version+1 WHERE project_id=? AND state IN ('AWAITING_APPROVAL','APPROVED')",
+                       (project_id,))
+        cursor.execute("UPDATE tasks SET state='BLOCKED',reason='phase superseded' WHERE state='QUEUED' AND phase_id IN (SELECT id FROM phases WHERE project_id=? AND state='SUPERSEDED')",
+                       (project_id,))
+        cursor.execute("UPDATE approvals SET state='SUPERSEDED' WHERE state='REQUESTED' AND phase_id IN (SELECT id FROM phases WHERE project_id=? AND state='SUPERSEDED')",
+                       (project_id,))
+        cursor.execute("INSERT INTO phases(id,project_id,revision,hash,manifest,policy_hash,state) VALUES(?,?,?,?,?,?,?)",
+                       (ident, project_id, revision, fingerprint(manifest), encode(manifest), project["policy_hash"], "AWAITING_APPROVAL"))
+        self.event(cursor, "phase", ident, "proposed", {"hash": fingerprint(manifest)})
         return ident
 
     def request_approval(self, phase_id, principal, *, ttl=3600):
@@ -383,6 +409,92 @@ class Store:
                                     encode(task["depends_on"]), task["acceptance"], "QUEUED"))
             self.event(cursor, "approval", nonce, "granted" if grant else "rejected", {})
             return intended
+
+    # ---- goals --------------------------------------------------------------------------
+
+    def add_goal(self, project_id, text):
+        if not isinstance(text, str) or not text.strip() or len(text) > 4000:
+            raise ValueError("goal text is required")
+        ident = secrets.token_hex(16)
+        with self.tx() as cursor:
+            if cursor.execute("SELECT 1 FROM projects WHERE id=?", (project_id,)).fetchone() is None:
+                raise Conflict("unknown project")
+            cursor.execute("INSERT INTO goals(id,project_id,text,state,created) VALUES(?,?,?,?,?)",
+                           (ident, project_id, text.strip(), "QUEUED", self.clock()))
+            self.event(cursor, "goal", ident, "added", {})
+        return ident
+
+    def live_goals(self):
+        """The oldest unfinished goal of each project, with its phase state and project policy."""
+        rows = self.db.execute("""SELECT g.*, pr.policy, pr.repository, ph.state AS phase_state
+            FROM goals g JOIN projects pr ON pr.id=g.project_id LEFT JOIN phases ph ON ph.id=g.phase_id
+            WHERE g.state IN ('QUEUED','PLANNED','NEEDS_OWNER','RUNNING') ORDER BY g.created, g.rowid""").fetchall()
+        first = {}
+        for row in rows:
+            first.setdefault(row["project_id"], {**dict(row), "policy": json.loads(row["policy"])})
+        return list(first.values())
+
+    def plan_goal(self, goal_id, manifest):
+        """Record a planner's manifest as a phase awaiting approval, linked to the goal, in one transaction."""
+        validate_manifest(manifest)
+        with self.tx() as cursor:
+            goal = cursor.execute("SELECT * FROM goals WHERE id=?", (goal_id,)).fetchone()
+            if goal is None or goal["state"] != "QUEUED":
+                raise Conflict("goal is not waiting for a plan")
+            phase_id = self._phase(cursor, goal["project_id"], None, manifest)
+            cursor.execute("UPDATE goals SET state='PLANNED',phase_id=? WHERE id=?", (phase_id, goal_id))
+            self.event(cursor, "goal", goal_id, "planned", {"phase_id": phase_id})
+            return phase_id
+
+    def set_goal(self, goal_id, state, reason=None):
+        with self.tx() as cursor:
+            cursor.execute("UPDATE goals SET state=?,reason=? WHERE id=?", (state, reason, goal_id))
+            if cursor.rowcount != 1:
+                raise Conflict("unknown goal")
+            self.event(cursor, "goal", goal_id, "state", {"state": state, "reason": reason})
+
+    def goal_progress(self, goal_id):
+        """(finished, reason): finished is 'DONE', 'BLOCKED' or None while work can still happen."""
+        goal = self.db.execute("SELECT phase_id FROM goals WHERE id=?", (goal_id,)).fetchone()
+        tasks = self.db.execute("SELECT local_id,state,dependencies,reason FROM tasks WHERE phase_id=?",
+                                (goal["phase_id"],)).fetchall()
+        state = {task["local_id"]: task["state"] for task in tasks}
+        if tasks and all(value == "COMPLETED" for value in state.values()):
+            return "DONE", None
+        for task in tasks:
+            if task["state"] in ("ACTIVE", "STOPPING"):
+                return None, None
+            if task["state"] == "QUEUED" and all(state[dep] in ("COMPLETED", "QUEUED", "ACTIVE")
+                                                 for dep in self._closure(tasks, task["local_id"])):
+                return None, None
+        stuck = next((task for task in tasks if task["state"] in ("BLOCKED", "CANCELLED")), None)
+        return "BLOCKED", "task %s: %s" % (stuck["local_id"], stuck["reason"] or stuck["state"].lower()) if stuck else "no runnable task"
+
+    @staticmethod
+    def _closure(tasks, local_id):
+        deps, graph, todo = set(), {t["local_id"]: json.loads(t["dependencies"]) for t in tasks}, [local_id]
+        while todo:
+            for dep in graph[todo.pop()]:
+                if dep not in deps:
+                    deps.add(dep)
+                    todo.append(dep)
+        return deps
+
+    def attempts_left(self, attempt_id):
+        row = self.db.execute("""SELECT t.attempts_used, p.manifest FROM attempts a JOIN tasks t ON t.id=a.task_id
+            JOIN phases p ON p.id=t.phase_id WHERE a.id=?""", (attempt_id,)).fetchone()
+        return json.loads(row["manifest"])["limits"]["max_attempts"] - row["attempts_used"]
+
+    def last_failure(self, task_id):
+        """What the previous attempt of this task got wrong, for the next attempt. None on a first attempt."""
+        row = self.db.execute("""SELECT a.n, a.adapter, a.detail, a.base_sha, a.tree_sha FROM attempts a
+            WHERE a.task_id=? AND a.state='FAILED' ORDER BY a.n DESC LIMIT 1""", (task_id,)).fetchone()
+        if row is None:
+            return None
+        verdict = self.db.execute("SELECT output FROM verdicts WHERE base_sha=? AND tree_sha=? AND passed=0",
+                                  (row["base_sha"], row["tree_sha"])).fetchone()
+        return {"attempt": row["n"], "adapter": row["adapter"], "reason": row["detail"],
+                "test_output": verdict["output"] if verdict else ""}
 
     # ---- attempts: claim, lease, fence, stage ----------------------------------------
 

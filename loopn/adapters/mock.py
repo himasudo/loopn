@@ -17,9 +17,11 @@ class MockAdapter:
     def __init__(self, script):
         self.script = script
         self.calls = []
+        self.feedback = []
 
-    def run(self, workspace, *, task_id, attempt, prompt, timeout):
+    def run(self, workspace, *, task_id, attempt, prompt, timeout, feedback=None):
         self.calls.append((task_id, attempt))
+        self.feedback.append(feedback)
         steps = self.script.get(task_id)
         if not steps:
             return Result("failed", "no script for task " + task_id)
