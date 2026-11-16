@@ -71,6 +71,7 @@ class PipelineCase(unittest.TestCase):
     autonomy = {"level": "supervised"}   # the owner approves and merges, unless a test class says otherwise
     plans = {}
     hidden = None            # {task id: tester output, or a list of them} turns acceptance tests on
+    concurrent = False       # True gives the store a connection per thread, as `parallel` above 1 needs
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="loopn-e2e-")
@@ -79,7 +80,7 @@ class PipelineCase(unittest.TestCase):
         self.fake = FakeGitHub(self.remote)
         self.now = [1000.0]
         self.home = self.root / "home"
-        self.store = Store(self.home / "loopn.sqlite", clock=lambda: self.now[0])
+        self.store = Store(self.home / "loopn.sqlite", clock=lambda: self.now[0], concurrent=self.concurrent)
         self.policy = {"remote": str(self.remote), "base": "main", "test_command": TEST_COMMAND,
                        "protected": [".github/**", "tests/**"], "required_checks": self.required_checks,
                        "autonomy": self.autonomy,
@@ -97,13 +98,24 @@ class PipelineCase(unittest.TestCase):
         phase = self.store.phase(self.project, self.revision, manifest(tasks, max_attempts))
         self.store.decide(self.store.request_approval(phase, "owner"), "owner", grant=True)
 
-    def pipeline(self, script, owner="controller-a"):
-        self.adapter = MockAdapter(script)
+    def pipeline(self, script, owner="controller-a", parallel=1, adapter=None, runner=None):
+        self.adapter = adapter or MockAdapter(script)
         self.planner = MockPlanner(self.plans)
         self.tester = MockTester(self.hidden) if self.hidden is not None else None
         return Pipeline(self.store, self.home, adapters={"mock": self.adapter}, planner=self.planner,
-                        tester=self.tester,
-                        github=GitHub(self.fake.url), runner=PlainRunner(), owner=owner, poll=0)
+                        tester=self.tester, parallel=parallel,
+                        github=GitHub(self.fake.url), runner=runner or PlainRunner(), owner=owner, poll=0)
+
+    def push_file(self, path, text, message="change from outside"):
+        """Someone else commits one file to the remote's main branch. Returns the new commit."""
+        work = self.root / ("outside-%d" % len(list(self.root.glob("outside-*"))))
+        git(self.root, "clone", "-q", str(self.remote), str(work))
+        (work / path).parent.mkdir(parents=True, exist_ok=True)
+        (work / path).write_text(text)
+        git(work, "add", "-A")
+        git(work, "-c", "user.name=Someone", "-c", "user.email=someone@example.invalid", "commit", "-q", "-m", message)
+        git(work, "push", "-q", "origin", "HEAD:main")
+        return git(work, "rev-parse", "HEAD")
 
     def run_with_ci(self, pipeline, conclusion="success", rounds=20):
         """Run until idle, playing only CI: every open pull request head gets the given check result."""

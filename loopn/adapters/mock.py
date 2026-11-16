@@ -1,8 +1,9 @@
 """Deterministic scripted agent for tests and demos.
 
 The script maps a task's id to a list of steps, one per attempt (the last step
-repeats). A step is {"status": ..., "files": {path: text or None}, "symlinks":
-{path: target}}. A file value of None deletes the file.
+repeats). A step is {"status": ..., "files": {path: text or None}, "append":
+{path: text}, "symlinks": {path: target}}. A file value of None deletes the file;
+"append" adds to the end of a file (creating it if needed), after "files" are written.
 """
 from __future__ import annotations
 
@@ -34,6 +35,11 @@ class MockAdapter:
             else:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(text)
+        for rel, text in step.get("append", {}).items():
+            target = root / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with open(target, "a") as handle:
+                handle.write(text)
         for rel, link in step.get("symlinks", {}).items():
             target = root / rel
             target.parent.mkdir(parents=True, exist_ok=True)

@@ -125,6 +125,7 @@ class Dashboard:
             by_task.setdefault(row["task_id"], []).append({
                 "id": row["id"], "n": row["n"], "state": row["state"], "stage": row["stage"], "agent": row["adapter"],
                 "pr": row["pr_number"], "pr_url": self._pr_url(repository, row["pr_number"]), "branch": row["branch"],
+                "merging": bool(row["integrating"]),
                 "detail": _clip(row["detail"], 600), "started": row["started"], "ended": row["ended"],
                 "live": "attempt-%s.jsonl" % row["id"] in files})
         by_phase = {}

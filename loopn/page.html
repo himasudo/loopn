@@ -415,9 +415,10 @@ function taskRow(t, phase) {
   const waitingOn = t.state === "QUEUED" ? t.after.filter((d) => (phase.tasks.find((x) => x.name === d) || {}).state !== "COMPLETED") : [];
   let note = null, noteTone = "";
   if (running) {
+    const turn = running.stage === "VERIFIED" && !running.merging;    // passed the checks, another attempt is merging
     const waiting = (running.detail || "").startsWith("waiting");
-    note = waiting ? running.detail : "attempt " + running.n + ": " + DOING[stageIndex];
-    noteTone = waiting ? "warn" : "";
+    note = waiting ? running.detail : turn ? "attempt " + running.n + ": waiting for its turn to merge" : "attempt " + running.n + ": " + DOING[stageIndex];
+    noteTone = waiting || turn ? "warn" : "";
   } else if (t.state === "QUEUED" && waitingOn.length) note = "waiting for " + waitingOn.join(", ");
   else if (t.state === "QUEUED") note = last ? "queued for another attempt after: " + last.detail : "queued";
   else if (t.state === "BLOCKED" || t.state === "CANCELLED") { note = t.reason || (last && last.detail) || ""; noteTone = t.state === "BLOCKED" ? "bad" : ""; }
@@ -425,7 +426,7 @@ function taskRow(t, phase) {
     STEPS.map((step, i) => {
       let cls = "";
       if (t.state === "COMPLETED") cls = "done";
-      else if (running) cls = i < stageIndex ? "done" : i === stageIndex ? ((running.detail || "").startsWith("waiting") ? "hold" : "active") : "";
+      else if (running) cls = i < stageIndex ? "done" : i === stageIndex ? ((running.detail || "").startsWith("waiting") || (running.stage === "VERIFIED" && !running.merging) ? "hold" : "active") : "";
       else if (t.state === "BLOCKED" && last) cls = i < Math.max(0, STAGES.indexOf(last.stage)) ? "done" : i === Math.max(0, STAGES.indexOf(last.stage)) ? "failed" : "";
       return h("i", { class: cls, title: step });
     }));

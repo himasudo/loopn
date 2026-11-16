@@ -21,7 +21,7 @@ Agents write code faster than anyone can review it, and they sometimes make a ta
 | 7 | Live status page and live agent view (`loopn serve`) | Built; run against stand-in CLIs and a real browser, not yet against a real agent |
 | 7 | `loopn eval`: a fixed task set through each agent, with cheating measured | Built; run against scripted agents, not yet against real ones |
 | 7 | Routing from past outcomes (`strategy = "outcomes"`) | Built; opt-in, run against scripted agents only |
-| 8 | Several tasks at once in one repository | Planned |
+| 8 | Several tasks at once in one repository (`parallel`) | Built; run with real threads and Git against the mock agent and the fake GitHub, not yet with real agents or GitHub |
 
 With acceptance tests on, every cheat in the suite is stopped. They are off unless the project's policy turns them on (see Acceptance tests), so unattended merging on a real repository needs that setting.
 
@@ -234,14 +234,41 @@ goal -> plan -> approve -> claim -> workspace -> agent -> verify -> publish -> C
 | --- | --- |
 | Plan | A planner turns the goal into a task manifest. Tasks can also be proposed by hand. |
 | Approve | The exact hash of the manifest is approved, by Loopn inside the autonomy limits or by the owner. A changed manifest or policy invalidates the approval. |
-| Claim | One attempt per repository, held by a lease with a fence number. A dead controller's lease expires, the next one takes over with a higher fence, and the old fence can no longer write. |
+| Claim | An attempt is held by a lease with a fence number; a repository has one at a time unless `parallel` says more (see Parallel tasks). A dead controller's lease expires, the next one takes over with a higher fence, and the old fence can no longer write. |
 | Tests | If the policy asks for acceptance tests and the task has none, a second agent writes them now. See Acceptance tests. |
 | Workspace | A plain export of the base commit. No `.git` directory. |
 | Agent | Routing picks one that is available (see Agents and routing); its adapter runs it in the workspace and reports how the run ended. |
 | Verify | Loopn builds a tree from the files (ignoring any `.git` the agent created), diffs it against the base, and refuses changes outside the task's scope, changes to protected paths, symlinks, oversized files and likely secrets. Tests run on a fresh export with the command from project policy, then the acceptance tests and the canary. |
-| Publish | Loopn creates the commit itself, pushes one branch and opens one pull request whose body is a report of what Loopn checked, not what the agent claims. It refuses any tree without a passing verdict for that exact base, tree, test command and policy. |
+| Publish | With several attempts at once, the attempt first takes its turn and is put on the branch as it is now (see Parallel tasks). Loopn creates the commit itself, pushes one branch and opens one pull request whose body is a report of what Loopn checked, not what the agent claims. It refuses any tree without a passing verdict for that exact base, tree, test command and policy. |
 | CI | Only check runs on the pushed commit count. A skipped required check is a failure. |
 | Merge | Loopn merges with the verified SHA, or the owner merges on GitHub in `supervised` mode. Dependent tasks then start from the merged result. |
+
+## Parallel tasks
+
+Off by default: a repository has one attempt at a time. `parallel = 3` at the top level of the config file, or `loopn run --parallel 3` (the flag wins), lets up to three tasks of a project run at once, each in its own workspace with its own agent run. The limit is 8. A task still waits for the tasks it depends on.
+
+Agent work runs side by side; merging does not. What is merged has to have been checked against the branch it lands on, so an attempt goes through these steps:
+
+| Step | What happens |
+| --- | --- |
+| Check | When the agent finishes, the attempt is verified as usual, against the branch as it was when the attempt began. Work that fails here is given back without having waited for anything. |
+| Turn | An attempt that passed asks for its project's turn to merge. One attempt per project has it and keeps it until that attempt is merged or ends. The database refuses a second holder. |
+| Sync | With the turn, the attempt fetches the branch. If the branch moved, the attempt's change is put on the new tip by a three-way merge of trees (`git merge-tree`, Git 2.38 or newer; nothing is checked out and no reference moves). The attempt goes back to the check: project tests, acceptance tests and canary run on the combination. |
+| Publish | Branch, pull request, CI on that commit and merge, as for one task. Then the turn passes to the next attempt. |
+
+History stays linear, and every merged commit was verified on top of the commit before it.
+
+**Work that does not fit.** If the change touches what another attempt merged in the meantime, the attempt ends with `conflict with <commit>: <files>`. The task becomes a repair: it starts when the project has nothing else running, runs alone on the new branch, and while it waits the project starts nothing new. The agent is told why and is shown its earlier diff. A conflict is not charged as an attempt and does not count in the agent's record. If a repair that ran alone still conflicts, someone outside changed the branch under it, and that one is charged. Acceptance tests that were to be written to a path that now exists on the branch are written again, also without charge.
+
+Limits, stated on purpose:
+
+- Two changes that each pass alone and fail together are stopped at the second check. The one that merges second is charged as a failed attempt (`verification`) and counts in its agent's record.
+- An attempt that waits for its turn, for CI or for the owner keeps one of the project's seats, and the turn is held through CI and the merge. Agent work and checks overlap; CI and merging are one at a time per project. With `supervised`, the turn is held until the owner merges.
+- A push to the branch by someone else after an attempt's pull request was opened is not noticed: GitHub merges the pull request into the branch as it is then.
+- All of it is threads in one controller process. N agents running at once use their quota N times as fast.
+- Tested with real threads and real Git against the mock agent and the fake GitHub. Not yet run with real agents or on GitHub.
+
+`tests/test_parallel.py` covers the claim rules, the turn, upgrading a database made before this step, the merge, two tasks running at once and merged one after the other, a combination that fails only together, conflicts and repairs, a controller killed right after moving an attempt onto the new branch, and the command line and page.
 
 ## Crash matrix
 

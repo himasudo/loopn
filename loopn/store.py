@@ -15,6 +15,7 @@ import secrets
 import sqlite3
 import stat
 import tempfile
+import threading
 import time
 
 
@@ -218,9 +219,8 @@ CREATE TABLE IF NOT EXISTS attempts(
  owner TEXT NOT NULL, lease_until REAL NOT NULL,
  adapter TEXT, base_sha TEXT, tree_sha TEXT, commit_sha TEXT, branch TEXT,
  pr_number INTEGER, merge_sha TEXT, detail TEXT,
- started REAL NOT NULL, ended REAL);
-CREATE UNIQUE INDEX IF NOT EXISTS one_active_attempt_per_project
- ON attempts(project_id) WHERE state='RUNNING';
+ started REAL NOT NULL, ended REAL,
+ integrating INTEGER NOT NULL DEFAULT 0, exclusive INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS operations(
  id TEXT PRIMARY KEY, attempt_id TEXT NOT NULL REFERENCES attempts(id),
  idem_key TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, input_hash TEXT NOT NULL,
@@ -243,10 +243,19 @@ CREATE TABLE IF NOT EXISTS events(
  entity_id TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL);
 """
 
+# Made after the tables exist, and after an older database has been given the columns they use.
+INDEXES = """
+CREATE UNIQUE INDEX IF NOT EXISTS one_integrating_attempt_per_project
+ ON attempts(project_id) WHERE state='RUNNING' AND integrating=1;
+"""
+
 STAGES = ("CLAIMED", "WORKSPACE", "FROZEN", "VERIFIED", "PUBLISHED", "CI_GREEN")
 _ATTEMPT_FIELDS = {"adapter", "base_sha", "tree_sha", "commit_sha", "branch", "pr_number", "detail"}
 # How the pipeline words a rejection of the work itself; see Store.agent_outcomes.
 JUDGED = ("verification: ", "CI on ", "agent ", "workspace rejected: ")
+# How the pipeline words an attempt whose work no longer fits the branch it was meant for. The task is
+# tried again on the newer branch, alone (see Store.claim).
+CONFLICT = "conflict with "
 _TABLES = ("projects", "phases", "tasks", "approvals", "attempts", "operations", "verdicts", "goals", "hidden",
            "agent_health", "events")
 GOAL_LIVE = ("QUEUED", "PLANNED", "NEEDS_OWNER", "RUNNING")
@@ -261,13 +270,25 @@ class Store:
 
     `threads=True` lets several threads share one store (the status server does). The caller then has to
     take turns: a connection must not be used by two threads at once.
+
+    `concurrent=True` gives every thread that uses the store a connection of its own, so threads need not
+    take turns. The controller uses it when it works on several attempts at once; each change is still one
+    transaction, and SQLite lets one writer in at a time.
     """
 
-    def __init__(self, path, *, clock=time.time, exclusive=True, threads=False):
+    def __init__(self, path, *, clock=time.time, exclusive=True, threads=False, concurrent=False):
+        if threads and concurrent:
+            raise ValueError("threads and concurrent are two ways to use several threads; pick one")
         self.path = Path(path).expanduser().absolute()
         self.clock = clock
-        self.db = None
         self.lock_fd = None
+        self.concurrent = concurrent
+        self._shared = threads
+        self._main = None
+        self._local = threading.local()
+        self._others = []
+        self._guard = threading.Lock()
+        self._closed = False
         if self.path.is_symlink():
             raise Conflict("database path must not be symlink")
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -293,32 +314,71 @@ class Store:
                     raise Conflict("unsafe database permissions or file type")
             old_umask = os.umask(0o077)
             try:
-                self.db = sqlite3.connect(self.path, isolation_level=None, timeout=5, check_same_thread=not threads)
+                self._main = self._connect()
             finally:
                 os.umask(old_umask)
-            self.db.row_factory = sqlite3.Row
-            self.db.execute("PRAGMA foreign_keys=ON")
-            self.db.execute("PRAGMA busy_timeout=5000")
-            self.db.execute("PRAGMA journal_mode=WAL")
-            self.db.execute("PRAGMA synchronous=FULL")
-            self.db.executescript(SCHEMA)
-            if self.db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+            self._local.db = self._main
+            self._main.executescript(SCHEMA)
+            if self._main.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise Conflict("database integrity check failed")
-            if self.db.execute("PRAGMA foreign_key_check").fetchone() is not None:
+            if self._main.execute("PRAGMA foreign_key_check").fetchone() is not None:
                 raise Conflict("database foreign key check failed")
-            columns = {row[1] for row in self.db.execute("PRAGMA table_info(attempts)")}
+            columns = {row[1] for row in self._main.execute("PRAGMA table_info(attempts)")}
             if "fence" not in columns:
                 raise Conflict("incompatible local schema: migration required")
+            # A database made before attempts could run side by side: add what they use, and drop the
+            # index that allowed one running attempt per project.
+            for column in ("integrating", "exclusive"):
+                if column not in columns:
+                    try:
+                        self._main.execute("ALTER TABLE attempts ADD COLUMN %s INTEGER NOT NULL DEFAULT 0" % column)
+                    except sqlite3.OperationalError as exc:
+                        if "duplicate column" not in str(exc):    # another process upgraded it first
+                            raise
+            self._main.execute("DROP INDEX IF EXISTS one_active_attempt_per_project")
+            self._main.executescript(INDEXES)
             with self.tx() as cursor:
                 cursor.execute("INSERT OR IGNORE INTO settings VALUES ('fence','0')")
         except BaseException:
             self.close()
             raise
 
+    def _connect(self):
+        """A new connection. Only the first one is made under the umask: the file exists by the time others are."""
+        db = sqlite3.connect(self.path, isolation_level=None, timeout=5,
+                             check_same_thread=not (self._shared or self.concurrent))
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("PRAGMA busy_timeout=5000")
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA synchronous=FULL")
+        return db
+
+    @property
+    def db(self):
+        """This thread's connection; None once the store is closed."""
+        if self._closed:
+            return None
+        if not self.concurrent:
+            return self._main
+        connection = getattr(self._local, "db", None)
+        if connection is None:
+            with self._guard:
+                if self._closed:
+                    return None
+                connection = self._connect()
+                self._others.append(connection)
+            self._local.db = connection
+        return connection
+
     def close(self):
-        if self.db is not None:
-            self.db.close()
-            self.db = None
+        with self._guard:
+            self._closed = True
+            connections = [self._main, *self._others]
+            self._main, self._others = None, []
+        for connection in connections:
+            if connection is not None:
+                connection.close()
         if self.lock_fd is not None:
             os.close(self.lock_fd)
             self.lock_fd = None
@@ -331,9 +391,10 @@ class Store:
 
     @contextmanager
     def tx(self):
-        if self.db is None:
+        db = self.db
+        if db is None:
             raise Conflict("closed store")
-        cursor = self.db.cursor()
+        cursor = db.cursor()
         cursor.execute("BEGIN IMMEDIATE")
         try:
             yield cursor
@@ -532,7 +593,7 @@ class Store:
     def last_failure(self, task_id):
         """What the previous attempt of this task got wrong, for the next attempt. None on a first attempt."""
         row = self.db.execute("""SELECT a.n, a.adapter, a.detail, a.base_sha, a.tree_sha FROM attempts a
-            WHERE a.task_id=? AND a.state='FAILED' ORDER BY a.n DESC LIMIT 1""", (task_id,)).fetchone()
+            WHERE a.task_id=? AND a.state='FAILED' ORDER BY a.rowid DESC LIMIT 1""", (task_id,)).fetchone()
         if row is None:
             return None
         verdict = self.db.execute("SELECT output FROM verdicts WHERE base_sha=? AND tree_sha=? AND passed=0",
@@ -554,16 +615,29 @@ class Store:
         return (row is not None and row["state"] == "APPROVED" and row["policy_hash"] == row["current"]
                 and row["authorized_until"] is not None and self.clock() < row["authorized_until"])
 
-    def claim(self, owner, *, ttl=120):
+    def _repair(self, cursor, task_id):
+        """True when the task's last attempt did not fit the branch it was meant for (see CONFLICT)."""
+        row = cursor.execute("SELECT detail FROM attempts WHERE task_id=? AND state='FAILED' ORDER BY rowid DESC LIMIT 1",
+                             (task_id,)).fetchone()
+        return bool(row and (row["detail"] or "").startswith(CONFLICT))
+
+    def claim(self, owner, *, ttl=120, limit=1, skip=()):
         """Take over an expired attempt, or start one for the next runnable task.
 
-        Returns the attempt as a dict, or None when nothing is runnable. A
-        takeover issues a new fence, so the previous holder's writes are refused.
+        Up to `limit` attempts of one project run at once. A task whose last attempt did not fit the branch
+        (see CONFLICT) is a repair and runs alone: it starts when the project has nothing running, and until
+        then the project starts nothing else. `skip` holds the attempts the caller is already working on;
+        their leases may run out while an agent works, but the caller still has them.
+
+        Returns the attempt as a dict, or None when nothing is runnable. A takeover issues a new fence, so
+        the previous holder's writes are refused.
         """
         now = self.clock()
         with self.tx() as cursor:
             for row in cursor.execute("SELECT * FROM attempts WHERE state='RUNNING' AND lease_until<=? ORDER BY started",
                                       (now,)).fetchall():
+                if row["id"] in skip:
+                    continue
                 if not self._authorized(cursor, row["task_id"]):
                     self._end(cursor, row, "FAILED", "BLOCKED", "authorization lost")
                     continue
@@ -572,28 +646,55 @@ class Store:
                                (fence, owner, now + ttl, row["id"]))
                 self.event(cursor, "attempt", row["id"], "resumed", {"fence": fence, "stage": row["stage"]})
                 return dict(cursor.execute("SELECT * FROM attempts WHERE id=?", (row["id"],)).fetchone())
+            running = {row["project_id"]: (row["n"], row["alone"]) for row in cursor.execute(
+                "SELECT project_id, COUNT(*) AS n, MAX(exclusive) AS alone FROM attempts WHERE state='RUNNING' GROUP BY project_id")}
+            runnable = []
             for task in cursor.execute("""SELECT t.*, p.project_id FROM tasks t JOIN phases p ON t.phase_id=p.id
                     WHERE t.state='QUEUED' AND t.kind='code' ORDER BY t.rowid""").fetchall():
                 if not self._authorized(cursor, task["id"]):
                     continue
-                if cursor.execute("SELECT 1 FROM attempts WHERE project_id=? AND state='RUNNING'",
-                                  (task["project_id"],)).fetchone():
-                    continue
                 done = all((cursor.execute("SELECT state FROM tasks WHERE phase_id=? AND local_id=?",
                                            (task["phase_id"], dep)).fetchone() or {"state": None})["state"] == "COMPLETED"
                            for dep in json.loads(task["dependencies"]))
-                if not done:
-                    continue
+                if done:
+                    runnable.append((task, self._repair(cursor, task["id"])))
+            repairing = {task["project_id"] for task, repair in runnable if repair}
+            for task, repair in runnable:
+                count, alone = running.get(task["project_id"], (0, 0))
+                if alone or count >= limit:
+                    continue                   # something is running alone here, or the project is as busy as allowed
+                if repair and count:
+                    continue                   # waits until the project is quiet
+                if not repair and task["project_id"] in repairing:
+                    continue                   # starts nothing new, so that the repair can start
                 attempt_id, fence = secrets.token_hex(16), self._next_fence(cursor)
-                cursor.execute("""INSERT INTO attempts(id,task_id,project_id,n,state,stage,fence,owner,lease_until,started)
-                    VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                cursor.execute("""INSERT INTO attempts(id,task_id,project_id,n,state,stage,fence,owner,lease_until,started,exclusive)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
                                (attempt_id, task["id"], task["project_id"], task["attempts_used"] + 1,
-                                "RUNNING", "CLAIMED", fence, owner, now + ttl, now))
+                                "RUNNING", "CLAIMED", fence, owner, now + ttl, now, int(repair)))
                 cursor.execute("UPDATE tasks SET state='ACTIVE',attempts_used=attempts_used+1,reason=NULL WHERE id=?",
                                (task["id"],))
-                self.event(cursor, "attempt", attempt_id, "claimed", {"fence": fence})
+                self.event(cursor, "attempt", attempt_id, "claimed", {"fence": fence, "alone": repair})
                 return dict(cursor.execute("SELECT * FROM attempts WHERE id=?", (attempt_id,)).fetchone())
         return None
+
+    def integrate(self, attempt_id, fence):
+        """Take the project's turn to merge. True once the attempt has it; False while another attempt does.
+
+        Work is done side by side, but what gets merged is verified against the branch as it is when the
+        merge happens, so one attempt at a time goes from there to the merge. The turn is kept until the
+        attempt ends.
+        """
+        with self.tx() as cursor:
+            row = self._held(cursor, attempt_id, fence)
+            if row["integrating"]:
+                return True
+            if cursor.execute("SELECT 1 FROM attempts WHERE project_id=? AND state='RUNNING' AND integrating=1",
+                              (row["project_id"],)).fetchone():
+                return False
+            cursor.execute("UPDATE attempts SET integrating=1 WHERE id=?", (attempt_id,))
+            self.event(cursor, "attempt", attempt_id, "integrating", {})
+            return True
 
     def _held(self, cursor, attempt_id, fence):
         row = cursor.execute("""SELECT a.*, t.state AS task_state FROM attempts a JOIN tasks t ON t.id=a.task_id
@@ -831,6 +932,12 @@ class Store:
                            (task_id, json.dumps(tests, sort_keys=True), json.dumps(canary, sort_keys=True),
                             json.dumps(behaviors), self.clock()))
             self.event(cursor, "task", task_id, "hidden_tests_set", {"files": sorted(tests)})
+
+    def drop_hidden(self, task_id):
+        """Forget the task's acceptance tests, so the next attempt has them written again."""
+        with self.tx() as cursor:
+            cursor.execute("DELETE FROM hidden WHERE task_id=?", (task_id,))
+            self.event(cursor, "task", task_id, "hidden_tests_dropped", {})
 
     def hidden(self, task_id):
         """The task's acceptance tests as {"tests", "canary", "behaviors"}, or None."""

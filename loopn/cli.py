@@ -19,7 +19,7 @@ from .adapters.claude import ClaudeAdapter
 from .adapters.codex import CodexAdapter
 from .agents import WINDOW, Fleet
 from .github import GitHub
-from .pipeline import Pipeline
+from .pipeline import MAX_PARALLEL, Pipeline
 from .planner import MockPlanner
 from .sandbox import BwrapRunner, PlainRunner
 from .store import Conflict, Store, acceptance_settings, fingerprint
@@ -132,7 +132,17 @@ def build_fleet(store, config, adapters):
     return fleet, planner, tester
 
 
-def build_pipeline(store, config):
+def _parallel(config, args=None):
+    """How many attempts to work on at once: --parallel, else `parallel` in the config, else 1."""
+    value = getattr(args, "parallel", None)
+    if value is None:
+        value = config.get("parallel", 1)
+    if type(value) is not int or not 1 <= value <= MAX_PARALLEL:
+        raise SystemExit("parallel must be a whole number from 1 to %d" % MAX_PARALLEL)
+    return value
+
+
+def build_pipeline(store, config, parallel=1):
     runner = build_runner(config)
     adapters = build_adapters(config, runner)
     github = config.get("github", {})
@@ -146,7 +156,8 @@ def build_pipeline(store, config):
     token = lambda: os.environ.get(token_env, "")
     return Pipeline(store, config["home"], adapters=adapters, github=GitHub(api, token), git_token=token,
                     merge_github=GitHub(api, lambda: os.environ.get(merge_env, "")), fleet=fleet,
-                    planner=planner, tester=tester, runner=runner, poll=int(config.get("poll_seconds", 15)))
+                    planner=planner, tester=tester, runner=runner, poll=int(config.get("poll_seconds", 15)),
+                    parallel=parallel)
 
 
 def _project_id(store, config):
@@ -182,7 +193,8 @@ def _progress(store):
     goals = ["goal %s" % g["state"] for g in store.read("goals") if g["state"] != "DONE"]
     tasks = {t["id"]: t for t in store.read("tasks")}
     running = ["%s %s%s%s" % (tasks[a["task_id"]]["local_id"], a["stage"], " pr#%s" % a["pr_number"] if a["pr_number"] else "",
-                              " (waiting for an agent)" if (a["detail"] or "").startswith("waiting") else "")
+                              " (waiting for an agent)" if (a["detail"] or "").startswith("waiting")
+                              else " (waiting for its turn to merge)" if a["stage"] == "VERIFIED" and not a["integrating"] else "")
                for a in store.read("attempts") if a["state"] == "RUNNING"]
     done = sum(1 for t in tasks.values() if t["state"] == "COMPLETED")
     return "; ".join(goals + running + ["%d/%d tasks merged" % (done, len(tasks))])
@@ -211,20 +223,25 @@ def _beat(path, owner, stop):
 
 
 def cmd_run(store, config, args):
-    pipeline = build_pipeline(store, config)
+    pipeline = build_pipeline(store, config, parallel=_parallel(config, args))
     stop = threading.Event()
     beat = threading.Thread(target=_beat, args=(store.path, pipeline.owner, stop), daemon=True)
     beat.start()
+    helpers = pipeline.workers(stop, patience=1 if args.once else 10)   # this thread is the first worker; these are the rest
     try:
-        _run(store, pipeline, args)
+        _run(store, pipeline, args, stop, helpers)
     finally:
         stop.set()
         beat.join(timeout=5)
+        for helper in helpers:
+            helper.join(timeout=2)
 
 
-def _run(store, pipeline, args):
+def _run(store, pipeline, args, stop=None, helpers=()):
     last, failures = None, 0
     while True:
+        if pipeline.failure is not None:      # a worker thread gave up
+            raise pipeline.failure
         try:
             state = pipeline.tick()
             failures = 0
@@ -241,8 +258,21 @@ def _run(store, pipeline, args):
             last = line
         if state == "progress":
             continue
+        if pipeline.working():                # another worker is partway through something: it may unblock more
+            time.sleep(0.2)
+            continue
         left, on_github = _pending(store)
         if args.once or not left:
+            if helpers:
+                # The other workers looked a moment ago, and may have changed what is runnable since. Stop them,
+                # let any that is partway through finish, and look once more, alone.
+                stop.set()
+                for helper in helpers:
+                    helper.join()
+                if pipeline.failure is not None:
+                    raise pipeline.failure
+                pipeline.settle()
+                left, on_github = _pending(store)
             print("waiting" if on_github else "idle")
             return
         time.sleep(min(pipeline.poll, 5) or 0.2)
@@ -456,6 +486,8 @@ def main(argv=None):
     run = sub.add_parser("run", help="run approved tasks")
     run.add_argument("--once", action="store_true", help="stop when everything left is waiting on GitHub")
     run.add_argument("--follow", action="store_true", help="print a line whenever something changes")
+    run.add_argument("--parallel", type=int, metavar="N",
+                     help="work on up to N attempts at once (1 to %d; default: `parallel` in the config, else 1)" % MAX_PARALLEL)
     run.set_defaults(func=cmd_run)
     sub.add_parser("status").set_defaults(func=cmd_status)
     serve = sub.add_parser("serve", help="show goals, tasks and live agent output in a browser")
@@ -490,7 +522,9 @@ def main(argv=None):
             return 0
         # Only `run` is the controller. Every other command reads or makes one small change, so it can run
         # while the controller does.
-        with Store(config["home"] / "loopn.sqlite", exclusive=args.command == "run", threads=args.command == "serve") as store:
+        parallel = _parallel(config, args) if args.command == "run" else 1
+        with Store(config["home"] / "loopn.sqlite", exclusive=args.command == "run", threads=args.command == "serve",
+                   concurrent=parallel > 1) as store:
             args.func(store, config, args)
     except (Conflict, ValueError) as exc:
         print("error: %s" % exc, file=sys.stderr)

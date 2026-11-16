@@ -12,6 +12,7 @@ import stat
 import subprocess
 import tarfile
 import tempfile
+import threading
 
 
 NETWORK_TIMEOUT = 180  # seconds for fetch, ls-remote and push; a hung remote must not hang the controller
@@ -19,6 +20,15 @@ NETWORK_TIMEOUT = 180  # seconds for fetch, ls-remote and push; a hung remote mu
 
 class GitError(RuntimeError):
     pass
+
+
+_LOCKS, _LOCKS_GUARD = {}, threading.Lock()
+
+
+def _lock_for(path):
+    """One lock per repository path, shared by every Repo object made for it in this process."""
+    with _LOCKS_GUARD:
+        return _LOCKS.setdefault(str(Path(path).absolute()), threading.RLock())
 
 
 class UnsafeWorkspace(RuntimeError):
@@ -43,11 +53,13 @@ class Repo:
     def __init__(self, path, token=None):
         self.path = Path(path)
         self.token = token   # callable returning a GitHub token, used only for HTTPS remotes
-        if not (self.path / "HEAD").exists():
-            self.path.mkdir(parents=True, exist_ok=True)
-            self._run(["git", "init", "--bare", "-q", str(self.path)], cwd=None)
-            self.git("config", "core.hooksPath", os.devnull)
-            self.git("config", "gc.auto", "0")
+        self._lock = _lock_for(self.path)   # threads of one controller share a repository; see fetch
+        with self._lock:
+            if not (self.path / "HEAD").exists():
+                self.path.mkdir(parents=True, exist_ok=True)
+                self._run(["git", "init", "--bare", "-q", str(self.path)], cwd=None)
+                self.git("config", "core.hooksPath", os.devnull)
+                self.git("config", "gc.auto", "0")
 
     def _run(self, argv, *, cwd, data=None, env=None, check=True, timeout=None):
         try:
@@ -81,9 +93,10 @@ class Repo:
     def fetch(self, remote, branch):
         """Fetch one branch and return its commit SHA."""
         ref = "refs/loopn/base/" + branch
-        self.git("fetch", "-q", "--no-tags", remote, "+refs/heads/%s:%s" % (branch, ref), env=self._auth(remote),
-                 timeout=NETWORK_TIMEOUT)
-        return self.text("rev-parse", "--verify", ref + "^{commit}")
+        with self._lock:   # every fetch of a branch writes the same ref, so two at once would fight over it
+            self.git("fetch", "-q", "--no-tags", remote, "+refs/heads/%s:%s" % (branch, ref), env=self._auth(remote),
+                     timeout=NETWORK_TIMEOUT)
+            return self.text("rev-parse", "--verify", ref + "^{commit}")
 
     def remote_head(self, remote, branch):
         out = self.text("ls-remote", remote, "refs/heads/" + branch, env=self._auth(remote), timeout=NETWORK_TIMEOUT)
@@ -169,6 +182,26 @@ class Repo:
             self.git("update-index", "--add", "--replace", "--index-info",
                      data=("\n".join(lines) + "\n").encode("utf-8"), env=index)
             return self.git("write-tree", env=index).decode().strip()
+
+    def merge(self, base, tree, tip):
+        """Apply what `tree` changed since the commit `base` to the commit `tip`, as a three-way merge.
+
+        Returns (merged tree, []) or (None, [conflicted paths]). Nothing is checked out and no ref moves.
+        """
+        mine = self.commit(tree, base, "merge input", name="loopn", email="", when=0)
+        proc = self._run(["git", "merge-tree", "--write-tree", "--name-only", "--merge-base=" + base, tip, mine],
+                         cwd=None, env={"GIT_DIR": str(self.path)}, check=False, timeout=NETWORK_TIMEOUT)
+        lines = proc.stdout.decode("utf-8", "surrogateescape").split("\n")
+        if proc.returncode not in (0, 1) or len(lines[0]) not in (40, 64):
+            raise GitError("git merge-tree failed: " + proc.stderr.decode("utf-8", "replace").strip()[-300:])
+        if proc.returncode == 0:
+            return lines[0], []
+        names = []
+        for line in lines[1:]:
+            if not line:
+                break
+            names.append(line)
+        return None, names or ["(unknown)"]
 
     def tree_of(self, commit):
         return self.text("rev-parse", "--verify", commit + "^{tree}")

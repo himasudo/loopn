@@ -13,6 +13,13 @@ reconcile with GitHub before sending anything.
 What happens without the owner depends on the project's autonomy level:
 `autonomous` approves plans that are inside the project limits and merges pull
 requests; `assisted` only merges; `supervised` waits for the owner for both.
+
+With `parallel` above 1, that many threads each take an attempt, so tasks of one
+project are worked on side by side. They share the checks and the merge: an
+attempt that has passed the project's checks waits for its turn, then is put on
+the branch as it is by then, checked again if the branch moved, and published,
+so what is merged has been checked against what it is merged into. Work that
+cannot be put on the branch is done again by itself, on the new branch.
 """
 from __future__ import annotations
 
@@ -20,6 +27,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import threading
 
 from . import ci, live
 from .adapters.base import ADAPTER_UNAVAILABLE, OK
@@ -28,11 +36,13 @@ from .github import GitHubError
 from .gitio import Repo, UnsafeWorkspace
 from .planner import check_plan
 from .publish import crash_point, publish
-from .store import AUTONOMY_PRINCIPAL, Cancelled, Conflict, InvalidManifest, StaleFence, acceptance_settings
+from .store import (AUTONOMY_PRINCIPAL, CONFLICT, Cancelled, Conflict, InvalidManifest, StaleFence,
+                    acceptance_settings)
 from .tester import check_hidden
 from .verify import check_tests, command_hash, verify
 
 IDLE, PROGRESS, WAITING = "idle", "progress", "waiting"
+MAX_PARALLEL = 8
 
 # Every place the tests can kill the controller. tests/test_crash_matrix.py kills at each one.
 KILL_POINTS = (
@@ -45,8 +55,16 @@ KILL_POINTS = (
 
 class Pipeline:
     def __init__(self, store, home, *, adapters, github, runner, planner=None, tester=None, merge_github=None,
-                 git_token=None, owner=None, poll=15, route=None, fleet=None):
+                 git_token=None, owner=None, poll=15, route=None, fleet=None, parallel=1):
+        if type(parallel) is not int or not 1 <= parallel <= MAX_PARALLEL:
+            raise ValueError("parallel must be a whole number from 1 to %d" % MAX_PARALLEL)
+        if parallel > 1 and not store.concurrent:
+            raise ValueError("working on several attempts at once needs a store opened with concurrent=True")
         self.store, self.home = store, Path(home)
+        self.parallel = parallel
+        self._driving, self._guard = set(), threading.Lock()   # attempts a thread of this process is working on
+        self._goals_lock = threading.Lock()                    # goals are planned one at a time
+        self.failure = None                                    # what stopped a worker thread, for the caller
         self.adapters, self.github, self.runner = adapters, github, runner
         self.planner, self.tester = planner, tester
         self.merge_github = merge_github or github   # merging can use its own credential
@@ -72,13 +90,29 @@ class Pipeline:
         return self.home / "live" / ("%s-%s.jsonl" % (kind, ident))
 
     def tick(self):
-        """Move one goal or one attempt as far as it can go. Returns idle, progress or waiting."""
-        if self._goals():
-            return PROGRESS
-        attempt = self.store.claim(self.owner)
-        if attempt is None:
-            return IDLE
-        attempt_id, fence = attempt["id"], attempt["fence"]
+        """Move one goal or one attempt as far as it can go. Returns idle, progress or waiting.
+
+        Several threads may tick at once when `parallel` is above 1: each takes a different attempt, and
+        only one at a time works on goals.
+        """
+        if self._goals_lock.acquire(blocking=False):
+            try:
+                if self._goals():
+                    return PROGRESS
+            finally:
+                self._goals_lock.release()
+        with self._guard:   # claiming and noting it are one step, so `working` never misses an attempt just claimed
+            attempt = self.store.claim(self.owner, limit=self.parallel, skip=self._driving)
+            if attempt is None:
+                return IDLE
+            self._driving.add(attempt["id"])
+        try:
+            return self._attempt(attempt["id"], attempt["fence"])
+        finally:
+            with self._guard:
+                self._driving.discard(attempt["id"])
+
+    def _attempt(self, attempt_id, fence):
         crash_point("after_claim")
         try:
             return self._drive(attempt_id, fence)
@@ -100,8 +134,52 @@ class Pipeline:
                 pass
             raise
 
+    def working(self):
+        """True while some thread is partway through an attempt or a plan."""
+        with self._guard:
+            return bool(self._driving) or self._goals_lock.locked()
+
+    def workers(self, stop, patience=10):
+        """Start the threads that tick alongside the caller's, so `parallel` run together. `stop` ends them.
+
+        A worker that fails `patience` times in a row gives up: `failure` says why, and `stop` is set.
+        """
+        threads = [threading.Thread(target=self._work, args=(stop, patience), daemon=True,
+                                    name="loopn-worker-%d" % number)
+                   for number in range(1, self.parallel)]
+        for thread in threads:
+            thread.start()
+        return threads
+
+    def _work(self, stop, patience):
+        failures = 0
+        while not stop.is_set():
+            try:
+                state = self.tick()
+                failures = 0
+            except Exception as exc:   # as in the caller's loop: keep going, give up after a few in a row
+                failures += 1
+                if failures >= patience:
+                    self.failure = self.failure or exc
+                    stop.set()
+                    return
+                print("retrying after error (%d): %s" % (failures, str(exc)[:200]), flush=True)
+                stop.wait(max(self.poll, 5))
+                continue
+            if state != PROGRESS:
+                stop.wait(min(self.poll, 5) or 0.2)
+
     def run(self, max_ticks=1000):
-        """Tick until nothing is runnable or everything left is waiting on GitHub."""
+        """Tick until nothing is runnable or everything left is waiting on GitHub.
+
+        With parallel above 1 the bulk is done by that many threads, and what they leave is settled by one.
+        """
+        if self.parallel > 1:
+            self._run_together(max_ticks)
+        return self.settle(max_ticks)
+
+    def settle(self, max_ticks=1000):
+        """`run` on the calling thread alone. Call it when no other thread ticks: it sees the state as it is."""
         waiting = 0
         for _ in range(max_ticks):
             state = self.tick()
@@ -111,6 +189,42 @@ class Pipeline:
             if waiting >= 2:
                 break
         return WAITING
+
+    def _run_together(self, max_ticks):
+        """Tick with `parallel` threads until each one's last tick found nothing to do.
+
+        That is a guess, not a proof: a thread's last tick may have looked at things before another thread
+        changed them. So the caller settles the rest alone.
+        """
+        stop, lock, quiet, errors = threading.Event(), threading.Lock(), set(), []
+
+        def work(me):
+            for _ in range(max_ticks):
+                if stop.is_set():
+                    return
+                with lock:
+                    quiet.discard(me)
+                try:
+                    state = self.tick()
+                except BaseException as exc:
+                    errors.append(exc)
+                    stop.set()
+                    return
+                if state == PROGRESS:
+                    continue
+                with lock:
+                    quiet.add(me)
+                    if len(quiet) == self.parallel:
+                        stop.set()
+                stop.wait(min(self.poll, 5) or 0.01)
+
+        threads = [threading.Thread(target=work, args=(me,)) for me in range(self.parallel)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        if errors:
+            raise errors[0]
 
     def _cleanup(self, attempt_id):
         shutil.rmtree(self.workspace(attempt_id), ignore_errors=True)
@@ -301,6 +415,17 @@ class Pipeline:
                 crash_point("after_verify")
 
             elif stage == "VERIFIED":
+                # The checks above ran on the branch as it was when this attempt began. What is merged has to
+                # have been checked against the branch as it is, and only one attempt at a time can be sure of
+                # that: it waits for its turn, then puts its work on the branch as it is now.
+                if not store.integrate(attempt_id, fence):
+                    store.release(attempt_id, fence, retry_in=min(self.poll, 5))
+                    return WAITING
+                tip = repo.fetch(policy["remote"], policy["base"])
+                if tip != ctx["base_sha"]:
+                    if self._move(repo, ctx, tip, attempt_id, fence):
+                        continue                     # now FROZEN on the new branch: checked again
+                    return PROGRESS
                 publish(store, repo, self.github, attempt_id, fence)
                 crash_point("after_publish")
 
@@ -349,6 +474,34 @@ class Pipeline:
 
             else:
                 raise Conflict("unknown stage " + stage)
+
+    def _move(self, repo, ctx, tip, attempt_id, fence):
+        """The branch moved on while this attempt worked: put its changes on the branch as it is now.
+
+        True when that worked and the attempt is back at FROZEN, to be checked on the new branch. False when
+        the attempt ended instead. Its changes may not fit (they touch what another attempt changed), or the
+        acceptance tests may now clash with files that have since arrived. Neither is the agent's fault, so
+        the attempt is given back, unless it already ran alone and could not have been disturbed by another.
+        """
+        store = self.store
+        tree, paths = repo.merge(ctx["base_sha"], ctx["tree_sha"], tip)
+        if tree is None:
+            shown = ", ".join(paths[:5]) + (" and more" if len(paths) > 5 else "")
+            store.fail(attempt_id, fence, "%s%s: %s" % (CONFLICT, tip[:12], shown), consume=bool(ctx["exclusive"]))
+            self._cleanup(attempt_id)
+            return False
+        hidden = store.hidden(ctx["task_id"])
+        if hidden:
+            there = repo.entries(tip)
+            clash = sorted(path for path in hidden["tests"]
+                           if path in there or any(name.startswith(path + "/") for name in there))
+            if clash:
+                store.drop_hidden(ctx["task_id"])
+                store.fail(attempt_id, fence, "the branch now has %s, where the acceptance tests were to go; "
+                           "they will be written again" % ", ".join(clash[:3]), consume=False)
+                return False
+        store.advance(attempt_id, fence, "FROZEN", base_sha=tip, tree_sha=tree)
+        return True
 
     def _merge_intent(self, attempt_id, fence, ctx):
         return self.store.intent(attempt_id, fence, attempt_id + ":merge", "MERGE",
