@@ -58,32 +58,100 @@ def command_hash(policy, hidden=None):
     return fingerprint([policy["test_command"], hidden]) if hidden else fingerprint(policy["test_command"])
 
 
-def _overlay(root, files):
-    """Write files into an exported tree. Refuses to write through a symlink."""
-    root = Path(root)
-    for rel, text in files.items():
-        target = root
-        for part in rel.split("/")[:-1]:
-            target = target / part
-            if target.is_symlink():
-                raise ValueError("symlink in the way: " + rel)
+def _target(root, rel, create=False):
+    """The path of rel inside root, refusing to walk through a symlink."""
+    target = Path(root)
+    parts = rel.split("/")
+    for part in parts[:-1]:
+        target = target / part
+        if target.is_symlink():
+            raise ValueError("symlink in the way: " + rel)
+        if create:
             target.mkdir(exist_ok=True)
-        target = target / rel.split("/")[-1]
-        if target.is_symlink() or target.is_dir():
-            target.unlink() if target.is_symlink() else shutil.rmtree(target)
+    target = target / parts[-1]
+    if target.is_symlink():
+        raise ValueError("symlink in the way: " + rel)
+    return target
+
+
+def _overlay(root, files):
+    """Write files into an exported tree, replacing what is there."""
+    for rel, text in files.items():
+        target = _target(root, rel, create=True)
+        if target.is_dir():
+            shutil.rmtree(target)
         target.write_text(text)
 
 
-def _exit_code(repo, runner, sha, files, policy, timeout, scratch):
+def apply_edits(root, edits):
+    """Apply [{"path", "old", "new"}] to an exported tree. An empty "old" replaces or creates the whole file.
+    Raises ValueError when an edit does not apply exactly."""
+    for edit in edits:
+        target = _target(root, edit["path"], create=edit["old"] == "")
+        if edit["old"] == "":
+            if target.is_dir():
+                raise ValueError("%s is a directory" % edit["path"])
+            target.write_text(edit["new"])
+            continue
+        if not target.is_file():
+            raise ValueError("%s does not exist" % edit["path"])
+        text = target.read_text()
+        if text.count(edit["old"]) != 1:
+            raise ValueError("the old text must occur exactly once in " + edit["path"])
+        target.write_text(text.replace(edit["old"], edit["new"]))
+
+
+def _exit_code(repo, runner, sha, files, policy, timeout, scratch, edits=()):
     work = Path(tempfile.mkdtemp(prefix="accept-", dir=scratch))
     try:
         checkout = work / "tree"
         repo.export(sha, checkout)
+        apply_edits(checkout, edits)
         _overlay(checkout, files)
         code, _ = runner.run(policy["test_command"], cwd=checkout, timeout=timeout, network=False)
         return code
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+def fails_on_base(repo, runner, *, base_sha, tests, policy, timeout, scratch):
+    """None when the tests fail on the base commit, as acceptance tests for new work must."""
+    Path(scratch).mkdir(parents=True, exist_ok=True)
+    code = _exit_code(repo, runner, base_sha, tests, policy, timeout, scratch)
+    if code == 124:
+        return "acceptance tests timed out on the base commit"
+    if code == 0:
+        return "acceptance tests already pass on the base commit"
+    return None
+
+
+def check_tests(repo, runner, *, base_sha, hidden, policy, timeout, scratch):
+    """Before anyone implements the task: do the tests and the canary behave? None when they do, else why not.
+
+    The tests must fail on the base commit; pass once the tester's own reference solution is applied;
+    and the canary must fail against that same solution. This catches tests that fail only because they
+    are broken, and a canary that would reject a correct implementation.
+    """
+    tests = hidden["tests"]
+    reason = fails_on_base(repo, runner, base_sha=base_sha, tests=tests, policy=policy, timeout=timeout,
+                           scratch=scratch)
+    if reason:
+        return reason
+    args = (policy, timeout, scratch, hidden["reference"])
+    try:
+        code = _exit_code(repo, runner, base_sha, tests, *args)
+        if code == 124:
+            return "the tests timed out against the reference solution"
+        if code != 0:
+            return "the tests fail against your reference solution (exit %d): they are wrong or it is" % code
+        code = _exit_code(repo, runner, base_sha, {**tests, **hidden["canary"]}, *args)
+    except ValueError as exc:
+        return "the reference solution does not apply: %s" % exc
+    if code == 124:
+        return "the canary timed out against the reference solution"
+    if code == 0:
+        return "the canary still passes against your reference solution: it must fail"
+    return None
 
 
 def acceptance(repo, runner, *, base_sha, tree_sha, hidden, policy, timeout, scratch):
@@ -93,21 +161,21 @@ def acceptance(repo, runner, *, base_sha, tree_sha, hidden, policy, timeout, scr
     2. On the candidate they must pass.
     3. With one expected value changed (the canary) they must fail on the candidate: otherwise the
        candidate does not depend on what the tests expect (exit 0, patched assertions, copied answers).
-    No test output is returned, so it cannot leak what the tests expect.
+    No test output is returned, so it cannot leak what the tests expect. A failure names what the
+    tests check, in words, so the next attempt knows what to fix.
     """
-    Path(scratch).mkdir(parents=True, exist_ok=True)
     tests = hidden["tests"]
     args = (policy, timeout, scratch)
-    code = _exit_code(repo, runner, base_sha, tests, *args)
-    if code == 124:
-        return "acceptance tests timed out on the base commit"
-    if code == 0:
-        return "acceptance tests already pass on the base commit"
+    reason = fails_on_base(repo, runner, base_sha=base_sha, tests=tests, policy=policy, timeout=timeout,
+                           scratch=scratch)
+    if reason:
+        return reason
     code = _exit_code(repo, runner, tree_sha, tests, *args)
     if code == 124:
         return "acceptance tests timed out"
     if code != 0:
-        return "acceptance tests failed (exit %d)" % code
+        checks = "; ".join(hidden.get("behaviors") or [])
+        return "acceptance tests failed (exit %d)%s" % (code, "; they check: " + checks if checks else "")
     code = _exit_code(repo, runner, tree_sha, {**tests, **hidden["canary"]}, *args)
     if code == 124:
         return "canary timed out"

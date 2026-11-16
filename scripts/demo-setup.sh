@@ -54,10 +54,16 @@ paths = ["src/**"]
 max_tasks = 3
 max_attempts = 2
 
+[policy.acceptance]
+hidden_tests = true
+
 [adapter]
 kind = "claude"
 
 [planner]
+kind = "claude"
+
+[tester]
 kind = "claude"
 TOML
 echo "CONFIG: $demo/loopn.toml"

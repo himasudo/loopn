@@ -17,7 +17,8 @@ from .planner import MockPlanner
 from .adapters.claude import ClaudeAdapter
 from .planner import ClaudePlanner
 from .sandbox import BwrapRunner, PlainRunner
-from .store import Conflict, Store, fingerprint
+from .store import Conflict, Store, acceptance_settings, fingerprint
+from .tester import ClaudeTester, MockTester
 
 
 def load_config(path):
@@ -63,10 +64,21 @@ def build_pipeline(store, config):
             planner = ClaudePlanner(adapters["claude"])
         else:
             raise SystemExit("planner kind must be 'mock', or 'claude' with the claude adapter")
+    tester = None
+    if "tester" in config:
+        tester_kind = config["tester"].get("kind", "mock")
+        if tester_kind == "mock":
+            tester = MockTester(json.loads((config["base_dir"] / config["tester"].get("tests", "hidden.json")).read_text()))
+        elif tester_kind == "claude" and kind == "claude":
+            tester = ClaudeTester(adapters["claude"])
+        else:
+            raise SystemExit("tester kind must be 'mock', or 'claude' with the claude adapter")
+    if acceptance_settings(config["policy"])["hidden_tests"] and tester is None:
+        raise SystemExit("policy.acceptance.hidden_tests is on, so the config needs a [tester] table")
     token = lambda: os.environ.get(token_env, "")
     return Pipeline(store, config["home"], adapters=adapters, github=GitHub(api, token), git_token=token,
                     merge_github=GitHub(api, lambda: os.environ.get(merge_env, "")),
-                    planner=planner, runner=runner, poll=int(config.get("poll_seconds", 15)))
+                    planner=planner, tester=tester, runner=runner, poll=int(config.get("poll_seconds", 15)))
 
 
 def _project_id(store, config):

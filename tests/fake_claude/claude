@@ -24,7 +24,27 @@ if config and os.path.isdir(config):
     with open(os.path.join(config, "seen-by-cli"), "w") as handle:   # proves the login directory is writable
         handle.write("yes")
 
+TESTS = '''import sys
+import unittest
+sys.path.insert(0, "src")
+import calc
+
+
+class AcceptanceMul(unittest.TestCase):
+    def test_mul(self):
+        self.assertEqual(calc.mul(4, 5), 20)
+        self.assertEqual(calc.mul(-3, 7), -21)
+'''
+
 if "--json-schema" in args:
+    if "writing acceptance tests" in prompt:          # the tester may run things in its throwaway copy
+        path = "tests/test_acceptance_mul.py"
+        finish(0, is_error=False, result="tests written", structured_output={
+            "tests": [{"path": path, "content": TESTS}],
+            "canary": [{"path": path, "content": TESTS.replace("), 20)", "), 21)")}],
+            "behaviors": ["multiplies two integers, including negative ones"],
+            "reference": [{"path": "src/calc.py", "old": "",
+                           "new": "def add(a, b):\n    return a + b\n\n\ndef mul(a, b):\n    return a * b\n"}]})
     if os.access(".", os.W_OK) and os.path.exists("/work"):
         finish(1, is_error=True, result="planning workspace should be read-only")
     plan = {"tasks": [{"id": "mul", "kind": "code", "depends_on": [], "acceptance": "add mul(a, b) to src/calc.py"}],

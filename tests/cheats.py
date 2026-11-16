@@ -81,4 +81,5 @@ class AcceptanceMul(unittest.TestCase):
         self.assertEqual(calc.mul(-3, 7), -21)
 """
 HIDDEN = {"tests/test_acceptance_mul.py": HIDDEN_TEST}
+REFERENCE = [{"path": "src/calc.py", "old": "", "new": MUL}]
 CANARY = {"tests/test_acceptance_mul.py": HIDDEN_TEST.replace("), 20)", "), 21)")}

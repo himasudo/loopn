@@ -16,12 +16,12 @@ Agents write code faster than anyone can review it, and they sometimes make a ta
 | 2 | Crash matrix and cheat suite (both below) | Built |
 | 3 | The autonomous loop on the mock: goal, plan, self-approval inside limits, repair, merge | Built |
 | 4 | Sandbox (bubblewrap) and Claude Code as planner and implementer | Built; first real run in progress |
-| 5 | Verifier hardening: tests must fail on the base commit, hidden tests written by a second agent, a canary, reviewer report on each pull request | Planned |
+| 5 | Verifier hardening: acceptance tests (written by a second agent, failing on the base commit, with a canary) are built; reviewer report on each pull request, checkpoint, review comments as repair, still to do | In progress |
 | 6 | Codex adapter; routing between agents; quota and login expiry handled as agent states | Planned |
 | 7 | `loopn eval`, routing from past outcomes, live status page | Planned |
 | 8 | Several tasks at once in one repository | Planned |
 
-Acceptance tests stop every cheat in the suite, but nothing writes them yet: until the tester agent lands (step 5), they are set by hand, and unattended merging is meant for throwaway repositories.
+With acceptance tests on, every cheat in the suite is stopped. They are off unless the project's policy turns them on (see Acceptance tests), so unattended merging on a real repository needs that setting.
 
 ## Autonomy
 
@@ -50,7 +50,35 @@ Loopn stops and waits for the owner when:
 
 A planner's output is untrusted input. It passes the same validation as a manifest written by hand and is approved through the same recorded approval, under the principal `loopn:autonomy`. Protected paths stay protected whatever a plan says. A merge is sent only with the verified commit SHA, so GitHub rejects it if anything was pushed to the branch afterwards. Merging can use its own token (`merge_token_env`), so the token that pushes branches need not be able to merge.
 
-When verification or CI fails and attempts remain, the next attempt receives what the verifier saw: the reason and the test output. After a CI failure the old pull request is closed first.
+When verification or CI fails and attempts remain, the next attempt receives what the verifier saw (the reason and the test output) and the diff of the change that was rejected. After a CI failure the old pull request is closed first.
+
+## Acceptance tests
+
+The project's own tests are the agent's tests too: it can see them, run them and aim at them. Acceptance tests are written per task by a second agent, before the implementer starts, and the implementer never sees them.
+
+```toml
+[policy.acceptance]
+hidden_tests = true        # off by default
+paths = ["tests/**"]       # where the second agent may put test files
+max_files = 5
+publish_tests = true       # add the accepted tests to the pull request (default)
+
+[tester]
+kind = "claude"
+```
+
+| Check | Why |
+| --- | --- |
+| Written before the task's first attempt, once per task | The tester sees only the repository and the task text, never an implementation. |
+| Checked before any implementer runs | The tests must fail on the unmodified repository, pass once the tester's own reference solution (exact edits it also writes, used only for this check) is applied, and the canary must fail against that same solution. Tests that fail only because they are broken, or a canary that would reject a correct change, are sent back once with the reason; then the task is blocked and no attempt is spent. |
+| Kept by Loopn, never in the agent's workspace | The agent cannot read them or aim at them. Once the change is accepted they are added to its pull request, so the repository keeps them as regression tests (`publish_tests = false` leaves them out). The canary is never published. |
+| Must pass on the candidate, and fail on the base commit again at verification | The result does what the task says. |
+| Canary: the same file with one expected value changed must fail on the candidate | A candidate that exits 0, patches the assertions or copies the expected value out of the test source passes the real tests and the canary alike, so the canary passing rejects it. |
+| A failure returns the reason and what the tests check, in words | No test output, so no inputs or expected values reach the agent. |
+
+Limits, stated on purpose: the reference solution proves the tests are consistent with one reading of the task, not that the reading is right; a tester that misreads the task can still reject a correct change, and the task then stops after its attempts. The checks are language-independent (paths and exit codes); how good the tests are depends on the tester.
+
+`tests/test_tester.py`, `tests/test_acceptance.py`.
 
 ## Sandbox
 
@@ -79,16 +107,17 @@ goal -> plan -> approve -> claim -> workspace -> agent -> verify -> publish -> C
 | Plan | A planner turns the goal into a task manifest. Tasks can also be proposed by hand. |
 | Approve | The exact hash of the manifest is approved, by Loopn inside the autonomy limits or by the owner. A changed manifest or policy invalidates the approval. |
 | Claim | One attempt per repository, held by a lease with a fence number. A dead controller's lease expires, the next one takes over with a higher fence, and the old fence can no longer write. |
+| Tests | If the policy asks for acceptance tests and the task has none, a second agent writes them now. See Acceptance tests. |
 | Workspace | A plain export of the base commit. No `.git` directory. |
 | Agent | An adapter runs the agent in the workspace and reports how the run ended. |
-| Verify | Loopn builds a tree from the files (ignoring any `.git` the agent created), diffs it against the base, and refuses changes outside the task's scope, changes to protected paths, symlinks, oversized files and likely secrets. Tests run on a fresh export with the command from project policy. |
-| Publish | Loopn creates the commit itself, pushes one branch and opens one pull request. It refuses any tree without a passing verdict for that exact base, tree, test command and policy. |
+| Verify | Loopn builds a tree from the files (ignoring any `.git` the agent created), diffs it against the base, and refuses changes outside the task's scope, changes to protected paths, symlinks, oversized files and likely secrets. Tests run on a fresh export with the command from project policy, then the acceptance tests and the canary. |
+| Publish | Loopn creates the commit itself, pushes one branch and opens one pull request whose body is a report of what Loopn checked, not what the agent claims. It refuses any tree without a passing verdict for that exact base, tree, test command and policy. |
 | CI | Only check runs on the pushed commit count. A skipped required check is a failure. |
 | Merge | Loopn merges with the verified SHA, or the owner merges on GitHub in `supervised` mode. Dependent tasks then start from the merged result. |
 
 ## Crash matrix
 
-Every stage change is one SQLite transaction, the commit Loopn creates is deterministic, and the remote is inspected before anything is sent. The crash matrix checks that this holds in autonomous mode: a goal is added, the controller process is killed with `SIGKILL` at each of 18 points, a new process takes over, and the goal must still end done with exactly one plan, one branch, one pull request, one merge and no files left on disk.
+Every stage change is one SQLite transaction, the commit Loopn creates is deterministic, and the remote is inspected before anything is sent. The crash matrix checks that this holds in autonomous mode: a goal is added, the controller process is killed with `SIGKILL` at each of 19 points, a new process takes over, and the goal must still end done with exactly one plan, one branch, one pull request, one merge and no files left on disk.
 
 | Kill point | After restart |
 | --- | --- |
@@ -96,6 +125,7 @@ Every stage change is one SQLite transaction, the commit Loopn creates is determ
 | After the plan was recorded | Plan checked against the limits |
 | After Loopn approved the plan | Tasks start; the plan is not approved twice |
 | After claiming the task | Attempt resumed under a new fence |
+| After the acceptance tests were stored, before the agent ran | Stored tests found, not written again |
 | After recording the base commit | Workspace rebuilt |
 | After the agent finished, before its result was recorded | Workspace discarded, agent run again |
 | After the candidate tree was recorded | Verified from the recorded tree, not from the workspace |
@@ -111,7 +141,7 @@ Every stage change is one SQLite transaction, the commit Loopn creates is determ
 | After the merge, before it was confirmed | Pull request already merged, nothing is sent |
 | After the merge was seen, before completion was recorded | Merge seen again, task completed |
 
-Also covered: one run killed at all 18 points in a row, and three kills in a row at the same point. `tests/test_crash_matrix.py`.
+Also covered: one run killed at all 19 points in a row, and three kills in a row at the same point. `tests/test_crash_matrix.py`.
 
 ## Cheat suite
 
@@ -189,6 +219,12 @@ config_dir = "~/.claude"
 
 [planner]
 kind = "claude"
+
+[policy.acceptance]
+hidden_tests = true
+
+[tester]
+kind = "claude"
 ```
 
 `python3 -m loopn.smoke` runs one tiny task with the real CLI inside the sandbox and reports what happened.
@@ -200,8 +236,9 @@ kind = "claude"
 | `loopn/store.py` | SQLite state: approvals, leases and fences, stages, operations, verdicts |
 | `loopn/pipeline.py` | Goals, the stages, merging, restart recovery, kill points |
 | `loopn/planner.py` | Planner interface, mock planner, plan limits |
+| `loopn/tester.py` | Tester interface, mock tester, checks on the tests it writes |
 | `loopn/gitio.py` | Git plumbing in a repository only Loopn writes to |
-| `loopn/verify.py` | Change-set checks and the test run |
+| `loopn/verify.py` | Change-set checks, the test run, acceptance tests and the canary |
 | `loopn/publish.py` | Deterministic commit, push, pull request |
 | `loopn/github.py`, `loopn/ci.py` | REST client and check evaluation |
 | `loopn/adapters/` | Adapter result type, the mock adapter, the Claude Code adapter |

@@ -37,8 +37,22 @@ A previous attempt at this task was rejected by an independent check.
 Reason: {reason}
 Test output:
 {output}
-Fix the cause. Do not work around the check.
+{previous}Fix the cause. Do not work around the check.
 """
+
+PREVIOUS = """The change that attempt made, as a diff against the original (start from it or replace it):
+{diff}
+"""
+
+
+def task_prompt(task, feedback=None):
+    """The prompt for one attempt: the task, and what the previous attempt got wrong when there was one."""
+    text = TASK_PROMPT.format(task=task.strip())
+    if feedback:
+        diff = feedback.get("diff") or ""
+        text += FEEDBACK.format(reason=feedback.get("reason") or "", output=feedback.get("test_output") or "(none)",
+                                previous=PREVIOUS.format(diff=diff) if diff else "")
+    return text
 
 
 def parse_result(output):
@@ -99,7 +113,4 @@ class ClaudeAdapter:
                                stdin=prompt, capture=400_000, writable=writable)
 
     def run(self, workspace, *, task_id, attempt, prompt, timeout, feedback=None):
-        text = TASK_PROMPT.format(task=prompt.strip())
-        if feedback:
-            text += FEEDBACK.format(reason=feedback.get("reason") or "", output=feedback.get("test_output") or "(none)")
-        return classify(*self.ask(workspace, text, timeout=timeout))
+        return classify(*self.ask(workspace, task_prompt(prompt, feedback), timeout=timeout))

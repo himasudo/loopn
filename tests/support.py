@@ -14,6 +14,7 @@ from loopn.fakegithub import FakeGitHub
 from loopn.github import GitHub
 from loopn.pipeline import Pipeline
 from loopn.planner import MockPlanner
+from loopn.tester import MockTester
 from loopn.sandbox import PlainRunner
 
 CALC = "def add(a, b):\n    return a + b\n"
@@ -69,6 +70,7 @@ class PipelineCase(unittest.TestCase):
     required_checks = ["ci"]
     autonomy = {"level": "supervised"}   # the owner approves and merges, unless a test class says otherwise
     plans = {}
+    hidden = None            # {task id: tester output, or a list of them} turns acceptance tests on
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="loopn-e2e-")
@@ -80,7 +82,8 @@ class PipelineCase(unittest.TestCase):
         self.store = Store(self.home / "loopn.sqlite", clock=lambda: self.now[0])
         self.policy = {"remote": str(self.remote), "base": "main", "test_command": TEST_COMMAND,
                        "protected": [".github/**", "tests/**"], "required_checks": self.required_checks,
-                       "autonomy": self.autonomy}
+                       "autonomy": self.autonomy,
+                       "acceptance": {"hidden_tests": True} if self.hidden is not None else {}}
         self.project = self.store.project("Calc", "acme/calc", self.policy)
         self.revision = 0
 
@@ -97,7 +100,9 @@ class PipelineCase(unittest.TestCase):
     def pipeline(self, script, owner="controller-a"):
         self.adapter = MockAdapter(script)
         self.planner = MockPlanner(self.plans)
+        self.tester = MockTester(self.hidden) if self.hidden is not None else None
         return Pipeline(self.store, self.home, adapters={"mock": self.adapter}, planner=self.planner,
+                        tester=self.tester,
                         github=GitHub(self.fake.url), runner=PlainRunner(), owner=owner, poll=0)
 
     def run_with_ci(self, pipeline, conclusion="success", rounds=20):
@@ -136,6 +141,7 @@ class CliCase(unittest.TestCase):
     """Drives the command line as separate processes against a fake GitHub in this process."""
     script = {"mul": [{"files": {"src/calc.py": MUL}}]}
     level = "supervised"
+    hidden = None            # {task id: {"tests", "canary", "behaviors"}} turns acceptance tests on
     goal_text = "add multiplication to the calculator"
 
     def setUp(self):
@@ -154,7 +160,10 @@ class CliCase(unittest.TestCase):
             '[policy.autonomy]', 'level = "%s"' % self.level,
             '[github]', 'api_url = "%s"' % self.fake.url,
             '[adapter]', 'kind = "mock"', 'script = "mock.json"',
-            '[planner]', 'kind = "mock"', 'plans = "plans.json"', '']))
+            '[planner]', 'kind = "mock"', 'plans = "plans.json"',
+            *(['[policy.acceptance]', 'hidden_tests = true', '[tester]', 'kind = "mock"', 'tests = "hidden.json"']
+              if self.hidden else []), '']))
+        (self.root / "hidden.json").write_text(json.dumps(self.hidden or {}))
         (self.root / "plans.json").write_text(json.dumps({self.goal_text: manifest()}))
         (self.root / "mock.json").write_text(json.dumps(self.script))
         (self.root / "manifest.json").write_text(json.dumps(manifest()))

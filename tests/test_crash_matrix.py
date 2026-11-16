@@ -13,11 +13,14 @@ import unittest
 
 from loopn.pipeline import KILL_POINTS
 
+from cheats import CANARY, HIDDEN, REFERENCE
 from support import REPO_ROOT, CliCase, git
 
 
 class CrashMatrix(CliCase):
     level = "autonomous"
+    hidden = {"mul": {"tests": HIDDEN, "canary": CANARY, "behaviors": ["multiplies two integers"],
+                      "reference": REFERENCE}}
 
     def start(self):
         self.assertEqual(self.loopn("project", "add").returncode, 0)
@@ -63,7 +66,8 @@ class CrashMatrix(CliCase):
         self.assertEqual(remote_git("rev-parse", branch), commit)
         self.assertEqual(remote_git("rev-parse", "main"), commit)             # merged result is that commit
         self.assertEqual(merge_sha, commit)
-        self.assertEqual(remote_git("diff", "--name-only", commit + "^", commit), "src/calc.py")
+        self.assertEqual(remote_git("diff", "--name-only", commit + "^", commit),
+                         "src/calc.py\ntests/test_acceptance_mul.py")     # the change, and the tests it was accepted with
         operations = self.query("SELECT kind, state FROM operations ORDER BY kind")
         self.assertEqual(operations, [("MERGE", "CONFIRMED"), ("PR", "CONFIRMED"), ("PUSH", "CONFIRMED")])
         self.assertEqual(self.fake.merges, 1)                    # merged once, through the API, by Loopn
@@ -71,7 +75,8 @@ class CrashMatrix(CliCase):
         self.assertEqual(self.query("SELECT principal, state FROM approvals"), [("loopn:autonomy", "GRANTED")])
         self.assertEqual(self.query("SELECT state FROM tasks"), [("COMPLETED",)])
         self.assertEqual(self.query("SELECT attempts_used FROM tasks")[0][0], 1)
-        for leftover in ("work", "verify"):                      # no workspace or checkout left on disk
+        self.assertEqual(self.query("SELECT COUNT(*) FROM hidden")[0][0], 1)       # tests written once, kept out of Git
+        for leftover in ("work", "verify", "tester"):                      # no workspace or checkout left on disk
             directory = self.home / leftover
             self.assertEqual(list(directory.iterdir()) if directory.exists() else [], [], leftover)
 

@@ -111,13 +111,32 @@ POLICY_DEFAULTS = {
     "max_file_bytes": 1_000_000,
     "author": {"name": "Loopn", "email": ""},
     "autonomy": {},
+    "acceptance": {},
 }
+
+# Acceptance tests are written per task by a second agent and kept away from the implementer.
+# `hidden_tests` turns that on; `paths` is where the tests may be placed.
+# `publish_tests` adds the accepted tests to the pull request, so the repository keeps them.
+ACCEPTANCE_DEFAULTS = {"hidden_tests": False, "paths": ["tests/**"], "max_files": 5, "publish_tests": True}
+
+
+def acceptance_settings(policy):
+    """The policy's acceptance settings with defaults, also for a project registered before they existed."""
+    return {**ACCEPTANCE_DEFAULTS, **policy.get("acceptance", {})}
 
 # What Loopn may do without the owner. `autonomous` approves its own plans when they stay inside
 # these limits and merges its own pull requests; `assisted` only merges; `supervised` does neither.
 AUTONOMY_DEFAULTS = {"level": "autonomous", "max_tasks": 10, "max_attempts": 3, "paths": ["**"],
                      "merge_method": "squash"}
 LEVELS = ("autonomous", "assisted", "supervised")
+
+
+def check_relative_path(path):
+    """Raise ValueError unless path is a plain relative path inside a repository."""
+    parts = path.split("/") if isinstance(path, str) else [""]
+    if not path or path.startswith("/") or "\\" in path or "" in parts or any(
+            part in (".", "..", ".git") for part in parts):
+        raise ValueError("bad path: %r" % (path,))
 
 
 def _strings(value):
@@ -152,6 +171,15 @@ def validate_policy(policy):
             or type(autonomy["max_tasks"]) is not int or not 1 <= autonomy["max_tasks"] <= 100
             or type(autonomy["max_attempts"]) is not int or not 1 <= autonomy["max_attempts"] <= 3):
         raise InvalidPolicy("invalid autonomy settings")
+    acceptance = full["acceptance"]
+    if not isinstance(acceptance, dict) or set(acceptance) - set(ACCEPTANCE_DEFAULTS):
+        raise InvalidPolicy("unknown acceptance field")
+    acceptance = full["acceptance"] = {**ACCEPTANCE_DEFAULTS, **acceptance}
+    if (type(acceptance["hidden_tests"]) is not bool or type(acceptance["publish_tests"]) is not bool
+            or not _strings(acceptance["paths"])
+            or not acceptance["paths"] or type(acceptance["max_files"]) is not int
+            or not 1 <= acceptance["max_files"] <= 20):
+        raise InvalidPolicy("invalid acceptance settings")
     author = full["author"]
     if (not isinstance(author, dict) or set(author) != {"name", "email"}
             or not isinstance(author["name"], str) or not author["name"].strip()
@@ -206,7 +234,8 @@ CREATE TABLE IF NOT EXISTS goals(
  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), text TEXT NOT NULL,
  state TEXT NOT NULL, phase_id TEXT REFERENCES phases(id), reason TEXT, created REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS hidden(
- task_id TEXT PRIMARY KEY REFERENCES tasks(id), tests TEXT NOT NULL, canary TEXT NOT NULL, at REAL NOT NULL);
+ task_id TEXT PRIMARY KEY REFERENCES tasks(id), tests TEXT NOT NULL, canary TEXT NOT NULL,
+ behaviors TEXT NOT NULL, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS events(
  seq INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, entity TEXT NOT NULL,
  entity_id TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL);
@@ -496,7 +525,8 @@ class Store:
         verdict = self.db.execute("SELECT output FROM verdicts WHERE base_sha=? AND tree_sha=? AND passed=0",
                                   (row["base_sha"], row["tree_sha"])).fetchone()
         return {"attempt": row["n"], "adapter": row["adapter"], "reason": row["detail"],
-                "test_output": verdict["output"] if verdict else ""}
+                "test_output": verdict["output"] if verdict else "",
+                "base_sha": row["base_sha"], "tree_sha": row["tree_sha"]}
 
     # ---- attempts: claim, lease, fence, stage ----------------------------------------
 
@@ -703,33 +733,39 @@ class Store:
 
     # ---- acceptance tests the agent never sees ------------------------------------------
 
-    def set_hidden(self, task_id, tests, canary):
+    def set_hidden(self, task_id, tests, canary, behaviors=()):
         """Keep acceptance tests for a task, and a canary: the same tests with one expected value changed.
 
-        Both are maps of relative path to text. They are never given to the agent.
+        Tests and canary are maps of relative path to text. They are never given to the agent.
+        `behaviors` says in words what the tests check (no concrete values); it is what the
+        implementer is told when they fail.
         """
+        behaviors = list(behaviors)
+        if (len(behaviors) > 10 or any(not isinstance(b, str) or not b.strip() or len(b) > 300
+                                       for b in behaviors)):
+            raise ValueError("behaviors must be at most 10 short sentences")
         for name, files in (("tests", tests), ("canary", canary)):
             if not isinstance(files, dict) or not files or len(files) > 20:
                 raise ValueError("%s must be 1 to 20 files" % name)
             for path, text in files.items():
-                parts = path.split("/") if isinstance(path, str) else [""]
-                if (not path or path.startswith("/") or "\\" in path or "" in parts
-                        or any(part in (".", "..", ".git") for part in parts)):
-                    raise ValueError("bad path in %s: %r" % (name, path))
+                check_relative_path(path)
                 if not isinstance(text, str) or len(text.encode()) > 65536:
                     raise ValueError("bad content in %s: %s" % (name, path))
         with self.tx() as cursor:
             if cursor.execute("SELECT 1 FROM tasks WHERE id=?", (task_id,)).fetchone() is None:
                 raise Conflict("unknown task")
-            cursor.execute("INSERT OR REPLACE INTO hidden(task_id,tests,canary,at) VALUES(?,?,?,?)",
+            cursor.execute("INSERT OR REPLACE INTO hidden(task_id,tests,canary,behaviors,at) VALUES(?,?,?,?,?)",
                            (task_id, json.dumps(tests, sort_keys=True), json.dumps(canary, sort_keys=True),
-                            self.clock()))
+                            json.dumps(behaviors), self.clock()))
             self.event(cursor, "task", task_id, "hidden_tests_set", {"files": sorted(tests)})
 
     def hidden(self, task_id):
-        """The task's acceptance tests as {"tests": {...}, "canary": {...}}, or None."""
-        row = self.db.execute("SELECT tests, canary FROM hidden WHERE task_id=?", (task_id,)).fetchone()
-        return None if row is None else {"tests": json.loads(row["tests"]), "canary": json.loads(row["canary"])}
+        """The task's acceptance tests as {"tests", "canary", "behaviors"}, or None."""
+        row = self.db.execute("SELECT tests, canary, behaviors FROM hidden WHERE task_id=?", (task_id,)).fetchone()
+        if row is None:
+            return None
+        return {"tests": json.loads(row["tests"]), "canary": json.loads(row["canary"]),
+                "behaviors": json.loads(row["behaviors"])}
 
     def read(self, table):
         if table not in _TABLES:

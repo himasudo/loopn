@@ -157,6 +157,19 @@ class Repo:
                 self.git("read-tree", "--empty", env=index)
             return self.git("write-tree", env=index).decode().strip()
 
+    def with_files(self, tree, files):
+        """A tree like `tree` with these files (path -> text) added or replaced. Nothing is read from disk."""
+        lines = []
+        for rel, text in sorted(files.items()):
+            sha = self.git("hash-object", "-w", "--no-filters", "--stdin", data=text.encode("utf-8")).decode().strip()
+            lines.append("100644 %s\t%s" % (sha, rel))
+        with tempfile.TemporaryDirectory() as tmp:
+            index = {"GIT_INDEX_FILE": os.path.join(tmp, "index")}
+            self.git("read-tree", tree, env=index)
+            self.git("update-index", "--add", "--replace", "--index-info",
+                     data=("\n".join(lines) + "\n").encode("utf-8"), env=index)
+            return self.git("write-tree", env=index).decode().strip()
+
     def tree_of(self, commit):
         return self.text("rev-parse", "--verify", commit + "^{tree}")
 
@@ -165,6 +178,12 @@ class Repo:
         out = self.git("diff-tree", "-r", "--no-renames", "--name-status", "-z", base, tree)
         parts = out.decode("utf-8", "surrogateescape").split("\0")
         return [(parts[i], parts[i + 1]) for i in range(0, len(parts) - 1, 2)]
+
+    def diff(self, base, tree, limit=30_000):
+        """Unified diff between two trees, cut at `limit` characters."""
+        text = self.git("diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", base, tree)
+        text = text.decode("utf-8", "replace")
+        return text if len(text) <= limit else text[:limit] + "\n[diff cut]\n"
 
     def entries(self, tree):
         """{path: (mode, sha, size)} for every blob in a tree."""

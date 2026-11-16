@@ -27,26 +27,27 @@ from .github import GitHubError
 from .gitio import Repo, UnsafeWorkspace
 from .planner import check_plan
 from .publish import crash_point, publish
-from .store import AUTONOMY_PRINCIPAL, Cancelled, Conflict, InvalidManifest, StaleFence
-from .verify import command_hash, verify
+from .store import AUTONOMY_PRINCIPAL, Cancelled, Conflict, InvalidManifest, StaleFence, acceptance_settings
+from .tester import check_hidden
+from .verify import check_tests, command_hash, verify
 
 IDLE, PROGRESS, WAITING = "idle", "progress", "waiting"
 
 # Every place the tests can kill the controller. tests/test_crash_matrix.py kills at each one.
 KILL_POINTS = (
     "after_plan", "after_plan_recorded", "after_plan_approved",
-    "after_claim", "after_workspace", "after_agent", "after_freeze", "after_tests", "after_verify",
+    "after_claim", "after_tests_written", "after_workspace", "after_agent", "after_freeze", "after_tests", "after_verify",
     "publish.after_push_intent", "publish.after_push", "publish.after_pr_intent", "publish.after_pr",
     "after_publish", "after_ci_green", "merge.after_intent", "merge.after_merge", "before_complete",
 )
 
 
 class Pipeline:
-    def __init__(self, store, home, *, adapters, github, runner, planner=None, merge_github=None,
+    def __init__(self, store, home, *, adapters, github, runner, planner=None, tester=None, merge_github=None,
                  git_token=None, owner=None, poll=15, route=None):
         self.store, self.home = store, Path(home)
         self.adapters, self.github, self.runner = adapters, github, runner
-        self.planner = planner
+        self.planner, self.tester = planner, tester
         self.merge_github = merge_github or github   # merging can use its own credential
         self.git_token = git_token                   # for fetch and push over HTTPS; never given to an agent
         self.owner = owner or "controller-%d" % os.getpid()
@@ -54,7 +55,7 @@ class Pipeline:
         self.route = route or (lambda ctx: next(iter(adapters)))
         # Nothing else runs in this home (the store lock guarantees it), so any
         # checkout found here was left by a controller that died.
-        for leftover in ("verify", "plan"):
+        for leftover in ("verify", "plan", "tester"):
             shutil.rmtree(self.home / leftover, ignore_errors=True)
 
     def repo(self, project_id):
@@ -171,6 +172,43 @@ class Pipeline:
         finally:
             shutil.rmtree(work, ignore_errors=True)
 
+    def _ensure_tests(self, ctx, repo, base, attempt_id):
+        """Write the task's acceptance tests once, before its first attempt does any work.
+
+        Returns None when the task has them or needs none, otherwise why it cannot go on. The tests
+        are kept in the store, never in the repository or any workspace an implementer can see.
+        """
+        store, policy = self.store, ctx["policy"]
+        settings = acceptance_settings(policy)
+        if not settings["hidden_tests"] or store.hidden(ctx["task_id"]) is not None:
+            return None
+        if self.tester is None:
+            return "the policy requires acceptance tests but no tester is configured"
+        work = self.home / "tester" / attempt_id
+        shutil.rmtree(work, ignore_errors=True)
+        work.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            repo.export(base, work)
+            existing = set(repo.entries(base))
+            refused = None
+            for _ in range(2):          # one retry, told why the first answer was refused
+                try:
+                    hidden = self.tester.write(ctx["local_id"], ctx["acceptance"], work, policy, refused)
+                    check_hidden(hidden, existing, settings)
+                    refused = check_tests(repo, self.runner, base_sha=base, hidden=hidden, policy=policy,
+                                          timeout=ctx["limits"]["runtime_seconds"], scratch=self.home / "verify")
+                except (ValueError, TypeError, KeyError) as exc:
+                    refused = "%s: %s" % (type(exc).__name__, exc)
+                if refused is None:
+                    break
+            else:
+                return "could not write usable acceptance tests: " + refused
+            store.set_hidden(ctx["task_id"], hidden["tests"], hidden["canary"], hidden["behaviors"])
+            crash_point("after_tests_written")
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        return None
+
     # ---- attempts -------------------------------------------------------------------------
 
     def _drive(self, attempt_id, fence):
@@ -181,6 +219,10 @@ class Pipeline:
 
             if stage == "CLAIMED":
                 base = repo.fetch(policy["remote"], policy["base"])
+                reason = self._ensure_tests(ctx, repo, base, attempt_id)
+                if reason:
+                    store.fail(attempt_id, fence, reason, consume=False, retry=False)
+                    return PROGRESS
                 store.advance(attempt_id, fence, "WORKSPACE", base_sha=base, adapter=self.route(ctx))
                 crash_point("after_workspace")
 
@@ -190,9 +232,11 @@ class Pipeline:
                 work.parent.mkdir(parents=True, exist_ok=True)
                 repo.export(ctx["base_sha"], work)
                 adapter = self.adapters[ctx["adapter"]]
+                feedback = store.last_failure(ctx["task_id"])
+                if feedback and feedback["base_sha"] and feedback["tree_sha"]:
+                    feedback["diff"] = repo.diff(feedback["base_sha"], feedback["tree_sha"])
                 result = adapter.run(work, task_id=ctx["local_id"], attempt=ctx["n"], prompt=ctx["acceptance"],
-                                     timeout=ctx["limits"]["runtime_seconds"],
-                                     feedback=store.last_failure(ctx["task_id"]))
+                                     timeout=ctx["limits"]["runtime_seconds"], feedback=feedback)
                 crash_point("after_agent")
                 if result.status in ADAPTER_UNAVAILABLE:
                     store.fail(attempt_id, fence, "adapter %s: %s" % (ctx["adapter"], result.status),
@@ -215,6 +259,10 @@ class Pipeline:
 
             elif stage == "FROZEN":
                 hidden = store.hidden(ctx["task_id"])
+                if hidden is None and acceptance_settings(policy)["hidden_tests"]:
+                    store.fail(attempt_id, fence, "acceptance tests are required but missing",
+                               consume=False, retry=False)
+                    return PROGRESS
                 passed, reason, output = verify(
                     repo, self.runner, hidden=hidden, base_sha=ctx["base_sha"], tree_sha=ctx["tree_sha"], scope=ctx["scope"],
                     policy=policy, timeout=ctx["limits"]["runtime_seconds"], scratch=self.home / "verify")

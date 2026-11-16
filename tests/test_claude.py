@@ -7,9 +7,10 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from loopn.adapters.claude import ClaudeAdapter, classify, parse_result
+from loopn.adapters.claude import ClaudeAdapter, classify, parse_result, task_prompt
 from loopn.gitio import Repo
 from loopn.planner import ClaudePlanner, check_plan
+from loopn.tester import ClaudeTester, check_hidden
 from loopn.sandbox import BwrapRunner, PlainRunner, SandboxUnavailable
 from loopn.store import validate_manifest, validate_policy
 
@@ -75,6 +76,14 @@ class Outcomes(AdapterCase):
             self.assertIsNone(check_plan(plan, policy))
         self.assertEqual(list(self.work.iterdir()), [])            # planning changed nothing
 
+    def test_tester_returns_tests_and_a_canary_and_changes_nothing(self):
+        policy = validate_policy({"remote": "r", "base": "main", "test_command": ["true"],
+                                  "acceptance": {"hidden_tests": True}})
+        hidden = ClaudeTester(self.adapter, timeout=30).write("mul", "add mul(a, b)", self.work, policy)
+        check_hidden(hidden, set(), policy["acceptance"])
+        self.assertEqual(list(hidden["tests"]), ["tests/test_acceptance_mul.py"])
+        self.assertEqual(list(self.work.iterdir()), [])
+
 
 class OutcomesInSandbox(Outcomes):
     sandboxed = True
@@ -82,6 +91,25 @@ class OutcomesInSandbox(Outcomes):
     def test_login_directory_is_the_only_host_state_the_cli_can_write(self):
         self.run_task("add mul")
         self.assertEqual((self.login / "seen-by-cli").read_text(), "yes")
+
+
+class Prompts(unittest.TestCase):
+    def test_a_first_attempt_gets_only_the_task(self):
+        text = task_prompt("add mul", None)
+        self.assertIn("add mul", text)
+        self.assertNotIn("rejected", text)
+
+    def test_a_repair_attempt_gets_the_reason_the_output_and_the_previous_change(self):
+        feedback = {"reason": "verification: tests failed (exit 1)", "test_output": "FAIL: test_add",
+                    "diff": "+def mul(a, b):\n+    return 0\n"}
+        text = task_prompt("add mul", feedback)
+        for part in ("tests failed (exit 1)", "FAIL: test_add", "diff against the original", "+    return 0"):
+            self.assertIn(part, text)
+
+    def test_a_repair_attempt_without_a_diff_says_nothing_about_one(self):
+        text = task_prompt("add mul", {"reason": "adapter crashed", "test_output": ""})
+        self.assertIn("adapter crashed", text)
+        self.assertNotIn("diff against the original", text)
 
 
 class Classification(unittest.TestCase):
@@ -137,6 +165,32 @@ class EndToEnd(PipelineCase):
         self.assertEqual(self.attempt()["adapter"], "claude")
         self.assertEqual(self.fake.merges, 1)
         self.assertIn("def mul", self.remote_git("show", "main:src/calc.py"))
+
+
+class AcceptanceEndToEnd(PipelineCase):
+    """The same goal, with acceptance tests on and the Claude tester (stand-in CLI) writing them."""
+    autonomy = {"level": "autonomous", "paths": ["src/**"]}
+    hidden = {}
+
+    def test_autonomous_goal_with_acceptance_tests_written_by_the_claude_tester(self):
+        login = self.root / "login"
+        login.mkdir()
+        pipeline = self.pipeline({})
+        adapter = ClaudeAdapter(SANDBOX or PlainRunner(), binary=STUB, config_dir=login,
+                                allow_unsandboxed=SANDBOX is None)
+        pipeline.adapters = {"claude": adapter}
+        pipeline.route = lambda ctx: "claude"
+        pipeline.planner = ClaudePlanner(adapter, timeout=30)
+        pipeline.tester = ClaudeTester(adapter, timeout=30)
+        if SANDBOX:
+            pipeline.runner = SANDBOX
+        self.store.add_goal(self.project, "add multiplication to the calculator")
+        self.assertEqual(self.run_with_ci(pipeline), "idle")
+        self.assertEqual(self.goal()["state"], "DONE")
+        self.assertEqual(self.store.hidden(self.task()["id"])["behaviors"],
+                         ["multiplies two integers, including negative ones"])
+        self.assertEqual(self.remote_git("show", "--name-only", "--format=", "main"),
+                         "src/calc.py\ntests/test_acceptance_mul.py")
 
 
 if __name__ == "__main__":

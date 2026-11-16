@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 import signal
 
-from .store import Conflict
+from .store import Conflict, acceptance_settings
 from .verify import command_hash
 
 
@@ -31,6 +31,28 @@ def marker(ctx):
     return "<!-- loopn:task=%s attempt=%d -->" % (ctx["task_id"], ctx["n"])
 
 
+def pull_body(ctx, policy, changes, hidden, previous, shipped=()):
+    """What Loopn itself checked, for the person reviewing the pull request. Nothing here comes from the agent."""
+    shown = ", ".join("`%s`" % path for _, path in changes[:10]) + (" and more" if len(changes) > 10 else "")
+    rows = [("Change", "%d file%s: %s" % (len(changes), "" if len(changes) == 1 else "s", shown)),
+            ("Scope", "inside `%s`; no protected path touched" % "`, `".join(ctx["scope"]["paths"])),
+            ("Symlinks, size, secrets", "none found"),
+            ("Project tests", "passed on a clean checkout: `%s`" % " ".join(policy["test_command"]))]
+    if hidden:
+        added = "; added to this pull request: " + ", ".join("`%s`" % path for path in sorted(shipped)) if shipped else ""
+        rows += [("Acceptance tests", "written before the agent started and never shown to it; "
+                                      "they fail on the base commit and pass on this change" + added),
+                 ("Canary", "the same tests with one expected value changed fail on this change, as they must")]
+    rows.append(("Attempt", "%d of %d" % (ctx["n"], ctx["limits"]["max_attempts"])))
+    lines = ["### Loopn verification", "", "| Check | Result |", "| --- | --- |"]
+    lines += ["| %s | %s |" % row for row in rows]
+    if hidden and hidden.get("behaviors"):
+        lines += ["", "The acceptance tests check:"] + ["- " + behavior for behavior in hidden["behaviors"]]
+    if previous:
+        lines += ["", "The previous attempt was rejected: %s" % " ".join(str(previous["reason"]).split())[:400]]
+    return "\n".join(lines)
+
+
 def publish(store, repo, github, attempt_id, fence):
     """Returns (commit_sha, branch, pr_number). Safe to call again after any interruption."""
     ctx = store.context(attempt_id)
@@ -39,6 +61,9 @@ def publish(store, repo, github, attempt_id, fence):
     if not store.passing_verdict(base_sha=base, tree_sha=tree, command_hash=command_hash(policy, hidden),
                                  policy_hash=ctx["policy_hash"]):
         raise PublishRefused("no passing verdict for this exact tree, base, test command and policy")
+    shipped = hidden["tests"] if hidden and acceptance_settings(policy)["publish_tests"] else {}
+    if shipped:     # the verdict covers this exact tree plus these tests: they ran together on the candidate
+        tree = repo.with_files(tree, shipped)
     title = "%s: %s" % (ctx["local_id"], ctx["acceptance"].strip().splitlines()[0][:72])
     author = policy["author"]
     commit = repo.commit(tree, base, title + "\n\n" + ctx["acceptance"].strip() + "\n",
@@ -64,8 +89,10 @@ def publish(store, repo, github, attempt_id, fence):
         crash_point("publish.after_pr_intent")
         existing = github.find_pr(ctx["repository"], branch)
         if existing is None:
-            body = "%s\n\nBase `%s`, tree `%s`. Tests passed on a clean checkout: `%s`.\n\n%s\n" % (
-                ctx["acceptance"].strip(), base[:12], tree[:12], " ".join(policy["test_command"]), marker(ctx))
+            previous = store.last_failure(ctx["task_id"]) if ctx["n"] > 1 else None
+            report = pull_body(ctx, policy, repo.changes(base, tree), hidden, previous, shipped)
+            body = "%s\n\n%s\n\nBase `%s`, tree `%s`.\n\n%s\n" % (
+                ctx["acceptance"].strip(), report, base[:12], tree[:12], marker(ctx))
             existing = github.create_pr(ctx["repository"], base=policy["base"], branch=branch,
                                         title=title, body=body)
             crash_point("publish.after_pr")
