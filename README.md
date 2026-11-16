@@ -18,7 +18,8 @@ Agents write code faster than anyone can review it, and they sometimes make a ta
 | 4 | Sandbox (bubblewrap) and Claude Code as planner and implementer | Built; first real run in progress |
 | 5 | Verifier hardening: acceptance tests (written by a second agent, failing on the base commit, with a canary) are built; reviewer report on each pull request, checkpoint, review comments as repair, still to do | In progress |
 | 6 | Codex adapter; routing between agents; quota and login expiry handled as agent states | Built and tested against stand-in CLIs; not yet run with a real Codex login |
-| 7 | `loopn eval`, routing from past outcomes, live status page | Planned |
+| 7 | Live status page and live agent view (`loopn serve`) | Built; run against stand-in CLIs and a real browser, not yet against a real agent |
+| 7 | `loopn eval`, routing from past outcomes | Planned |
 | 8 | Several tasks at once in one repository | Planned |
 
 With acceptance tests on, every cheat in the suite is stopped. They are off unless the project's policy turns them on (see Acceptance tests), so unattended merging on a real repository needs that setting.
@@ -120,6 +121,44 @@ agents = ["codex", "claude"]
 Limits, stated on purpose: a cooldown is a fixed length, not the reset time the provider names. Quota and login errors are recognized from the CLIs' output, so an error in words Loopn does not know is counted as a failed attempt, not as an unavailable agent. The Codex adapter has been run against a stand-in CLI and a captured failure of the real one, not yet with a signed-in Codex.
 
 `tests/test_agents.py`, `tests/test_codex.py`.
+
+## Live view
+
+`loopn serve` shows what Loopn is doing in a browser: goals and their plans, each task's stage on its way to a merged pull request, which agents are available, and what the agent is saying and doing right now.
+
+```bash
+python3 -m loopn.cli --config loopn.toml serve
+# loopn serve: http://127.0.0.1:8470/#token=...      open this address
+```
+
+Loopn runs on another machine? Forward the port and open the address on yours: `ssh -L 8470:127.0.0.1:8470 user@host`.
+
+| The page can | Notes |
+| --- | --- |
+| Show goals, plans, tasks, attempts and their pull requests | Refreshes every 1.5 s. Acceptance tests are counted, never shown. |
+| Show an agent's output as it happens | The planner, the tester and each attempt. It follows the newest run unless you pick one. |
+| Show whether a controller is running, and which agents are cooling down | A running `loopn run` notes itself every 3 s. A cooldown shows when the agent is back. |
+| Add a goal, cancel a task, approve or reject a plan | The same store calls the command line makes. An approval names the manifest hash on screen, so a plan that changed is refused. |
+
+How it is kept closed:
+
+| Rule | Why |
+| --- | --- |
+| Every request to `/api` needs the access token as a bearer token. The page itself holds no data | A new token is printed at startup. `LOOPN_SERVE_TOKEN` (16 characters or more) keeps one across restarts and is not printed. |
+| Listens on 127.0.0.1. Another address needs a token you chose, and the output says traffic is not encrypted | Use an SSH tunnel or a TLS proxy. The server speaks plain HTTP. |
+| The `Host` header must be localhost, an address, or a name from `--allow-host` | DNS rebinding cannot make a hostile page talk to it. |
+| No CORS headers, JSON bodies only, a strict Content-Security-Policy with a fresh nonce | A page on another origin cannot read or post, and nothing in the page can load or run anything else. |
+| Agent output and goal text are put on the page as text, never as markup | An agent that prints `<script>` is shown it, not run. |
+
+`[serve]` in `loopn.toml` sets `host`, `port`, `token_env` and `allow_hosts`.
+
+The output comes from the agents' own streams: Claude Code's `--output-format stream-json`, Codex's `--json`. The controller copies each line, as normalized events, to `<home>/live/` while the agent runs (at most 4000 events or 1.5 MB per run; the newest 60 files are kept). Nothing in the pipeline reads those files, so the view can be wrong or missing without a task being affected. `stream = false` on a Claude agent goes back to the plain JSON output.
+
+Only `loopn run` takes the store exclusively. `status`, `goal add`, `cancel`, `approve` and `serve` work while it runs, because each change they make is one transaction.
+
+Limits, stated on purpose: it shows what the CLI prints (messages, tool calls, results), not hidden reasoning, and Claude Code prints a message when it is complete, not word by word. "Controller running" means the process is up, not that it is making progress; the time since the agent's last output is shown beside a running attempt. The Claude `stream-json` reader follows the documented format and a stand-in CLI; `python3 -m loopn.smoke` prints what it makes of the real one. The server speaks HTTP/1.0 and polls; it is for one owner, not many users.
+
+`tests/test_live.py`, `tests/test_server.py`.
 
 ## Sandbox
 
@@ -269,7 +308,7 @@ agents = ["claude"]
 
 The single `[adapter]` table, with `kind = "claude"` in `[planner]` and `[tester]`, still works; it cannot be mixed with `[agents.*]`. For two agents see Agents and routing.
 
-`python3 -m loopn.smoke` runs one tiny task with the real CLI inside the sandbox and reports what happened.
+`python3 -m loopn.smoke` runs one tiny task with the real CLI inside the sandbox and reports what happened, including the events the live view made of it (`--no-stream` uses the plain JSON output).
 
 ## Layout
 
@@ -285,5 +324,7 @@ The single `[adapter]` table, with `kind = "claude"` in `[planner]` and `[tester
 | `loopn/publish.py` | Deterministic commit, push, pull request |
 | `loopn/github.py`, `loopn/ci.py` | REST client and check evaluation |
 | `loopn/adapters/` | Adapter result type, the mock adapter, the Claude Code and Codex adapters |
-| `loopn/sandbox.py` | bubblewrap runner, Landlock network rule, plain runner |
+| `loopn/sandbox.py` | bubblewrap runner, Landlock network rule, plain runner; streams output while a command runs |
+| `loopn/live.py` | Turns Claude Code and Codex output into events in per-run files; reads them back |
+| `loopn/server.py`, `loopn/page.html` | `loopn serve`: the status API and the page |
 | `loopn/fakegithub.py` | Fake GitHub server used by the tests |
