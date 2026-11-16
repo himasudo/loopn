@@ -236,6 +236,8 @@ CREATE TABLE IF NOT EXISTS goals(
 CREATE TABLE IF NOT EXISTS hidden(
  task_id TEXT PRIMARY KEY REFERENCES tasks(id), tests TEXT NOT NULL, canary TEXT NOT NULL,
  behaviors TEXT NOT NULL, at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS agent_health(
+ name TEXT PRIMARY KEY, status TEXT NOT NULL, until REAL NOT NULL, reason TEXT NOT NULL, since REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS events(
  seq INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, entity TEXT NOT NULL,
  entity_id TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL);
@@ -243,7 +245,8 @@ CREATE TABLE IF NOT EXISTS events(
 
 STAGES = ("CLAIMED", "WORKSPACE", "FROZEN", "VERIFIED", "PUBLISHED", "CI_GREEN")
 _ATTEMPT_FIELDS = {"adapter", "base_sha", "tree_sha", "commit_sha", "branch", "pr_number", "detail"}
-_TABLES = ("projects", "phases", "tasks", "approvals", "attempts", "operations", "verdicts", "goals", "hidden", "events")
+_TABLES = ("projects", "phases", "tasks", "approvals", "attempts", "operations", "verdicts", "goals", "hidden",
+           "agent_health", "events")
 GOAL_LIVE = ("QUEUED", "PLANNED", "NEEDS_OWNER", "RUNNING")
 AUTONOMY_PRINCIPAL = "loopn:autonomy"
 
@@ -607,14 +610,15 @@ class Store:
             self._held(cursor, attempt_id, fence)
             cursor.execute("UPDATE attempts SET lease_until=? WHERE id=?", (self.clock() + ttl, attempt_id))
 
-    def release(self, attempt_id, fence, *, retry_in=0):
-        """Give up the lease without ending the attempt (used while waiting on CI or merge).
+    def release(self, attempt_id, fence, *, retry_in=0, detail=None):
+        """Give up the lease without ending the attempt (used while waiting on CI, a merge or an agent).
 
-        The attempt becomes claimable again after retry_in seconds.
+        The attempt becomes claimable again after retry_in seconds. `detail` is what `status` shows meanwhile.
         """
         with self.tx() as cursor:
             self._held(cursor, attempt_id, fence)
-            cursor.execute("UPDATE attempts SET lease_until=? WHERE id=?", (self.clock() + retry_in, attempt_id))
+            cursor.execute("UPDATE attempts SET lease_until=?, detail=COALESCE(?, detail) WHERE id=?",
+                           (self.clock() + retry_in, detail, attempt_id))
 
     def _end(self, cursor, attempt, state, task_state, reason, merge_sha=None):
         cursor.execute("UPDATE attempts SET state=?,ended=?,detail=?,merge_sha=? WHERE id=?",
@@ -679,6 +683,44 @@ class Store:
         value["scope"], value["limits"] = manifest["scope"], manifest["limits"]
         value["policy"] = json.loads(value["policy"])
         return value
+
+    # ---- agents: which can be used right now ------------------------------------------------
+
+    def _agent_down(self, cursor, name, status, until, reason):
+        cursor.execute("""INSERT INTO agent_health(name,status,until,reason,since) VALUES(?,?,?,?,?)
+            ON CONFLICT(name) DO UPDATE SET status=excluded.status, until=excluded.until,
+                reason=excluded.reason, since=excluded.since""",
+                       (name, status, until, str(reason)[:300], self.clock()))
+        self.event(cursor, "agent", name, "unavailable", {"status": status, "until": until})
+
+    def agent_down(self, name, status, until, reason=""):
+        """Remember that an agent cannot be used until `until` (out of quota, or logged out)."""
+        with self.tx() as cursor:
+            self._agent_down(cursor, name, status, until, reason)
+
+    def agents_down(self):
+        """{name: {status, until, reason}} for the agents whose cooldown has not ended."""
+        rows = self.db.execute("SELECT * FROM agent_health WHERE until>?", (self.clock(),)).fetchall()
+        return {row["name"]: {"status": row["status"], "until": row["until"], "reason": row["reason"]} for row in rows}
+
+    def agent_unavailable(self, attempt_id, fence, name, status, until, reason=""):
+        """The agent running this attempt is out of quota or logged out.
+
+        In one transaction: remember that, and send the attempt back to be routed again. Nothing the
+        agent did is kept, and the attempt is not used up.
+        """
+        with self.tx() as cursor:
+            self._held(cursor, attempt_id, fence)
+            self._agent_down(cursor, name, status, until, reason)
+            cursor.execute("UPDATE attempts SET stage='CLAIMED', adapter=NULL, detail=?, lease_until=? WHERE id=?",
+                           ("%s is %s; choosing another agent" % (name, status), self.clock() + 120, attempt_id))
+            self.event(cursor, "attempt", attempt_id, "stage", {"stage": "CLAIMED", "agent_unavailable": name})
+
+    def task_adapters(self, task_id):
+        """The agents that already tried this task and failed, oldest first."""
+        rows = self.db.execute("""SELECT adapter FROM attempts WHERE task_id=? AND state='FAILED' AND adapter IS NOT NULL
+            ORDER BY started, rowid""", (task_id,)).fetchall()
+        return [row["adapter"] for row in rows]
 
     # ---- operations: durable record of external effects -----------------------------
 

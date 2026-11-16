@@ -7,8 +7,6 @@ limits the owner set once in project policy. Inside the limits and at the
 """
 from __future__ import annotations
 
-import json
-
 
 class MockPlanner:
     """Scripted planner for tests and demos: a mapping from goal text to a manifest."""
@@ -57,27 +55,21 @@ Constraints:
 """
 
 
-class ClaudePlanner:
-    """Plans with the Claude Code CLI in a read-only copy of the repository."""
-    name = "claude"
+class AgentPlanner:
+    """Plans with a coding agent's CLI, in a read-only copy of the repository."""
 
     def __init__(self, adapter, timeout=900):
         self.adapter, self.timeout = adapter, timeout
+        self.name = adapter.name
 
     def plan(self, goal, workspace, policy=None):
-        from .adapters.claude import parse_result
         limits = policy["autonomy"]
         prompt = PLAN_PROMPT.format(goal=goal, max_tasks=limits["max_tasks"], paths=", ".join(limits["paths"]),
                                     protected=", ".join(policy["protected"]), max_attempts=limits["max_attempts"])
-        code, output = self.adapter.ask(workspace, prompt, timeout=self.timeout, writable=False,
-                                        schema=MANIFEST_SCHEMA)
-        result = parse_result(output)
-        if code != 0 or result is None or result.get("is_error"):
-            raise ValueError("planner run failed: " + output.strip()[-200:])
-        plan = result.get("structured_output")
-        if plan is None:
-            plan = json.loads(str(result.get("result") or ""))
-        return plan
+        try:
+            return self.adapter.structured(workspace, prompt, MANIFEST_SCHEMA, timeout=self.timeout, writable=False)
+        except ValueError as exc:
+            raise ValueError("planner " + str(exc)) from None
 
 
 def _covered(pattern, allowed):

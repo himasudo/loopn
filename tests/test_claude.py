@@ -9,8 +9,8 @@ import unittest
 
 from loopn.adapters.claude import ClaudeAdapter, classify, parse_result, task_prompt
 from loopn.gitio import Repo
-from loopn.planner import ClaudePlanner, check_plan
-from loopn.tester import ClaudeTester, check_hidden
+from loopn.planner import AgentPlanner, check_plan
+from loopn.tester import AgentTester, check_hidden
 from loopn.sandbox import BwrapRunner, PlainRunner, SandboxUnavailable
 from loopn.store import validate_manifest, validate_policy
 
@@ -71,7 +71,7 @@ class Outcomes(AdapterCase):
         policy = validate_policy({"remote": "r", "base": "main", "test_command": ["true"],
                                   "autonomy": {"paths": ["src/**"]}})
         for goal in ("add multiplication", "add multiplication NO-STRUCTURED"):
-            plan = ClaudePlanner(self.adapter, timeout=30).plan(goal, self.work, policy=policy)
+            plan = AgentPlanner(self.adapter, timeout=30).plan(goal, self.work, policy=policy)
             validate_manifest(plan)
             self.assertIsNone(check_plan(plan, policy))
         self.assertEqual(list(self.work.iterdir()), [])            # planning changed nothing
@@ -79,7 +79,7 @@ class Outcomes(AdapterCase):
     def test_tester_returns_tests_and_a_canary_and_changes_nothing(self):
         policy = validate_policy({"remote": "r", "base": "main", "test_command": ["true"],
                                   "acceptance": {"hidden_tests": True}})
-        hidden = ClaudeTester(self.adapter, timeout=30).write("mul", "add mul(a, b)", self.work, policy)
+        hidden = AgentTester(self.adapter, timeout=30).write("mul", "add mul(a, b)", self.work, policy)
         check_hidden(hidden, set(), policy["acceptance"])
         self.assertEqual(list(hidden["tests"]), ["tests/test_acceptance_mul.py"])
         self.assertEqual(list(self.work.iterdir()), [])
@@ -156,7 +156,7 @@ class EndToEnd(PipelineCase):
                                 allow_unsandboxed=SANDBOX is None)
         pipeline.adapters = {"claude": adapter}
         pipeline.route = lambda ctx: "claude"
-        pipeline.planner = ClaudePlanner(adapter, timeout=30)
+        pipeline.planner = AgentPlanner(adapter, timeout=30)
         if SANDBOX:
             pipeline.runner = SANDBOX
         self.store.add_goal(self.project, "add multiplication to the calculator")
@@ -180,8 +180,8 @@ class AcceptanceEndToEnd(PipelineCase):
                                 allow_unsandboxed=SANDBOX is None)
         pipeline.adapters = {"claude": adapter}
         pipeline.route = lambda ctx: "claude"
-        pipeline.planner = ClaudePlanner(adapter, timeout=30)
-        pipeline.tester = ClaudeTester(adapter, timeout=30)
+        pipeline.planner = AgentPlanner(adapter, timeout=30)
+        pipeline.tester = AgentTester(adapter, timeout=30)
         if SANDBOX:
             pipeline.runner = SANDBOX
         self.store.add_goal(self.project, "add multiplication to the calculator")

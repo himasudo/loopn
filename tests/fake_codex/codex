@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""Stand-in for the Codex CLI in tests. Behaviour is chosen by keywords in the prompt on stdin.
+
+It checks the command line the way the real CLI would reject a wrong one, and prints the JSONL events the
+real `codex exec --json` prints (shapes taken from codex-cli 0.169.0), with noise around them.
+"""
+import json
+import os
+import sys
+import time
+
+args = sys.argv[1:]
+
+if args == ["--version"]:
+    print("codex-cli 0.0.0-test")
+    sys.exit(0)
+
+REQUIRED = {"exec", "--json", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config",
+            "--dangerously-bypass-approvals-and-sandbox"}
+if not REQUIRED <= set(args) or args[-1] != "-":
+    print("error: unexpected arguments: %s" % " ".join(args), file=sys.stderr)
+    sys.exit(2)
+
+prompt = sys.stdin.read()
+home = os.environ.get("CODEX_HOME", "")
+if home and os.path.isdir(home):
+    with open(os.path.join(home, "seen-by-cli"), "w") as handle:       # proves the login directory is writable
+        handle.write("yes")
+    with open(os.path.join(home, "argv.json"), "w") as handle:
+        json.dump(args, handle)
+
+
+def emit(event):
+    print(json.dumps(event), flush=True)
+
+
+def finish(code, text=None, error=None):
+    print("WARNING: some startup noise the adapter must ignore", file=sys.stderr)
+    emit({"type": "thread.started", "thread_id": "test"})
+    emit({"type": "turn.started"})
+    if error:
+        emit({"type": "error", "message": "Reconnecting... 1/5 (a transient error)"})
+        emit({"type": "turn.failed", "error": {"message": error}})
+    else:
+        emit({"type": "item.completed", "item": {"id": "item_0", "type": "agent_message", "text": "Looking at the repository."}})
+        emit({"type": "item.completed", "item": {"id": "item_1", "type": "command_execution", "command": "ls",
+                                                   "aggregated_output": "{not json", "exit_code": 0}})
+        emit({"type": "item.completed", "item": {"id": "item_2", "type": "agent_message", "text": text}})
+        emit({"type": "turn.completed", "usage": {"input_tokens": 1, "cached_input_tokens": 0, "output_tokens": 1}})
+    sys.exit(code)
+
+
+if home and os.path.exists(os.path.join(home, "OUT_OF_QUOTA")):          # a test switches the whole login off
+    finish(1, error="You've hit your usage limit. Upgrade to Pro or try again at 3:42 PM.")
+
+TESTS = '''import sys
+import unittest
+sys.path.insert(0, "src")
+import calc
+
+
+class AcceptanceMul(unittest.TestCase):
+    def test_mul(self):
+        self.assertEqual(calc.mul(4, 5), 20)
+        self.assertEqual(calc.mul(-3, 7), -21)
+'''
+
+if "--output-schema" in args:
+    schema_text = open(args[args.index("--output-schema") + 1]).read()
+    if "minItems" in schema_text or '"additionalProperties": false' not in schema_text:
+        print("error: schema the API would refuse", file=sys.stderr)
+        sys.exit(2)
+    if "writing acceptance tests" in prompt:          # the tester may run things in its throwaway copy
+        path = "tests/test_acceptance_mul.py"
+        finish(0, json.dumps({
+            "tests": [{"path": path, "content": TESTS}],
+            "canary": [{"path": path, "content": TESTS.replace("), 20)", "), 21)")}],
+            "behaviors": ["multiplies two integers, including negative ones"],
+            "reference": [{"path": "src/calc.py", "old": "",
+                           "new": "def add(a, b):\n    return a + b\n\n\ndef mul(a, b):\n    return a * b\n"}]}))
+    if os.access(".", os.W_OK) and os.path.exists("/work"):
+        finish(1, error="planning workspace should be read-only")
+    plan = {"tasks": [{"id": "mul", "kind": "code", "depends_on": [], "acceptance": "add mul(a, b) to src/calc.py"}],
+            "scope": {"paths": ["src/**"]}, "limits": {"max_attempts": 2, "runtime_seconds": 120}}
+    if "NO-JSON" in prompt:
+        finish(0, "I would plan one task: add mul.")
+    finish(0, json.dumps(plan))
+if "QUOTA" in prompt:
+    finish(1, error="You've hit your usage limit. Upgrade to Pro or try again at 3:42 PM.")
+if "LOGIN" in prompt:
+    finish(1, error="unexpected status 401 Unauthorized: Missing bearer or basic authentication in header")
+if "REFUSE" in prompt:
+    finish(1, error="stream disconnected before completion")
+if "CRASH" in prompt:
+    print("Segmentation fault", file=sys.stderr)
+    sys.exit(139)
+if "HANG" in prompt:
+    time.sleep(60)
+
+os.makedirs("src", exist_ok=True)
+body = "def add(a, b):\n    return a + b\n\n\ndef mul(a, b):\n    return a * b\n"
+if "rejected by an independent check" in prompt:
+    body += "# second attempt\n"
+with open("src/calc.py", "w") as handle:
+    handle.write(body)
+finish(0, "Added mul to src/calc.py. This mentions a rate limit only in passing.")

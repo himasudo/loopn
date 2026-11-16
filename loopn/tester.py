@@ -9,7 +9,7 @@ from __future__ import annotations
 from fnmatch import fnmatchcase
 import json
 
-from .store import check_relative_path
+from .store import acceptance_settings, check_relative_path
 from .verify import SECRET_PATTERNS
 
 
@@ -22,7 +22,7 @@ class MockTester:
         self.script = script
         self.calls = []
 
-    def write(self, task_id, acceptance, workspace, policy, feedback=None):
+    def write(self, task_id, acceptance, workspace, policy, feedback=None, avoid=None):
         self.calls.append((task_id, feedback))
         entry = self.script.get(task_id)
         if entry is None:
@@ -76,29 +76,23 @@ Rules:
 {feedback}"""
 
 
-class ClaudeTester:
-    """Writes tests with the Claude Code CLI in a throwaway copy of the repository, which it may run things in."""
-    name = "claude"
+class AgentTester:
+    """Writes tests with a coding agent's CLI in a throwaway copy of the repository, which it may run things in."""
 
     def __init__(self, adapter, timeout=900):
         self.adapter, self.timeout = adapter, timeout
+        self.name = adapter.name
 
-    def write(self, task_id, acceptance, workspace, policy, feedback=None):
-        from .adapters.claude import parse_result
-        from .store import acceptance_settings
+    def write(self, task_id, acceptance, workspace, policy, feedback=None, avoid=None):
         settings = acceptance_settings(policy)
         prompt = TEST_PROMPT.format(
             task=acceptance.strip(), command=" ".join(policy["test_command"]), paths=", ".join(settings["paths"]),
             max_files=settings["max_files"],
             feedback="\nYour previous answer was refused: %s\nFix that.\n" % feedback if feedback else "")
-        code, output = self.adapter.ask(workspace, prompt, timeout=self.timeout, writable=True,
-                                        schema=TESTER_SCHEMA)
-        result = parse_result(output)
-        if code != 0 or result is None or result.get("is_error"):
-            raise ValueError("tester run failed: " + output.strip()[-200:])
-        value = result.get("structured_output")
-        if value is None:
-            value = json.loads(str(result.get("result") or ""))
+        try:
+            value = self.adapter.structured(workspace, prompt, TESTER_SCHEMA, timeout=self.timeout, writable=True)
+        except ValueError as exc:
+            raise ValueError("tester " + str(exc)) from None
         return {"tests": _files(value.get("tests")), "canary": _files(value.get("canary")),
                 "behaviors": value.get("behaviors"), "reference": value.get("reference")}
 

@@ -15,7 +15,7 @@ AUTH_EXPIRED = "auth_expired"
 QUOTA_EXHAUSTED = "quota_exhausted"
 STATUSES = (OK, FAILED, TIMEOUT, CRASHED, AUTH_EXPIRED, QUOTA_EXHAUSTED)
 
-# The adapter itself is unavailable; the task did nothing wrong and keeps its attempt.
+# The agent itself is unavailable (out of quota, or logged out); the task did nothing wrong.
 ADAPTER_UNAVAILABLE = (AUTH_EXPIRED, QUOTA_EXHAUSTED)
 
 
@@ -27,3 +27,11 @@ class Result:
     def __post_init__(self):
         if self.status not in STATUSES:
             raise ValueError("unknown adapter status: " + self.status)
+
+
+class AdapterUnavailable(Exception):
+    """Raised by an agent that cannot be used for now. The request itself is not at fault."""
+
+    def __init__(self, status, detail=""):
+        super().__init__("%s: %s" % (status, detail) if detail else status)
+        self.status, self.detail = status, detail

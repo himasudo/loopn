@@ -23,6 +23,7 @@ import shutil
 
 from . import ci
 from .adapters.base import ADAPTER_UNAVAILABLE, OK
+from .agents import AgentsUnavailable, Fleet
 from .github import GitHubError
 from .gitio import Repo, UnsafeWorkspace
 from .planner import check_plan
@@ -44,7 +45,7 @@ KILL_POINTS = (
 
 class Pipeline:
     def __init__(self, store, home, *, adapters, github, runner, planner=None, tester=None, merge_github=None,
-                 git_token=None, owner=None, poll=15, route=None):
+                 git_token=None, owner=None, poll=15, route=None, fleet=None):
         self.store, self.home = store, Path(home)
         self.adapters, self.github, self.runner = adapters, github, runner
         self.planner, self.tester = planner, tester
@@ -52,7 +53,8 @@ class Pipeline:
         self.git_token = git_token                   # for fetch and push over HTTPS; never given to an agent
         self.owner = owner or "controller-%d" % os.getpid()
         self.poll = poll
-        self.route = route or (lambda ctx: next(iter(adapters)))
+        self.fleet = fleet or Fleet(store, adapters)   # which agent is usable now, and which one an attempt gets
+        self.route = route or self.fleet.route
         # Nothing else runs in this home (the store lock guarantees it), so any
         # checkout found here was left by a controller that died.
         for leftover in ("verify", "plan", "tester"):
@@ -122,9 +124,9 @@ class Pipeline:
             if state == "QUEUED":
                 if self.planner is None:
                     store.set_goal(goal["id"], "BLOCKED", "no planner is configured")
-                else:
-                    self._plan(goal)
-                changed = True
+                    changed = True
+                elif getattr(self.planner, "wait", lambda: None)() is None and self._plan(goal):
+                    changed = True              # otherwise every agent that can plan is down: the goal stays queued
             elif state in ("PLANNED", "NEEDS_OWNER"):
                 phase = goal["phase_state"]
                 if phase == "APPROVED":
@@ -154,6 +156,7 @@ class Pipeline:
         return changed
 
     def _plan(self, goal):
+        """Plan one goal. False when no agent could be used, so nothing changed and the goal stays queued."""
         store, policy = self.store, goal["policy"]
         repo = self.repo(goal["project_id"])
         work = self.home / "plan" / goal["id"]
@@ -165,14 +168,17 @@ class Pipeline:
                 manifest = self.planner.plan(goal["text"], work, policy=policy)
                 crash_point("after_plan")
                 store.plan_goal(goal["id"], manifest)
+            except AgentsUnavailable:
+                return False
             except (InvalidManifest, ValueError, TypeError, KeyError) as exc:
                 store.set_goal(goal["id"], "BLOCKED", "planner did not produce a usable plan: %s" % exc)
-                return
+                return True
             crash_point("after_plan_recorded")
         finally:
             shutil.rmtree(work, ignore_errors=True)
+        return True
 
-    def _ensure_tests(self, ctx, repo, base, attempt_id):
+    def _ensure_tests(self, ctx, repo, base, attempt_id, implementer=None):
         """Write the task's acceptance tests once, before its first attempt does any work.
 
         Returns None when the task has them or needs none, otherwise why it cannot go on. The tests
@@ -193,7 +199,8 @@ class Pipeline:
             refused = None
             for _ in range(2):          # one retry, told why the first answer was refused
                 try:
-                    hidden = self.tester.write(ctx["local_id"], ctx["acceptance"], work, policy, refused)
+                    hidden = self.tester.write(ctx["local_id"], ctx["acceptance"], work, policy, refused,
+                                               avoid=implementer)
                     check_hidden(hidden, existing, settings)
                     refused = check_tests(repo, self.runner, base_sha=base, hidden=hidden, policy=policy,
                                           timeout=ctx["limits"]["runtime_seconds"], scratch=self.home / "verify")
@@ -219,11 +226,18 @@ class Pipeline:
 
             if stage == "CLAIMED":
                 base = repo.fetch(policy["remote"], policy["base"])
-                reason = self._ensure_tests(ctx, repo, base, attempt_id)
+                try:
+                    name = self.route(ctx)
+                    reason = self._ensure_tests(ctx, repo, base, attempt_id, name)
+                except AgentsUnavailable as down:
+                    # Every agent that could do this is out of quota or logged out. Keep the attempt, look again
+                    # when the first is due back.
+                    store.release(attempt_id, fence, retry_in=down.seconds, detail="waiting: " + down.detail)
+                    return WAITING
                 if reason:
                     store.fail(attempt_id, fence, reason, consume=False, retry=False)
                     return PROGRESS
-                store.advance(attempt_id, fence, "WORKSPACE", base_sha=base, adapter=self.route(ctx))
+                store.advance(attempt_id, fence, "WORKSPACE", base_sha=base, adapter=name, detail=None)
                 crash_point("after_workspace")
 
             elif stage == "WORKSPACE":
@@ -239,10 +253,11 @@ class Pipeline:
                                      timeout=ctx["limits"]["runtime_seconds"], feedback=feedback)
                 crash_point("after_agent")
                 if result.status in ADAPTER_UNAVAILABLE:
-                    store.fail(attempt_id, fence, "adapter %s: %s" % (ctx["adapter"], result.status),
-                               consume=False, retry=False)
+                    # Not the task's fault: mark the agent down and route the same attempt again.
+                    store.agent_unavailable(attempt_id, fence, ctx["adapter"], result.status,
+                                            self.fleet.until(result.status), result.detail)
                     self._cleanup(attempt_id)
-                    return PROGRESS
+                    continue
                 if result.status != OK:
                     store.fail(attempt_id, fence, "agent %s %s" % (result.status, result.detail))
                     self._cleanup(attempt_id)

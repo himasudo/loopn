@@ -115,9 +115,14 @@ class Refusals(PipelineCase):
     def test_agent_reported_failure(self):
         self.refused({"mul": [{"status": "failed", "detail": "gave up"}]}, "agent failed gave up")
 
-    def test_adapter_quota_keeps_the_attempt(self):
-        self.refused({"mul": [{"status": "quota_exhausted"}]}, "quota_exhausted")
-        self.assertEqual(self.task()["attempts_used"], 0)
+    def test_an_agent_out_of_quota_makes_the_task_wait_instead_of_blocking_it(self):
+        self.approve()
+        self.assertEqual(self.pipeline({"mul": [{"status": "quota_exhausted"}]}).run(), WAITING)
+        attempt = self.attempt()
+        self.assertEqual((self.task()["state"], attempt["state"], attempt["stage"]), ("ACTIVE", "RUNNING", "CLAIMED"))
+        self.assertIn("waiting: no agent can implement: mock quota_exhausted", attempt["detail"])
+        self.assertEqual(list(self.store.agents_down()), ["mock"])
+        self.assertEqual((self.remote_branches(), self.fake.created()), (["main"], 0))
 
     def test_planted_git_directory_is_ignored(self):
         self.approve()

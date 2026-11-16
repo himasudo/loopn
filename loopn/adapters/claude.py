@@ -10,9 +10,11 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
+import tempfile
 
 from ..sandbox import HOME
-from .base import AUTH_EXPIRED, CRASHED, FAILED, OK, QUOTA_EXHAUSTED, TIMEOUT, Result
+from .base import (ADAPTER_UNAVAILABLE, AUTH_EXPIRED, CRASHED, FAILED, OK, QUOTA_EXHAUSTED, TIMEOUT,
+                   AdapterUnavailable, Result)
 
 _QUOTA = re.compile(r"usage limit|rate limit|quota|out of (credits|usage)|limit reached|credit balance|"
                     r"\b429\b|overloaded", re.I)
@@ -114,3 +116,32 @@ class ClaudeAdapter:
 
     def run(self, workspace, *, task_id, attempt, prompt, timeout, feedback=None):
         return classify(*self.ask(workspace, task_prompt(prompt, feedback), timeout=timeout))
+
+    def structured(self, workspace, prompt, schema, *, timeout, writable=True):
+        """One run that must answer with an object matching `schema` (planner and tester use this).
+
+        Raises AdapterUnavailable when the CLI is out of quota or logged out, ValueError for any other failure.
+        """
+        code, output = self.ask(workspace, prompt, timeout=timeout, writable=writable, schema=schema)
+        result = parse_result(output)
+        if code != 0 or result is None or result.get("is_error"):
+            outcome = classify(code, output)
+            if outcome.status in ADAPTER_UNAVAILABLE:
+                raise AdapterUnavailable(outcome.status, outcome.detail)
+            raise ValueError("run failed: " + output.strip()[-200:])
+        value = result.get("structured_output")
+        if value is None:
+            value = json.loads(str(result.get("result") or ""))
+        if not isinstance(value, dict):
+            raise ValueError("the answer is not a JSON object")
+        return value
+
+    def probe(self):
+        """(ok, detail): can the CLI start inside the sandbox? Costs no model call."""
+        with tempfile.TemporaryDirectory(prefix="loopn-probe-") as scratch:
+            try:
+                code, output = self.runner.run([self.binary, "--version"], cwd=scratch, timeout=30, capture=2000,
+                                               ro=[self.binary.parent], writable=False)
+            except OSError as exc:
+                return False, str(exc)
+        return code == 0, output.strip()[-200:]

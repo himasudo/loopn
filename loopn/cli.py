@@ -6,19 +6,21 @@ import getpass
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import time
 import tomllib
 
 from .adapters import MockAdapter
+from .adapters.claude import ClaudeAdapter
+from .adapters.codex import CodexAdapter
+from .agents import Fleet
 from .github import GitHub
 from .pipeline import Pipeline
 from .planner import MockPlanner
-from .adapters.claude import ClaudeAdapter
-from .planner import ClaudePlanner
 from .sandbox import BwrapRunner, PlainRunner
 from .store import Conflict, Store, acceptance_settings, fingerprint
-from .tester import ClaudeTester, MockTester
+from .tester import MockTester
 
 
 def load_config(path):
@@ -33,51 +35,102 @@ def load_config(path):
     return config
 
 
+KINDS = ("mock", "claude", "codex")
+
+
+def agent_tables(config):
+    """{name: table} from [agents.<name>] tables, or from the single [adapter] table (the older form)."""
+    if "agents" in config:
+        if "adapter" in config:
+            raise SystemExit("use [agents.<name>] tables or [adapter], not both")
+        tables = config["agents"]
+        if not tables or not all(isinstance(table, dict) for table in tables.values()):
+            raise SystemExit("[agents] needs one table per agent, such as [agents.claude]")
+    else:
+        adapter = config.get("adapter", {})
+        tables = {adapter.get("kind", "mock"): adapter}
+    for name, table in tables.items():
+        if table.get("kind", name) not in KINDS:
+            raise SystemExit("unknown agent kind: %s (use one of %s)" % (table.get("kind", name), ", ".join(KINDS)))
+    return tables
+
+
+def build_adapters(config, runner):
+    adapters = {}
+    for name, table in agent_tables(config).items():
+        kind = table.get("kind", name)
+        if kind == "mock":
+            script = json.loads((config["base_dir"] / table.get("script", "mock.json")).read_text())
+            adapters[name] = MockAdapter(script)
+        elif kind == "claude":
+            adapters[name] = ClaudeAdapter(runner, binary=table.get("binary", "~/.local/bin/claude"),
+                                           config_dir=table.get("config_dir", "~/.claude"), model=table.get("model"))
+        elif kind == "codex":
+            adapters[name] = CodexAdapter(runner, binary=table.get("binary") or shutil.which("codex") or "~/.local/bin/codex",
+                                          config_dir=table.get("config_dir", "~/.codex"), model=table.get("model"),
+                                          args=table.get("args", []))
+        else:
+            raise SystemExit("unknown agent kind: %s" % kind)
+    return adapters
+
+
 def build_pipeline(store, config):
-    adapter = config.get("adapter", {})
-    kind = adapter.get("kind", "mock")
+    tables = agent_tables(config)
+    real = any(table.get("kind", name) != "mock" for name, table in tables.items())
     # A real agent always runs in the sandbox. The mock needs none unless one is asked for.
-    sandbox = config.get("sandbox", {}).get("kind", "plain" if kind == "mock" else "bwrap")
-    if sandbox not in ("bwrap", "plain") or (kind != "mock" and sandbox != "bwrap"):
+    sandbox = config.get("sandbox", {}).get("kind", "bwrap" if real else "plain")
+    if sandbox not in ("bwrap", "plain") or (real and sandbox != "bwrap"):
         raise SystemExit("sandbox must be 'bwrap' for a real agent")
     runner = BwrapRunner() if sandbox == "bwrap" else PlainRunner()
-    if kind == "mock":
-        script = json.loads((config["base_dir"] / adapter.get("script", "mock.json")).read_text())
-        adapters = {"mock": MockAdapter(script)}
-    elif kind == "claude":
-        adapters = {"claude": ClaudeAdapter(runner, binary=adapter.get("binary", "~/.local/bin/claude"),
-                                            config_dir=adapter.get("config_dir", "~/.claude"),
-                                            model=adapter.get("model"))}
-    else:
-        raise SystemExit("unknown adapter kind: %s" % kind)
+    adapters = build_adapters(config, runner)
     github = config.get("github", {})
     api = github.get("api_url", "https://api.github.com")
     token_env = github.get("token_env", "GITHUB_TOKEN")
     # Merging can use its own token, so the token that pushes branches need not be able to merge.
     merge_env = github.get("merge_token_env", token_env)
-    planner = None
+    routing = config.get("routing", {})
+
+    def team(section):
+        """The agents a planner or tester may use, in order of preference."""
+        table = config[section]
+        kind = table.get("kind", "agent")
+        if "agents" in table:
+            return list(table["agents"])
+        if kind in adapters:                       # the older form: kind = "claude"
+            return [kind]
+        if kind == "agent":
+            return None                            # every agent, in routing order
+        raise SystemExit("%s kind must be 'mock', 'agent', or the name of an agent" % section)
+
+    planner = tester = None
+    planners = testers = None
     if "planner" in config:
-        planner_kind = config["planner"].get("kind", "mock")
-        if planner_kind == "mock":
+        if config["planner"].get("kind", "agent") == "mock":
             planner = MockPlanner(json.loads((config["base_dir"] / config["planner"].get("plans", "plans.json")).read_text()))
-        elif planner_kind == "claude" and kind == "claude":
-            planner = ClaudePlanner(adapters["claude"])
         else:
-            raise SystemExit("planner kind must be 'mock', or 'claude' with the claude adapter")
-    tester = None
+            planners = team("planner")
     if "tester" in config:
-        tester_kind = config["tester"].get("kind", "mock")
-        if tester_kind == "mock":
+        if config["tester"].get("kind", "agent") == "mock":
             tester = MockTester(json.loads((config["base_dir"] / config["tester"].get("tests", "hidden.json")).read_text()))
-        elif tester_kind == "claude" and kind == "claude":
-            tester = ClaudeTester(adapters["claude"])
         else:
-            raise SystemExit("tester kind must be 'mock', or 'claude' with the claude adapter")
+            testers = team("tester")
+    cooldowns = {status: routing[key] for status, key in (("quota_exhausted", "quota_cooldown_seconds"),
+                                                          ("auth_expired", "auth_cooldown_seconds")) if key in routing}
+    try:
+        fleet = Fleet(store, adapters, order=routing.get("order"), planners=planners, testers=testers,
+                      repair=routing.get("repair", "other"),
+                      independent_tests=routing.get("independent_tests", True), cooldowns=cooldowns)
+    except ValueError as exc:
+        raise SystemExit("routing: %s" % exc)
+    if "planner" in config and planner is None:
+        planner = fleet.planner()
+    if "tester" in config and tester is None:
+        tester = fleet.tester()
     if acceptance_settings(config["policy"])["hidden_tests"] and tester is None:
         raise SystemExit("policy.acceptance.hidden_tests is on, so the config needs a [tester] table")
     token = lambda: os.environ.get(token_env, "")
     return Pipeline(store, config["home"], adapters=adapters, github=GitHub(api, token), git_token=token,
-                    merge_github=GitHub(api, lambda: os.environ.get(merge_env, "")),
+                    merge_github=GitHub(api, lambda: os.environ.get(merge_env, "")), fleet=fleet,
                     planner=planner, tester=tester, runner=runner, poll=int(config.get("poll_seconds", 15)))
 
 
@@ -113,17 +166,19 @@ def cmd_approve(store, config, args):
 def _progress(store):
     goals = ["goal %s" % g["state"] for g in store.read("goals") if g["state"] != "DONE"]
     tasks = {t["id"]: t for t in store.read("tasks")}
-    running = ["%s %s%s" % (tasks[a["task_id"]]["local_id"], a["stage"], " pr#%s" % a["pr_number"] if a["pr_number"] else "")
+    running = ["%s %s%s%s" % (tasks[a["task_id"]]["local_id"], a["stage"], " pr#%s" % a["pr_number"] if a["pr_number"] else "",
+                              " (waiting for an agent)" if (a["detail"] or "").startswith("waiting") else "")
                for a in store.read("attempts") if a["state"] == "RUNNING"]
     done = sum(1 for t in tasks.values() if t["state"] == "COMPLETED")
     return "; ".join(goals + running + ["%d/%d tasks merged" % (done, len(tasks))])
 
 
 def _pending(store):
-    """(work is left, some of it is waiting on GitHub)."""
+    """(work is left, some of it is waiting on GitHub or on an agent)."""
     attempts = [a for a in store.read("attempts") if a["state"] == "RUNNING"]
     goals = [g for g in store.read("goals") if g["state"] in ("QUEUED", "PLANNED", "RUNNING")]
-    return bool(attempts or goals), any(a["stage"] in ("PUBLISHED", "CI_GREEN") for a in attempts)
+    waiting = any(a["stage"] in ("PUBLISHED", "CI_GREEN") or (a["detail"] or "").startswith("waiting") for a in attempts)
+    return bool(attempts or goals), waiting or (bool(store.agents_down()) and any(g["state"] == "QUEUED" for g in goals))
 
 
 def cmd_run(store, config, args):
@@ -157,7 +212,13 @@ def cmd_goal_add(store, config, args):
     print(store.add_goal(_project_id(store, config), args.text))
 
 
+def _cooldown(store, info):
+    return "%s, back in %d min" % (info["status"], max(1, round((info["until"] - store.clock()) / 60)))
+
+
 def cmd_status(store, config, args):
+    for name, info in store.agents_down().items():
+        print("agent %-10s unavailable: %s" % (name, _cooldown(store, info)))
     for goal in store.read("goals"):
         print("goal  %-12s %s%s" % (goal["state"], goal["text"][:60],
                                     "  [%s]" % goal["reason"] if goal["reason"] else ""))
@@ -198,6 +259,20 @@ def cmd_tests(store, config, args):
     raise SystemExit("no such task")
 
 
+def cmd_agents(store, config, args):
+    """Say whether each configured agent starts inside the sandbox, and which are cooling down. No model call."""
+    pipeline = build_pipeline(store, config)
+    down = store.agents_down()
+    for name, adapter in pipeline.adapters.items():
+        if hasattr(adapter, "probe"):
+            ok, detail = adapter.probe()
+            print("%-10s %s: %s" % (name, "starts in the sandbox" if ok else "CANNOT START in the sandbox", detail))
+        else:
+            print("%-10s scripted" % name)
+        if name in down:
+            print("%-10s unavailable: %s" % (name, _cooldown(store, down[name])))
+
+
 def cmd_cancel(store, config, args):
     for task in store.read("tasks"):
         if task["local_id"] == args.task and task["state"] not in ("COMPLETED", "CANCELLED"):
@@ -229,6 +304,7 @@ def main(argv=None):
     run.add_argument("--follow", action="store_true", help="print a line whenever something changes")
     run.set_defaults(func=cmd_run)
     sub.add_parser("status").set_defaults(func=cmd_status)
+    sub.add_parser("agents", help="check that each configured agent starts in the sandbox; show cooldowns").set_defaults(func=cmd_agents)
     tests = sub.add_parser("tests", help="print a task's stored acceptance tests")
     tests.add_argument("task")
     tests.set_defaults(func=cmd_tests)
