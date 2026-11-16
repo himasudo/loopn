@@ -1,6 +1,7 @@
 """The command line, driven as separate processes."""
 import unittest
 
+from cheats import CANARY, HIDDEN, REFERENCE
 from support import CliCase
 
 
@@ -29,6 +30,23 @@ class CommandLine(CliCase):
         self.assertEqual(self.loopn("cancel", "mul").stdout.strip(), "STOPPING")
         self.loopn("run", "--once")
         self.assertIn("CANCELLED", self.loopn("status").stdout)
+
+
+class CommandLineWithAcceptanceTests(CliCase):
+    hidden = {"mul": {"tests": HIDDEN, "canary": CANARY, "behaviors": ["multiplies two integers"],
+                      "reference": REFERENCE}}
+
+    def test_status_and_tests_show_what_was_written_and_what_happened(self):
+        self.approve()
+        self.assertEqual(self.loopn("run", "--once").stdout.strip(), "waiting")
+        status = self.loopn("status").stdout
+        self.assertIn("acceptance tests: 1 file, written before the first attempt", status)
+        self.assertIn("attempt 1  RUNNING", status)
+        shown = self.loopn("tests", "mul").stdout
+        for text in ("multiplies two integers", "--- tests/test_acceptance_mul.py", "calc.mul(4, 5), 20",
+                     "canary of tests/test_acceptance_mul.py", "calc.mul(4, 5), 21"):
+            self.assertIn(text, shown)
+        self.assertNotEqual(self.loopn("tests", "nothing").returncode, 0)
 
 
 if __name__ == "__main__":

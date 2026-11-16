@@ -78,7 +78,7 @@ kind = "claude"
 
 Limits, stated on purpose: the reference solution proves the tests are consistent with one reading of the task, not that the reading is right; a tester that misreads the task can still reject a correct change, and the task then stops after its attempts. The checks are language-independent (paths and exit codes); how good the tests are depends on the tester.
 
-`tests/test_tester.py`, `tests/test_acceptance.py`.
+The owner can read what was written for a task with `loopn tests TASK`; `loopn status` lists every attempt and why it ended. `tests/test_tester.py`, `tests/test_acceptance.py`.
 
 ## Sandbox
 

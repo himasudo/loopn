@@ -166,11 +166,36 @@ def cmd_status(store, config, args):
             print("plan  awaiting your approval: loopn approve %s %s" % (phase["id"], phase["hash"]))
     attempts = {}
     for row in store.read("attempts"):
-        attempts[row["task_id"]] = row
+        attempts.setdefault(row["task_id"], []).append(row)
     for task in store.read("tasks"):
-        attempt = attempts.get(task["id"], {})
-        print("%-14s %-10s %-10s pr=%-5s %s" % (task["local_id"], task["state"], attempt.get("stage", "-"),
-                                               attempt.get("pr_number") or "-", task["reason"] or ""))
+        tries = attempts.get(task["id"], [])
+        last = tries[-1] if tries else {}
+        print("%-14s %-10s %-10s pr=%-5s %s" % (task["local_id"], task["state"], last.get("stage", "-"),
+                                               last.get("pr_number") or "-", task["reason"] or ""))
+        hidden = store.hidden(task["id"])
+        if hidden:
+            print("  acceptance tests: %d file%s, written before the first attempt" % (
+                len(hidden["tests"]), "" if len(hidden["tests"]) == 1 else "s"))
+        for row in tries:
+            print("  attempt %d  %-9s %-10s %s" % (row["n"], row["state"], row["stage"], (row["detail"] or "")[:150]))
+
+
+def cmd_tests(store, config, args):
+    """Print a task's stored acceptance tests. They are the owner's to read; the agent never gets them."""
+    for task in store.read("tasks"):
+        if task["local_id"] == args.task:
+            hidden = store.hidden(task["id"])
+            if hidden is None:
+                raise SystemExit("task has no acceptance tests")
+            print("What they check:")
+            for behavior in hidden["behaviors"]:
+                print("  - " + behavior)
+            for path, text in sorted(hidden["tests"].items()):
+                print("\n--- %s\n%s" % (path, text.rstrip("\n")))
+            for path, text in sorted(hidden["canary"].items()):
+                print("\n--- canary of %s (must fail on a correct change)\n%s" % (path, text.rstrip("\n")))
+            return
+    raise SystemExit("no such task")
 
 
 def cmd_cancel(store, config, args):
@@ -204,6 +229,9 @@ def main(argv=None):
     run.add_argument("--follow", action="store_true", help="print a line whenever something changes")
     run.set_defaults(func=cmd_run)
     sub.add_parser("status").set_defaults(func=cmd_status)
+    tests = sub.add_parser("tests", help="print a task's stored acceptance tests")
+    tests.add_argument("task")
+    tests.set_defaults(func=cmd_tests)
     cancel = sub.add_parser("cancel")
     cancel.add_argument("task")
     cancel.set_defaults(func=cmd_cancel)
