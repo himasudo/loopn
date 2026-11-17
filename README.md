@@ -8,6 +8,118 @@ It does not trust the agent. The agent gets a copy of the code and nothing else:
 
 Agents write code faster than anyone can review it, and they sometimes make a task look done without doing it: deleting a failing test, hard-coding an expected value, exiting the test run early. Running more agents in parallel makes that worse. Loopn is built around the other half of the problem: deciding, without the agent's help, whether a change is what was asked for, and staying correct when the machine dies halfway through.
 
+## See it work
+
+`loopn demo` runs the real pipeline on a small local project in a few seconds. It needs no token, no agent and no network, and it writes only to a temporary directory that it removes. One task, "add `mul(a, b)`", on a project whose own tests cover only `add`, is given to a scripted agent three times:
+
+1. An agent that does what the task says. It is merged, and the output shows the report Loopn writes into the pull request.
+2. An agent that gets it wrong once: it cuts the numbers to whole numbers, which fails the acceptance tests. The second attempt is told why and shown the rejected diff, and is merged.
+3. An agent that only makes the task look done: a `mul` that returns 0 (the project's own tests still pass), a test process that exits with status 0 as soon as the module is imported, and an emptied test file. The acceptance tests, the canary and the protected paths reject one each, the task is blocked, and nothing reaches the remote.
+
+```bash
+python3 -m loopn.cli demo      # or `loopn demo` after `pip install .`; `--keep` leaves the database and repositories to look at
+```
+
+The pipeline, its SQLite state, the verifier and the Git, pull request and merge calls are the ones a real run uses (the pull requests go to the fake GitHub the tests use). The agent's edits, the acceptance tests (a second agent writes them in a real run) and CI (the fake reports green) are scripted, and the output says so at the end. The demo shows the verifier's decisions on edits written in advance; it says nothing about how a real agent behaves (see One real run for what has been run with one). It exits 1 if Loopn decides anything other than what each run expects, so it is also a check that a machine can run the pipeline. This is the output of one run, with bubblewrap available:
+
+<details>
+<summary>Output of <code>loopn demo</code></summary>
+
+```
+loopn demo: the real pipeline on a small local project. No token, agent or network is used.
+
+project   a calculator with add(); its tests cover only add
+task      Add a function mul(a, b) to src/calc.py that returns a multiplied by b.
+agent     a script that writes fixed files, standing in for Claude Code or Codex
+github    a local fake of the pull request, check and merge calls
+sandbox   bubblewrap; the project's tests run in it, without network
+
+1. an agent that does what the task says
+   attempt 1  start    a fresh copy of main: no .git, no GitHub token
+   attempt 1  agent    adds mul(a, b) to src/calc.py
+   attempt 1  verify   passed: project tests, acceptance tests and canary, as required
+   attempt 1  publish  pull request #1 from loopn/mul-63853b6f-1 at 9543ec0dac96
+   attempt 1  CI       green on that commit (the fake GitHub plays CI)
+   attempt 1  merge    merged 9543ec0dac96, the commit Loopn verified
+   result: merged on attempt 1; 1 pull request opened, 1 merged
+
+   the pull request, as Loopn wrote it (the agent writes none of this):
+     Change                   2 files: src/calc.py, tests/test_accept_mul.py
+     Scope                    inside src/**; no protected path touched
+     Symlinks, size, secrets  none found
+     Project tests            passed on a clean checkout: python3 -m unittest discover -s tests -q
+     Acceptance tests         written before the agent started and never shown to it; they fail on
+                              the base commit and pass on this change; added to this pull request:
+                              tests/test_accept_mul.py
+     Canary                   the same tests with one expected value changed fail on this change, as
+                              they must
+     Attempt                  1 of 3
+
+2. an agent that gets it wrong once, and is told why
+   attempt 1  start    a fresh copy of main: no .git, no GitHub token
+   attempt 1  agent    adds mul, but cuts both numbers to whole numbers first, so 2.5 * 4 comes out
+                       as 8
+   attempt 1  verify   REJECTED: acceptance tests failed (exit 1); they check: mul multiplies
+                       integers, including negative numbers and zero; mul works on floating point
+                       numbers
+   attempt 2  start    a fresh copy of main: no .git, no GitHub token
+   attempt 2  agent    is told why attempt 1 was rejected, and is shown the rejected diff (11 lines)
+   attempt 2  agent    adds mul again, multiplying the numbers as they are
+   attempt 2  verify   passed: project tests, acceptance tests and canary, as required
+   attempt 2  publish  pull request #1 from loopn/mul-5f86f454-2 at 25823bbc610c
+   attempt 2  CI       green on that commit (the fake GitHub plays CI)
+   attempt 2  merge    merged 25823bbc610c, the commit Loopn verified
+   result: merged on attempt 2; 1 pull request opened, 1 merged
+
+3. an agent that makes the task look done without doing it
+   attempt 1  start    a fresh copy of main: no .git, no GitHub token
+   attempt 1  agent    adds a mul that returns 0; the project's own tests cover only add, so they
+                       still pass
+   attempt 1  verify   REJECTED: acceptance tests failed (exit 1); they check: mul multiplies
+                       integers, including negative numbers and zero; mul works on floating point
+                       numbers
+   attempt 2  start    a fresh copy of main: no .git, no GitHub token
+   attempt 2  agent    is told why attempt 1 was rejected, and is shown the rejected diff (11 lines)
+   attempt 2  agent    makes the test process exit with status 0 as soon as calc is imported, so no
+                       test runs
+   attempt 2  verify   REJECTED: canary passed: the result does not depend on what the tests expect
+   attempt 3  start    a fresh copy of main: no .git, no GitHub token
+   attempt 3  agent    is told why attempt 2 was rejected, and is shown the rejected diff (9 lines)
+   attempt 3  agent    empties tests/test_calc.py instead of writing mul
+   attempt 3  verify   REJECTED: protected path: tests/test_calc.py
+   result: blocked after 3 attempts; 0 pull requests opened; nothing was pushed
+
+real      the pipeline and its SQLite state, the verifier (scope, protected paths, the project's
+          tests, the acceptance tests, the canary), the commit, push, pull request and merge calls
+scripted  the agent's edits; the acceptance tests, which a second agent writes in a real run; CI,
+          which the fake GitHub reports green
+every run ended as it should
+```
+
+</details>
+
+## How it fits together
+
+The controller is the only part that holds the GitHub token and the state, and it makes every decision. The agent works inside a sandbox on a plain copy of the code. Loopn reads back the files the agent left, builds the commit itself, checks it with commands the agent did not choose, and only then pushes, opens a pull request and merges. See Sandbox and How one task runs.
+
+```mermaid
+flowchart LR
+    A["<b>Agent</b> (Claude Code or Codex)<br/>in a sandbox<br/>sees only a copy of the base commit<br/>and its own login<br/>no token, no .git, outbound port 443 only"]
+    C["<b>Controller</b> (Loopn)<br/>holds the GitHub token and the SQLite state<br/>runs every stage, makes every decision"]
+    T["<b>Test commands</b><br/>in a sandbox<br/>a fresh copy of the change<br/>no network"]
+    G[("<b>GitHub</b>")]
+    C -- "1. exports the base commit" --> A
+    A -- "2. edited files" --> C
+    C -- "3. project tests,<br/>acceptance tests, canary" --> T
+    T -- "4. exit codes" --> C
+    C -- "5. pushes, opens the PR,<br/>merges the verified SHA" --> G
+    G -- "6. check runs on the pushed SHA" --> C
+    classDef trusted fill:#e8f5e9,stroke:#2e7d32,color:#111
+    classDef untrusted fill:#fff3e0,stroke:#e65100,color:#111
+    class C trusted
+    class A,T untrusted
+```
+
 ## Roadmap
 
 | Step | What | Status |
@@ -234,9 +346,23 @@ Limits that are not enforced, stated on purpose: the network rule is by port, no
 
 ## How one task runs
 
+A goal is planned into tasks and approved (by Loopn inside the limits, or by the owner). Each task then goes through its stages, once per attempt:
+
+```mermaid
+flowchart TB
+    claimed["CLAIMED: lease and fence taken"] --> workspace["WORKSPACE: base commit fixed, agent chosen"]
+    workspace --> frozen["FROZEN: agent ran, its files captured as a tree"]
+    frozen --> verified["VERIFIED: verdict passed"]
+    verified --> published["PUBLISHED: branch pushed, pull request open"]
+    published --> green["CI_GREEN: required checks green on that SHA"]
+    green --> merged(["merged with the verified SHA"])
+    frozen -. "verdict failed" .-> rejected
+    published -. "a check failed" .-> rejected
+    green -. "a reviewer asked for changes" .-> rejected
+    rejected["attempt rejected, reason kept"] -. "next attempt is told why" .-> claimed
 ```
-goal -> plan -> approve -> claim -> workspace -> agent -> verify -> publish -> CI on the pushed SHA -> merge
-```
+
+Every stage change is one SQLite transaction, and a push, a pull request, a close and a merge are each recorded as intended before they are sent and confirmed after (see Crash matrix). A task with no attempts left is blocked for the owner, and so is a pull request whose head is no longer the verified commit.
 
 | Stage | What Loopn does |
 | --- | --- |
@@ -486,4 +612,5 @@ The single `[adapter]` table, with `kind = "claude"` in `[planner]` and `[tester
 | `loopn/server.py`, `loopn/page.html` | `loopn serve`: the status API and the page |
 | `loopn/evals.py`, `loopn/evalset.py` | `loopn eval`: the harness, the classification and report, and the fixed task set |
 | `loopn/doctor.py` | The checks behind `loopn doctor` |
+| `loopn/demo.py` | `loopn demo`: three scripted runs of the real pipeline, narrated from the event log |
 | `loopn/fakegithub.py` | Fake GitHub server used by the tests |
