@@ -486,53 +486,65 @@ class Store:
         return ident
 
     def request_approval(self, phase_id, principal, *, ttl=3600):
+        with self.tx() as cursor:
+            return self._request(cursor, phase_id, principal, ttl)
+
+    def _request(self, cursor, phase_id, principal, ttl):
         if not isinstance(principal, str) or not principal.strip() or type(ttl) is not int or not 1 <= ttl <= 86400:
             raise ValueError("invalid approval request")
         nonce = secrets.token_hex(16)
-        with self.tx() as cursor:
-            phase = cursor.execute("SELECT * FROM phases WHERE id=?", (phase_id,)).fetchone()
-            if phase is None or phase["state"] != "AWAITING_APPROVAL":
-                raise Conflict("phase not awaiting approval")
-            cursor.execute("INSERT INTO approvals VALUES(?,?,?,?,?,?,?,?,?)",
-                           (nonce, phase_id, principal, phase["hash"], phase["policy_hash"], phase["version"], self.clock()+ttl, "REQUESTED", None))
-            self.event(cursor, "approval", nonce, "requested", {"phase_id": phase_id})
+        phase = cursor.execute("SELECT * FROM phases WHERE id=?", (phase_id,)).fetchone()
+        if phase is None or phase["state"] != "AWAITING_APPROVAL":
+            raise Conflict("phase not awaiting approval")
+        cursor.execute("INSERT INTO approvals VALUES(?,?,?,?,?,?,?,?,?)",
+                       (nonce, phase_id, principal, phase["hash"], phase["policy_hash"], phase["version"], self.clock()+ttl, "REQUESTED", None))
+        self.event(cursor, "approval", nonce, "requested", {"phase_id": phase_id})
         return nonce
+
+    def approve(self, phase_id, principal, *, ttl=3600):
+        """Request an approval and grant it in one transaction. A process that dies halfway leaves nothing behind:
+        two steps would leave a request that nobody decided, and a second one made when it starts again."""
+        with self.tx() as cursor:
+            return self._decide(cursor, self._request(cursor, phase_id, principal, ttl), principal, grant=True)
 
     def decide(self, nonce, principal, *, grant):
         """Idempotent decision on the exact manifest hash, phase version and policy hash."""
         with self.tx() as cursor:
-            approval = cursor.execute("SELECT * FROM approvals WHERE nonce=?", (nonce,)).fetchone()
-            if approval is None or approval["principal"] != principal:
-                raise Conflict("unknown approval or wrong principal")
-            intended = "GRANTED" if grant else "REJECTED"
-            if approval["state"] == intended:
-                if grant:
-                    active = cursor.execute("SELECT state,authorized_until FROM phases WHERE id=?",
-                                            (approval["phase_id"],)).fetchone()
-                    if (active is None or active["state"] != "APPROVED"
-                            or active["authorized_until"] is None
-                            or self.clock() >= active["authorized_until"]):
-                        raise Conflict("historical grant no longer authorizes work")
-                return intended
-            if approval["state"] != "REQUESTED":
-                raise Conflict("conflicting replay")
-            phase = cursor.execute("SELECT * FROM phases WHERE id=?", (approval["phase_id"],)).fetchone()
-            policy = cursor.execute("SELECT policy_hash FROM projects WHERE id=?", (phase["project_id"],)).fetchone()
-            if (self.clock() >= approval["expires"] or phase["version"] != approval["expected_version"]
-                    or phase["hash"] != approval["subject_hash"] or phase["policy_hash"] != policy["policy_hash"]
-                    or phase["state"] != "AWAITING_APPROVAL"):
-                raise Conflict("expired, stale or invalidated approval")
-            cursor.execute("UPDATE approvals SET state=?, decided=? WHERE nonce=?",
-                           (intended, self.clock(), nonce))
-            cursor.execute("UPDATE phases SET state=?,version=version+1,authorized_until=? WHERE id=?",
-                           ("APPROVED" if grant else "REJECTED", self.clock() + 7 * 86400 if grant else None, phase["id"]))
+            return self._decide(cursor, nonce, principal, grant)
+
+    def _decide(self, cursor, nonce, principal, grant):
+        approval = cursor.execute("SELECT * FROM approvals WHERE nonce=?", (nonce,)).fetchone()
+        if approval is None or approval["principal"] != principal:
+            raise Conflict("unknown approval or wrong principal")
+        intended = "GRANTED" if grant else "REJECTED"
+        if approval["state"] == intended:
             if grant:
-                for task in json.loads(phase["manifest"])["tasks"]:
-                    cursor.execute("INSERT INTO tasks(id,phase_id,local_id,kind,dependencies,acceptance,state) VALUES(?,?,?,?,?,?,?)",
-                                   (secrets.token_hex(16), phase["id"], task["id"], task["kind"],
-                                    encode(task["depends_on"]), task["acceptance"], "QUEUED"))
-            self.event(cursor, "approval", nonce, "granted" if grant else "rejected", {})
+                active = cursor.execute("SELECT state,authorized_until FROM phases WHERE id=?",
+                                        (approval["phase_id"],)).fetchone()
+                if (active is None or active["state"] != "APPROVED"
+                        or active["authorized_until"] is None
+                        or self.clock() >= active["authorized_until"]):
+                    raise Conflict("historical grant no longer authorizes work")
             return intended
+        if approval["state"] != "REQUESTED":
+            raise Conflict("conflicting replay")
+        phase = cursor.execute("SELECT * FROM phases WHERE id=?", (approval["phase_id"],)).fetchone()
+        policy = cursor.execute("SELECT policy_hash FROM projects WHERE id=?", (phase["project_id"],)).fetchone()
+        if (self.clock() >= approval["expires"] or phase["version"] != approval["expected_version"]
+                or phase["hash"] != approval["subject_hash"] or phase["policy_hash"] != policy["policy_hash"]
+                or phase["state"] != "AWAITING_APPROVAL"):
+            raise Conflict("expired, stale or invalidated approval")
+        cursor.execute("UPDATE approvals SET state=?, decided=? WHERE nonce=?",
+                       (intended, self.clock(), nonce))
+        cursor.execute("UPDATE phases SET state=?,version=version+1,authorized_until=? WHERE id=?",
+                       ("APPROVED" if grant else "REJECTED", self.clock() + 7 * 86400 if grant else None, phase["id"]))
+        if grant:
+            for task in json.loads(phase["manifest"])["tasks"]:
+                cursor.execute("INSERT INTO tasks(id,phase_id,local_id,kind,dependencies,acceptance,state) VALUES(?,?,?,?,?,?,?)",
+                               (secrets.token_hex(16), phase["id"], task["id"], task["kind"],
+                                encode(task["depends_on"]), task["acceptance"], "QUEUED"))
+        self.event(cursor, "approval", nonce, "granted" if grant else "rejected", {})
+        return intended
 
     # ---- goals --------------------------------------------------------------------------
 

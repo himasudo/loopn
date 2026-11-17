@@ -259,6 +259,39 @@ class Recovery(PipelineCase):
             self.store.advance(dead["id"], dead["fence"], "FROZEN", tree_sha="0" * 40)
         self.assertEqual(self.fake.created(), 1)
 
+    def test_a_workspace_left_by_a_death_after_the_tree_was_frozen_is_removed_when_a_controller_starts(self):
+        # The stage is recorded first and the directory removed after it. A controller that dies in between leaves the
+        # directory, and an attempt that is already past that stage never goes back to remove it.
+        self.approve()
+
+        class Died(BaseException):
+            pass
+
+        first = self.pipeline(GOOD, owner="controller-a")
+        cleanup, calls = first._cleanup, []
+
+        def die_after_freezing(attempt_id):
+            calls.append(attempt_id)
+            if len(calls) == 2:               # the first call clears the way for the agent, the second follows FROZEN
+                raise Died()
+            cleanup(attempt_id)
+
+        first._cleanup = die_after_freezing
+        with self.assertRaises(Died):
+            first.tick()
+        dead = self.attempt()
+        self.assertEqual((dead["state"], dead["stage"]), ("RUNNING", "FROZEN"))
+        work = self.home / "work"
+        self.assertEqual([path.name for path in work.iterdir()], [dead["id"]])
+
+        second = self.pipeline(GOOD, owner="controller-b")
+        self.assertFalse(work.exists())                      # gone as soon as a controller starts
+        self.now[0] += 121
+        self.assertEqual(second.run(), WAITING)
+        self.assertEqual(self.attempt()["stage"], "PUBLISHED")
+        self.assertEqual(self.fake.created(), 1)
+        self.assertFalse(work.exists())
+
     def test_tree_that_was_not_the_one_verified_is_never_published(self):
         self.approve()
         pipeline = self.pipeline(GOOD)

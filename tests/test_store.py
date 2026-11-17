@@ -100,6 +100,29 @@ class ApprovalTests(StoreCase):
         with self.assertRaises(Conflict):
             self.store.decide(nonce, "owner", grant=False)
 
+    def test_approving_in_one_step_records_the_request_and_its_grant(self):
+        project = self.store.project("Widgets", "acme/widgets", policy())
+        phase = self.store.phase(project, 1, manifest())
+        self.assertEqual(self.store.approve(phase, "loopn:autonomy"), "GRANTED")
+        self.assertEqual([(a["principal"], a["state"]) for a in self.store.read("approvals")],
+                         [("loopn:autonomy", "GRANTED")])
+        self.assertEqual([e["action"] for e in self.store.read("events") if e["entity"] == "approval"],
+                         ["requested", "granted"])
+        self.assertEqual(len(self.store.read("tasks")), 2)
+
+    def test_approving_in_one_step_leaves_no_request_behind_when_the_grant_does_not_happen(self):
+        # A controller can die between asking and deciding. Asked on its own, the request stays requested for good
+        # and the restart makes a second one; in one transaction there is nothing to find and nothing to repeat.
+        project = self.store.project("Widgets", "acme/widgets", policy())
+        phase = self.store.phase(project, 1, manifest())
+        with mock.patch.object(Store, "_decide", side_effect=Conflict("stopped here")):
+            with self.assertRaises(Conflict):
+                self.store.approve(phase, "loopn:autonomy")
+        self.assertEqual(self.store.read("approvals"), [])
+        self.assertEqual([e for e in self.store.read("events") if e["entity"] == "approval"], [])
+        self.assertEqual(self.store.approve(phase, "loopn:autonomy"), "GRANTED")
+        self.assertEqual(len(self.store.read("approvals")), 1)
+
     def test_wrong_principal_and_expiry(self):
         project = self.store.project("Widgets", "acme/widgets", policy())
         phase = self.store.phase(project, 1, manifest())

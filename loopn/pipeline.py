@@ -73,9 +73,11 @@ class Pipeline:
         self.poll = poll
         self.fleet = fleet or Fleet(store, adapters)   # which agent is usable now, and which one an attempt gets
         self.route = route or self.fleet.route
-        # Nothing else runs in this home (the store lock guarantees it), so any
-        # checkout found here was left by a controller that died.
-        for leftover in ("verify", "plan", "tester"):
+        # Nothing else runs in this home (the store lock guarantees it), so any checkout found here was left by a
+        # controller that died. That includes the workspaces: an attempt that resumes where its agent was working
+        # exports a new one, and an attempt past that never reads one, so a death between recording the frozen
+        # tree and removing the directory would otherwise leave it there for good.
+        for leftover in ("work", "verify", "plan", "tester"):
             shutil.rmtree(self.home / leftover, ignore_errors=True)
         live.prune(self.home / "live")
 
@@ -262,8 +264,7 @@ class Pipeline:
                     if reason:
                         store.set_goal(goal["id"], "NEEDS_OWNER", reason)
                     else:
-                        nonce = store.request_approval(goal["phase_id"], AUTONOMY_PRINCIPAL)
-                        store.decide(nonce, AUTONOMY_PRINCIPAL, grant=True)
+                        store.approve(goal["phase_id"], AUTONOMY_PRINCIPAL)
                         crash_point("after_plan_approved")
                         store.set_goal(goal["id"], "RUNNING")
                     changed = True
