@@ -279,6 +279,8 @@ A person you name can send a pull request back. It is off until the policy lists
 reviewers = ["your-github-login"]     # up to 10 logins, case ignored
 ```
 
+`scripts/demo-setup.sh` sets it with `LOOPN_REVIEWERS=login` (and `LOOPN_AUTONOMY=supervised` to leave the merge to you).
+
 Comments on a pull request are text from other people, so only the listed logins are acted on. Everyone else is ignored, including when they write `/loopn fix`.
 
 | What a listed reviewer wrote | Effect |
@@ -300,7 +302,7 @@ Loopn looks once CI is green, each time it checks the pull request, in every aut
 Limits, stated on purpose:
 
 - At most 30 comments, 1500 characters each and 8000 in all go to the agent. A count says how many were left out. Loopn reads up to 300 reviews, 300 line comments and 300 pull request comments per look, oldest first.
-- A request written after Loopn's last look and before its merge is too late. The merge is sent with the verified commit, so it cannot merge anything else.
+- In `autonomous` and `assisted` Loopn merges in the same pass in which it sees CI green, so a request has to be on the pull request by then; `supervised` leaves the merge to you and keeps looking until you do it. A request written after Loopn's last look is too late: the merge it then sends is bound to the verified commit and cannot merge anything else.
 - The reviewers' words are shown to an agent that has the repository: list only people whose instructions you would give it yourself.
 - Run against the fake GitHub, not yet against GitHub. Whether the token's pull request permission covers all three lists has not been checked there.
 

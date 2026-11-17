@@ -10,6 +10,9 @@
 # LOOPN_AGENTS=claude (default) or claude,codex or codex,claude chooses the agents, in routing order.
 # Each one must be installed and signed in for the user that runs Loopn.
 # LOOPN_PARALLEL=2 lets up to two tasks of the project run at once (1 to 8; default 1).
+# LOOPN_AUTONOMY=supervised makes the pull request wait for you to merge it (default autonomous; or assisted).
+# LOOPN_REVIEWERS=login[,login] lets those GitHub logins send a pull request back: a review that requests
+# changes, or a comment with a line starting `/loopn fix`. Loopn looks once CI is green.
 set -euo pipefail
 repo=${1:?usage: GITHUB_TOKEN=... scripts/demo-setup.sh OWNER/REPO [AUTHOR NAME]}
 author=${2:-Loopn}
@@ -22,6 +25,16 @@ done
 list=$(printf '"%s", ' "${names[@]}"); list="[${list%, }]"
 parallel=${LOOPN_PARALLEL:-1}
 case "$parallel" in [1-8]) ;; *) echo "LOOPN_PARALLEL: use a whole number from 1 to 8" >&2; exit 2 ;; esac
+autonomy=${LOOPN_AUTONOMY:-autonomous}
+case "$autonomy" in autonomous|assisted|supervised) ;; *) echo "LOOPN_AUTONOMY: use autonomous, assisted or supervised" >&2; exit 2 ;; esac
+reviewers=${LOOPN_REVIEWERS:-}
+if [ -n "$reviewers" ]; then
+  IFS=, read -r -a logins <<< "$reviewers"
+  for login in "${logins[@]}"; do
+    case "$login" in ""|*[!A-Za-z0-9-]*) echo "LOOPN_REVIEWERS: '$login' is not a GitHub login" >&2; exit 2 ;; esac
+  done
+  rlist=$(printf '"%s", ' "${logins[@]}"); rlist="[${rlist%, }]"
+fi
 here=$(cd "$(dirname "$0")/.." && pwd)
 demo=${LOOPN_DEMO_DIR:-$HOME/loopn-demo}
 remote="https://github.com/$repo.git"
@@ -62,7 +75,7 @@ name = "$author"
 email = ""
 
 [policy.autonomy]
-level = "autonomous"
+level = "$autonomy"
 paths = ["src/**"]
 max_tasks = 3
 max_attempts = 2
@@ -71,6 +84,7 @@ max_attempts = 2
 hidden_tests = true
 TOML
 {
+  if [ -n "$reviewers" ]; then printf '\n[policy.review]\nreviewers = %s\n' "$rlist"; fi
   for name in "${names[@]}"; do printf '\n[agents.%s]\n' "$name"; done
   printf '\n[routing]\norder = %s\n\n[planner]\nagents = %s\n\n[tester]\nagents = %s\n' "$list" "$list" "$list"
 } >> "$demo/loopn.toml"
