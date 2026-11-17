@@ -12,12 +12,17 @@ import tempfile
 import unittest
 
 from loopn.pipeline import IDLE, WAITING
+from loopn.sandbox import BwrapRunner, SandboxUnavailable
 
 from support import PipelineCase
 
 # Skipped where there is no C compiler. With LOOPN_REQUIRE_SANDBOX=1 (set in CI) that is a failure, not a skip.
 CAN_BUILD = bool(shutil.which("cc") and shutil.which("sh"))
 REQUIRED = os.environ.get("LOOPN_REQUIRE_SANDBOX") == "1"
+try:
+    SANDBOX, WHY = BwrapRunner(), ""
+except SandboxUnavailable as exc:
+    SANDBOX, WHY = None, str(exc)
 
 HEADER = "#ifndef CALC_H\n#define CALC_H\nint add(int a, int b);\n#endif\n"
 SOURCE = '#include "calc.h"\n\nint add(int a, int b) {\n    return a + b;\n}\n'
@@ -141,6 +146,33 @@ class CProject(PipelineCase):
                     self.assertIn(says, reason)
                 else:
                     self.assertIsNone(reason, "was stopped by the project's own checks")
+
+
+@unittest.skipUnless(CAN_BUILD or REQUIRED, "needs a C compiler and a shell")
+class CInSandbox(unittest.TestCase):
+    """The same test command inside bubblewrap, where a process sees /usr and little else: the compiler has to be there."""
+
+    def setUp(self):
+        if SANDBOX is None:
+            if REQUIRED:
+                self.fail("sandbox required but unavailable: " + WHY)
+            self.skipTest("no usable bubblewrap: " + WHY)
+        self.temp = tempfile.TemporaryDirectory(prefix="loopn-csbx-")
+        self.addCleanup(self.temp.cleanup)
+
+    def exit_code(self, *written):
+        root = Path(tempfile.mkdtemp(dir=self.temp.name))
+        for files in (PROJECT, *written):
+            for rel, text in files.items():
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text(text)
+        return SANDBOX.run(["sh", "tests/run.sh"], cwd=root, timeout=120)[0]
+
+    def test_the_compiler_is_found_and_the_hidden_tests_and_the_canary_behave_as_outside(self):
+        self.assertEqual(self.exit_code(), 0)                          # cc, sh, mktemp and rm all run in there
+        self.assertNotEqual(self.exit_code(HIDDEN), 0)                 # no mul on the base
+        self.assertEqual(self.exit_code(HONEST, HIDDEN), 0)            # a correct mul passes the hidden tests
+        self.assertNotEqual(self.exit_code(HONEST, CANARY), 0)         # and fails the canary
 
 
 if __name__ == "__main__":
