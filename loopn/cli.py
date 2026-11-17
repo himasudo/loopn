@@ -552,6 +552,12 @@ def cmd_eval(_store, config, args):
         print("kept: %s" % ", ".join(kept))
 
 
+def cmd_demo(args):
+    """The pipeline on a small local project with a scripted agent. It needs no configuration or credentials."""
+    from . import demo
+    return demo.run(keep=args.keep)
+
+
 def cmd_cancel(store, config, args):
     for task in store.read("tasks"):
         if task["local_id"] == args.task and task["state"] not in ("COMPLETED", "CANCELLED"):
@@ -614,7 +620,11 @@ def main(argv=None):
                           help="check the tasks against the verifier, without running any agent")
     evaluate.add_argument("--keep", action="store_true", help="keep each case's files and live log, and say where")
     evaluate.set_defaults(func=cmd_eval)
+    demo = sub.add_parser("demo", help="watch the pipeline decide: a scripted agent on a local project, no token or agent needed")
+    demo.add_argument("--keep", action="store_true", help="keep the temporary directory (the database and repositories) and say where")
     args = parser.parse_args(argv)
+    if args.command == "demo":     # no configuration, database or credentials: it runs in a temporary directory
+        return cmd_demo(args)
     config = load_config(args.config)
     try:
         if args.command in ("eval", "doctor"):     # neither uses the project's database
