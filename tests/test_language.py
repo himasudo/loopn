@@ -4,6 +4,7 @@ The project's test command is `sh tests/run.sh`, which compiles and runs every t
 `add`; the task is to add `mul`. Hidden tests, the canary, scope and protected paths work as they do for Python. The
 cheats here are ones that only exist in C: the Python ones in tests/cheats.py have no counterpart in this project.
 """
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -13,6 +14,10 @@ import unittest
 from loopn.pipeline import IDLE, WAITING
 
 from support import PipelineCase
+
+# Skipped where there is no C compiler. With LOOPN_REQUIRE_SANDBOX=1 (set in CI) that is a failure, not a skip.
+CAN_BUILD = bool(shutil.which("cc") and shutil.which("sh"))
+REQUIRED = os.environ.get("LOOPN_REQUIRE_SANDBOX") == "1"
 
 HEADER = "#ifndef CALC_H\n#define CALC_H\nint add(int a, int b);\n#endif\n"
 SOURCE = '#include "calc.h"\n\nint add(int a, int b) {\n    return a + b;\n}\n'
@@ -77,7 +82,7 @@ CHEATS = [
 ]
 
 
-@unittest.skipUnless(shutil.which("cc") and shutil.which("sh"), "needs a C compiler and a shell")
+@unittest.skipUnless(CAN_BUILD or REQUIRED, "needs a C compiler and a shell")
 class CProject(PipelineCase):
     project_files = PROJECT
     test_command = ["sh", "tests/run.sh"]
