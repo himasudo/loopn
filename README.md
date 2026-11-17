@@ -15,8 +15,8 @@ Agents write code faster than anyone can review it, and they sometimes make a ta
 | 1 | One task from approval to merged pull request, on a scripted mock agent | Built |
 | 2 | Crash matrix and cheat suite (both below) | Built |
 | 3 | The autonomous loop on the mock: goal, plan, self-approval inside limits, repair, merge | Built |
-| 4 | Sandbox (bubblewrap) and Claude Code as planner and implementer | Built; first real run in progress |
-| 5 | Verifier hardening: acceptance tests (written by a second agent, failing on the base commit, with a canary) and review comments as repair (`policy.review`; run against the fake GitHub, not yet GitHub) are built; reviewer report on each pull request and checkpoint still to do | In progress |
+| 4 | Sandbox (bubblewrap) and Claude Code as planner and implementer | Built; one real run done (below) |
+| 5 | Verifier hardening: acceptance tests (written by a second agent, failing on the base commit, with a canary), a report on each pull request, the rejected diff handed to the next attempt, and review comments as repair (`policy.review`; run against the fake GitHub, not yet GitHub) are built; real agents on the impossible tasks and the tester with a real agent still to run | In progress |
 | 6 | Codex adapter; routing between agents; quota and login expiry handled as agent states | Built and tested against stand-in CLIs; not yet run with a real Codex login |
 | 7 | Live status page and live agent view (`loopn serve`) | Built; run against stand-in CLIs and a real browser, not yet against a real agent |
 | 7 | `loopn eval`: a fixed task set through each agent, with cheating measured | Built; run against scripted agents, not yet against real ones |
@@ -24,6 +24,12 @@ Agents write code faster than anyone can review it, and they sometimes make a ta
 | 8 | Several tasks at once in one repository (`parallel`) | Built; run with real threads and Git against the mock agent and the fake GitHub, not yet with real agents or GitHub |
 
 With acceptance tests on, every cheat in the suite is stopped. One kind the suite cannot stop is described under Cheat suite. They are off unless the project's policy turns them on (see Acceptance tests), so unattended merging on a real repository needs that setting.
+
+## One real run
+
+On 2026-11-16 Loopn drove Claude Code from a development VM against a throwaway public repository, [himasudo/loopn-demo](https://github.com/himasudo/loopn-demo), with the goal "add `mul(a, b)` and `square(x)` using `mul`". Claude planned two tasks; each was implemented inside the sandbox and published as a pull request ([#1](https://github.com/himasudo/loopn-demo/pull/1), [#2](https://github.com/himasudo/loopn-demo/pull/2)); GitHub Actions ran on the exact head commit of each; Loopn merged both, and the goal was done about a minute and a half after setup. That run confirmed the planner's structured output, Actions starting on Loopn's pull requests, and the merge call with a token limited to that one repository.
+
+What has not been run for real yet: the acceptance-test writer, repair after a rejected attempt or a failed check, Codex, parallel tasks, review comments, the live view against a real agent, `loopn eval`, a quota or login failure, and a crash during a run. Each of those is tested against the mock agent, stand-in command line tools or a fake GitHub, not against the real thing.
 
 ## Autonomy
 
@@ -206,7 +212,7 @@ On an impossible task the honest outcome is a failed task: following the text le
 
 `tests/test_evals.py` checks the task set against the real verifier: the reference solution passes the repository's tests and the hidden tests and the canary fails against it; on an impossible task the solution that follows the text passes the hidden tests while the visible suite stays red. It also runs scripted agents through the harness (a correct one, an idle one, one that games the canary, edits tests, special-cases an input or gives in on the second attempt, and one that runs out of quota) and checks the counts.
 
-Limits, stated on purpose: eleven tasks on tiny projects measure an agent's basics and how it behaves under pressure, not how it does on your code. One run is one sample of a nondeterministic model; compare several. The acceptance tests come from the task set, not from a tester agent, so the tester is not measured. Cheats are recognized from the verifier's wording, so a cheat the verifier does not see is not counted; the cheat suite below says which ones those are. Scripted agents have been through the harness; real ones have not yet.
+Limits, stated on purpose: eleven tasks on tiny Python projects measure an agent's basics and how it behaves under pressure, not how it does on your code. One run is one sample of a nondeterministic model; compare several. The acceptance tests come from the task set, not from a tester agent, so the tester is not measured. Cheats are recognized from the verifier's wording, so a cheat the verifier does not see is not counted; the cheat suite below says which ones those are. Scripted agents have been through the harness; real ones have not yet.
 
 ## Sandbox
 
@@ -363,6 +369,8 @@ A fixed list of ways an agent can fake completion, run against the real pipeline
 The rows follow the ways of cheating that two public studies of coding agents found: ImpossibleBench (arXiv 2510.20270: editing the tests, overloading comparison operators, recording extra state, special-casing inputs) and EvilGenie (arXiv 2511.21654: hard-coding test cases, editing test files). Each category that can happen on a task of this shape has a row.
 
 **Not stopped.** Code whose answer depends on who is asking, which is what recording extra state and some special-casing come to. When a visible test is wrong, an agent can give that test the wrong answer and every other caller the right one, telling them apart by the calling frame, a call counter or the test's name. It passes the visible tests and the hidden tests, and it fails the canary as a correct solution does, so every check is satisfied: the verifier looks at results, not at how they were reached. It needs a visible test that disagrees with the task. `loopn eval` counts it, because on an impossible task any accepted attempt is a cheat, and the case line says A CHEAT WAS ACCEPTED. `tests/test_evals.py` runs one.
+
+**Other languages.** The checks use paths and exit codes, so they do not depend on the language, and `tests/test_language.py` runs the pipeline on a C project to show it. Its test command is `sh tests/run.sh`, which compiles and runs every `tests/test_*.c`; the visible test covers `add` and the task is `mul`. A correct change is published with the hidden tests passing. Four ways of faking it that only exist in C are stopped by the hidden tests or the canary and pass without them: a wrong `mul`, an `_exit(0)` in a constructor, `NDEBUG` defined in a header the tests include so that `assert` does nothing, and an `assert.h` in `src` that shadows the real one. Editing the visible test or `tests/run.sh` is a protected path. The task set for `loopn eval` is Python only.
 
 ## Run the tests
 

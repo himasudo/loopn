@@ -57,15 +57,15 @@ def git(cwd, *args):
                           stderr=subprocess.PIPE).stdout.decode().strip()
 
 
-def make_remote(root):
-    """Create remote.git with one commit on main. Returns its path."""
+PYTHON_PROJECT = {"src/calc.py": CALC, "tests/test_calc.py": TEST, ".github/workflows/ci.yml": "name: ci\n"}
+
+
+def make_remote(root, files=None):
+    """Create remote.git with one commit on main: the Python calculator, or the given files (path -> text)."""
     seed, remote = Path(root) / "seed", Path(root) / "remote.git"
-    (seed / "src").mkdir(parents=True)
-    (seed / "tests").mkdir()
-    (seed / ".github" / "workflows").mkdir(parents=True)
-    (seed / "src" / "calc.py").write_text(CALC)
-    (seed / "tests" / "test_calc.py").write_text(TEST)
-    (seed / ".github" / "workflows" / "ci.yml").write_text("name: ci\n")
+    for rel, text in (PYTHON_PROJECT if files is None else files).items():
+        (seed / rel).parent.mkdir(parents=True, exist_ok=True)
+        (seed / rel).write_text(text)
     git(seed, "init", "-q", "-b", "main")
     git(seed, "add", "-A")
     git(seed, "-c", "user.name=Seed", "-c", "user.email=seed@example.invalid", "commit", "-q", "-m", "seed")
@@ -88,16 +88,18 @@ class PipelineCase(unittest.TestCase):
     hidden = None            # {task id: tester output, or a list of them} turns acceptance tests on
     concurrent = False       # True gives the store a connection per thread, as `parallel` above 1 needs
     review = None            # {"reviewers": [...]} turns on acting on what those people write on a pull request
+    project_files = None     # the project under test as path -> text; the Python calculator when None
+    test_command = TEST_COMMAND
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="loopn-e2e-")
         self.root = Path(self.temp.name)
-        self.remote = make_remote(self.root)
+        self.remote = make_remote(self.root, self.project_files)
         self.fake = FakeGitHub(self.remote)
         self.now = [1000.0]
         self.home = self.root / "home"
         self.store = Store(self.home / "loopn.sqlite", clock=lambda: self.now[0], concurrent=self.concurrent)
-        self.policy = {"remote": str(self.remote), "base": "main", "test_command": TEST_COMMAND,
+        self.policy = {"remote": str(self.remote), "base": "main", "test_command": self.test_command,
                        "protected": [".github/**", "tests/**"], "required_checks": self.required_checks,
                        "autonomy": self.autonomy,
                        "acceptance": {"hidden_tests": True} if self.hidden is not None else {}}
