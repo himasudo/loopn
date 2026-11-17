@@ -1,0 +1,239 @@
+"""`loopn doctor`: what is wrong on this machine, said before a run finds out."""
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from loopn import doctor
+from loopn.gitio import Repo
+from loopn.sandbox import BwrapRunner, PlainRunner, SandboxUnavailable
+from support import REPO_ROOT, TEST_COMMAND, CliCase, make_remote
+
+
+def status(result, name):
+    """The status word of one check in the command's output, or None when it printed no such check."""
+    found = re.search(r"^(ok|FAIL|skip)\s+%s\s" % re.escape(name), result.stdout, re.M)
+    return found.group(1) if found else None
+
+
+class Doctor(CliCase):
+    token = {"GITHUB_TOKEN": "a-test-token"}
+
+    def doctor(self, *args, env=None):
+        return self.loopn("doctor", *args, env={**self.token, **(env or {})})
+
+    def replace_in_config(self, old, new):
+        text = self.config.read_text()
+        self.assertIn(old, text)
+        self.config.write_text(text.replace(old, new, 1))
+
+    def test_a_working_setup_passes_every_check_and_changes_nothing(self):
+        result = self.doctor()
+        self.assertEqual((result.returncode, result.stderr), (0, ""), result.stdout)
+        self.assertIn("ready: every check passed", result.stdout)
+        for name in ("git", "home", "token", "remote", "push", "github", "tests", "agent mock"):
+            self.assertIn(status(result, name), ("ok", "skip"), (name, result.stdout))
+        for name in ("git", "remote", "push", "github", "tests"):
+            self.assertEqual(status(result, name), "ok", (name, result.stdout))
+        self.assertEqual(self.branches(), ["main"])                      # the push was a dry run
+        self.assertEqual([r for r in self.fake.requests if r[0] != "GET"], [])
+        self.assertFalse((self.home / "loopn.sqlite").exists())          # no database was made
+        self.assertNotIn("a-test-token", result.stdout + result.stderr)
+
+    def test_a_missing_token_is_a_failure_when_github_itself_is_the_server(self):
+        self.replace_in_config('api_url = "%s"' % self.fake.url, 'api_url = "https://api.github.com"')
+        result = self.loopn("doctor", "--skip-tests", env={"GITHUB_TOKEN": ""})
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual((status(result, "token"), status(result, "github")), ("FAIL", "skip"), result.stdout)
+        self.assertIn("GITHUB_TOKEN is not set", result.stdout)
+        self.assertEqual(self.fake.requests, [])                         # nothing was sent to GitHub without a token
+
+    def test_a_rejected_token_names_the_status_and_the_other_checks_still_run(self):
+        self.fake.require_token = "the-right-one"
+        result = self.doctor()
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual((status(result, "github"), status(result, "remote"), status(result, "tests")),
+                         ("FAIL", "ok", "ok"), result.stdout)
+        self.assertIn("401", result.stdout)
+        self.assertIn("1 problem: github", result.stdout)
+
+    def test_a_repository_the_token_cannot_see_is_named(self):
+        self.fake.hidden_repositories.add("acme/calc")
+        result = self.doctor()
+        self.assertEqual((result.returncode, status(result, "github")), (1, "FAIL"), result.stdout)
+        self.assertIn("acme/calc", result.stdout)
+        self.assertIn("404", result.stdout)
+
+    def test_an_account_with_read_access_only_is_reported(self):
+        self.fake.read_only = True
+        result = self.doctor()
+        self.assertEqual((result.returncode, status(result, "github")), (1, "FAIL"), result.stdout)
+        self.assertIn("read-only", result.stdout)
+
+    def test_a_merge_token_is_checked_on_its_own(self):
+        self.replace_in_config("[github]", '[github]\nmerge_token_env = "MERGE_TOKEN"')
+        result = self.doctor(env={"MERGE_TOKEN": "another"})
+        self.assertEqual((result.returncode, status(result, "merge token"), status(result, "merge github")),
+                         (0, "ok", "ok"), result.stdout)
+        self.fake.require_token = "a-test-token"                         # the merge token is not accepted
+        result = self.doctor(env={"MERGE_TOKEN": "another"})
+        self.assertEqual((result.returncode, status(result, "github"), status(result, "merge github")),
+                         (1, "ok", "FAIL"), result.stdout)
+
+    def test_tests_that_fail_on_the_base_branch_show_their_output(self):
+        self.replace_in_config('test_command = %s' % self.command_text(),
+                               'test_command = ["python3", "-c", "print(\'the base is red\'); raise SystemExit(3)"]')
+        result = self.doctor()
+        self.assertEqual((result.returncode, status(result, "tests")), (1, "FAIL"), result.stdout)
+        self.assertIn("exits 3", result.stdout)
+        self.assertIn("the base is red", result.stdout)
+
+    def test_a_test_command_that_does_not_exist_is_reported_not_raised(self):
+        self.replace_in_config('test_command = %s' % self.command_text(), 'test_command = ["no-such-tool-here"]')
+        result = self.doctor()
+        self.assertEqual((result.returncode, status(result, "tests")), (1, "FAIL"), result.stdout)
+        self.assertIn("no-such-tool-here", result.stdout)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_a_test_command_that_is_not_a_list_is_reported(self):
+        self.replace_in_config('test_command = %s' % self.command_text(), 'test_command = "python3 -m unittest"')
+        result = self.doctor()
+        self.assertEqual((result.returncode, status(result, "tests")), (1, "FAIL"), result.stdout)
+        self.assertIn("list of words", result.stdout)
+
+    def test_skip_tests_leaves_the_test_command_alone(self):
+        self.replace_in_config('test_command = %s' % self.command_text(), 'test_command = ["false"]')
+        result = self.doctor("--skip-tests")
+        self.assertEqual((result.returncode, status(result, "tests")), (0, "skip"), result.stdout)
+
+    def test_a_remote_that_cannot_be_fetched_is_a_failure_and_what_needs_it_is_skipped(self):
+        self.replace_in_config('remote = "%s"' % self.remote, 'remote = "%s"' % (self.root / "no-such-remote.git"))
+        result = self.doctor()
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual((status(result, "remote"), status(result, "push"), status(result, "tests")),
+                         ("FAIL", "skip", "skip"), result.stdout)
+
+    def test_a_missing_key_in_the_configuration_is_named(self):
+        self.replace_in_config("base = \"main\"", "")
+        result = self.doctor()
+        self.assertEqual((result.returncode, status(result, "config")), (1, "FAIL"), result.stdout)
+        self.assertIn("policy.base", result.stdout)
+
+    def test_a_github_address_that_would_send_the_token_in_the_clear_is_a_failure(self):
+        self.replace_in_config('api_url = "%s"' % self.fake.url, 'api_url = "http://github.example.com"')
+        result = self.doctor("--skip-tests")
+        self.assertEqual((result.returncode, status(result, "config")), (1, "FAIL"), result.stdout)
+        self.assertIn("github.api_url", result.stdout)
+
+    def test_a_missing_or_broken_configuration_is_a_message_and_not_a_traceback(self):
+        env = {"PYTHONPATH": str(REPO_ROOT)}
+        missing = subprocess.run([sys.executable, "-m", "loopn.cli", "--config", str(self.root / "nope.toml"), "doctor"],
+                                 env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertEqual(missing.returncode, 1)
+        self.assertIn("nope.toml", missing.stderr)
+        self.assertNotIn("Traceback", missing.stderr)
+        broken = self.root / "broken.toml"
+        broken.write_text("this is = = not toml")
+        result = subprocess.run([sys.executable, "-m", "loopn.cli", "--config", str(broken), "doctor"],
+                                env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("not valid TOML", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_nothing_is_created_in_the_home_directory_even_when_checks_fail(self):
+        self.fake.require_token = "x"
+        self.doctor()
+        self.assertFalse(self.home.exists())
+
+    @staticmethod
+    def command_text():
+        return json.dumps(TEST_COMMAND)
+
+
+class Versions(unittest.TestCase):
+    def test_git_versions_are_read_from_the_forms_git_prints(self):
+        for text, expected in (("git version 2.43.0", (2, 43)), ("git version 2.39.5 (Apple Git-154)", (2, 39)),
+                               ("git version 2.50.1.windows.1", (2, 50)), ("git version 10.1", (10, 1)),
+                               ("not git", None), ("", None), (None, None)):
+            with self.subTest(text=text):
+                self.assertEqual(doctor.git_version(text), expected)
+        self.assertLess(doctor.git_version("git version 2.37.9"), doctor.MIN_GIT)
+        self.assertGreaterEqual(doctor.git_version("git version 2.38.0"), doctor.MIN_GIT)
+
+
+class Fixture(unittest.TestCase):
+    """A remote with the calculator project, and a repository holding its base commit."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="loopn-doctor-")
+        self.root = Path(self.temp.name)
+        self.remote = make_remote(self.root)
+        self.repo = Repo(self.root / "repo.git")
+        self.sha = self.repo.fetch(str(self.remote), "main")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+
+class Checks(Fixture):
+    """The checks on their own, with the plain runner."""
+
+    def test_the_test_command_passes_where_it_passes_at_the_base(self):
+        status_, name, detail = doctor.check_tests(self.repo, PlainRunner(), self.sha, TEST_COMMAND, 60, self.root)
+        self.assertEqual((status_, name), ("ok", "tests"), detail)
+
+    def test_a_test_command_that_runs_too_long_says_so(self):
+        status_, _, detail = doctor.check_tests(self.repo, PlainRunner(), self.sha,
+                                                ["python3", "-c", "import time; time.sleep(30)"], 1, self.root)
+        self.assertEqual(status_, "FAIL")
+        self.assertIn("did not finish within 1 s", detail)
+
+    def test_a_push_dry_run_creates_nothing(self):
+        self.assertEqual(doctor.check_push(self.repo, str(self.remote), self.sha)[0], "ok")
+        heads = subprocess.run(["git", "--git-dir", str(self.remote), "for-each-ref", "--format=%(refname:short)",
+                                "refs/heads"], stdout=subprocess.PIPE, text=True).stdout.split()
+        self.assertEqual(heads, ["main"])
+
+    def test_free_space_and_an_unwritable_home_are_judged(self):
+        self.assertEqual(doctor.check_home(self.root / "not" / "yet" / "made")[0], "ok")
+        (self.root / "a-file").write_text("")
+        self.assertEqual(doctor.check_home(self.root / "a-file" / "home")[0], "FAIL")      # not even a directory
+
+
+try:
+    SANDBOX = BwrapRunner()
+    WHY = ""
+except SandboxUnavailable as exc:
+    SANDBOX, WHY = None, str(exc)
+
+
+@unittest.skipUnless(SANDBOX or os.environ.get("LOOPN_REQUIRE_SANDBOX"), "needs bubblewrap")
+class InTheSandbox(Fixture):
+    """Where the check earns its place: the test command runs as the verifier runs it."""
+
+    def setUp(self):
+        if SANDBOX is None:
+            self.fail("LOOPN_REQUIRE_SANDBOX is set but there is no sandbox: " + WHY)
+        super().setUp()
+
+    def test_the_gate_and_the_sandbox_are_reported(self):
+        self.assertEqual(doctor.check_sandbox(SANDBOX)[0], "ok")
+        self.assertEqual(doctor.check_gate(SANDBOX)[0], "ok")
+
+    def test_the_test_command_passes_in_the_sandbox(self):
+        status_, _, detail = doctor.check_tests(self.repo, SANDBOX, self.sha, TEST_COMMAND, 120, self.root)
+        self.assertEqual(status_, "ok", detail)
+
+    def test_a_toolchain_outside_usr_is_explained(self):
+        status_, _, detail = doctor.check_tests(self.repo, SANDBOX, self.sha, ["/opt/not-in-the-sandbox/bin/tool"], 60,
+                                                self.root)
+        self.assertEqual(status_, "FAIL")
+        self.assertIn("only /usr, /bin and /lib are visible", detail)
+
+
+if __name__ == "__main__":
+    unittest.main()

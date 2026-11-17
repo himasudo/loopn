@@ -102,10 +102,10 @@ class Repo:
         out = self.text("ls-remote", remote, "refs/heads/" + branch, env=self._auth(remote), timeout=NETWORK_TIMEOUT)
         return out.split()[0] if out else None
 
-    def push(self, remote, sha, branch):
-        """Non-force push of exactly one commit to one branch."""
-        self.git("push", "-q", remote, "%s:refs/heads/%s" % (sha, branch), env=self._auth(remote),
-                 timeout=NETWORK_TIMEOUT)
+    def push(self, remote, sha, branch, dry_run=False):
+        """Non-force push of exactly one commit to one branch. A dry run asks the remote and creates nothing."""
+        self.git("push", "-q", *(["--dry-run"] if dry_run else []), remote, "%s:refs/heads/%s" % (sha, branch),
+                 env=self._auth(remote), timeout=NETWORK_TIMEOUT)
 
     # ---- trees -------------------------------------------------------------------------
 

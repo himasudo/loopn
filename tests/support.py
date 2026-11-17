@@ -204,8 +204,8 @@ class CliCase(unittest.TestCase):
         self.fake.close()
         self.temp.cleanup()
 
-    def loopn(self, *args, crash_at=None):
-        env = {**os.environ, "PYTHONPATH": str(REPO_ROOT)}
+    def loopn(self, *args, crash_at=None, env=None):
+        env = {**os.environ, "PYTHONPATH": str(REPO_ROOT), **(env or {})}
         env.pop("LOOPN_CRASH_AT", None)
         if crash_at:
             env["LOOPN_CRASH_AT"] = crash_at

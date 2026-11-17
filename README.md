@@ -382,6 +382,34 @@ Python 3.11 or newer and Git 2.38 or newer. No other dependencies.
 python3 -m unittest discover -s tests -v
 ```
 
+## Check a machine first
+
+`loopn doctor` finds what would stop a run before a run does. It changes nothing: no database is made, nothing is created on GitHub, and the push is a dry run, which makes the server say whether the token may push without creating a branch.
+
+| Check | What it looks at |
+| --- | --- |
+| `git` | Git 2.38 or newer, for `git merge-tree --write-tree` |
+| `home` | The home directory can be written and has 1 GB free |
+| `sandbox`, `network gate` | bubblewrap can make a sandbox here; with a real agent, Landlock limits outbound connections to port 443 (Linux 6.7 or newer) |
+| `agent <name>` | Each configured agent starts inside the sandbox (no model call) |
+| `token` | The token variable is set (a local GitHub stand-in needs none) |
+| `remote`, `push` | The base branch can be fetched; a dry-run push is accepted |
+| `github` | The repository, its pull requests and the check runs of the base commit can be read, and the account is not read-only |
+| `tests` | The test command passes on the base branch, run as the verifier runs it: in the sandbox, without network |
+
+The exit status is 1 when a check fails. `--skip-tests` leaves out the last check; `--timeout` sets how long it may run (600 s). A toolchain outside `/usr` is the usual failure on a new machine, because only `/usr`, `/bin` and `/lib` are visible inside the sandbox. This is the output for a test command that points at one, from the test fixtures (a scripted agent and a local remote, with the sandbox on), not from a real repository:
+
+```
+ok    sandbox       bubblewrap creates a sandbox here
+ok    remote        main is at 1a075a78cb62
+ok    push          a dry-run push to the remote is accepted; nothing was created
+ok    github        acme/calc, its pull requests and check runs are readable
+FAIL  tests         the test command exits 1 on the base branch, so every attempt would be judged against a failing base
+                    only /usr, /bin and /lib are visible inside the sandbox, so a toolchain installed elsewhere (under /opt or a home directory) is not found
+                    bwrap: execvp /opt/venv/bin/python: No such file or directory
+1 problem: tests
+```
+
 ## Try it with the mock agent
 
 ```bash
@@ -457,4 +485,5 @@ The single `[adapter]` table, with `kind = "claude"` in `[planner]` and `[tester
 | `loopn/live.py` | Turns Claude Code and Codex output into events in per-run files; reads them back |
 | `loopn/server.py`, `loopn/page.html` | `loopn serve`: the status API and the page |
 | `loopn/evals.py`, `loopn/evalset.py` | `loopn eval`: the harness, the classification and report, and the fixed task set |
+| `loopn/doctor.py` | The checks behind `loopn doctor` |
 | `loopn/fakegithub.py` | Fake GitHub server used by the tests |

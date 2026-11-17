@@ -23,6 +23,9 @@ class FakeGitHub:
         self.lose_response = set() # {"POST pulls"} or {"PUT merge"}: apply the effect once, then drop the reply
         self.refuse_merge = False  # answer merge requests with 405, as branch protection would
         self.merges = 0            # merges performed through the API
+        self.require_token = None  # when set, a request without this bearer token is answered with 401
+        self.hidden_repositories = set()   # "owner/name" answered with 404, as for a repository the token cannot see
+        self.read_only = False     # report that the account may not push
         self._ids = 0              # ids of reviews and comments
         self._lock = threading.Lock()
         fake = self
@@ -44,7 +47,10 @@ class FakeGitHub:
                 body = json.loads(self.rfile.read(length) or b"null") if length else None
                 with fake._lock:
                     fake.requests.append((method, self.path))
-                    code, value, drop = fake._route(method, self.path, body)
+                    if fake.require_token and self.headers.get("Authorization") != "Bearer " + fake.require_token:
+                        code, value, drop = 401, {"message": "Bad credentials"}, False
+                    else:
+                        code, value, drop = fake._route(method, self.path, body)
                 if drop:
                     self.close_connection = True
                     self.connection.close()
@@ -130,6 +136,13 @@ class FakeGitHub:
     def _route(self, method, raw_path, body):
         parsed = urllib.parse.urlparse(raw_path)
         path, query = parsed.path, urllib.parse.parse_qs(parsed.query)
+        match = re.fullmatch(r"/repos/([^/]+)/([^/]+)", path)
+        if match and method == "GET":
+            name = "/".join(match.groups())
+            if name in self.hidden_repositories:
+                return 404, {"message": "Not Found"}, False
+            return 200, {"full_name": name, "default_branch": "main",
+                         "permissions": {"pull": True, "push": not self.read_only, "admin": False}}, False
         match = re.fullmatch(r"/repos/([^/]+)/([^/]+)/pulls", path)
         if match and method == "GET":
             head = (query.get("head") or [""])[0].split(":", 1)[-1]

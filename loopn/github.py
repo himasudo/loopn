@@ -87,6 +87,14 @@ class GitHub:
                     continue
                 raise GitHubError("network", type(exc).__name__) from None
 
+    def repository(self, repository):
+        """What the token can see of the repository: whether this account may push to it (None when GitHub
+        does not say) and its default branch."""
+        value = self._request("GET", "/repos/%s" % repository)
+        permissions = value.get("permissions")
+        return {"push": permissions.get("push") if isinstance(permissions, dict) else None,
+                "default_branch": value.get("default_branch")}
+
     def find_pr(self, repository, branch):
         """The pull request whose head is this branch of this repository, or None."""
         owner = repository.split("/")[0]

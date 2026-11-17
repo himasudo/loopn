@@ -19,16 +19,22 @@ from .adapters.claude import ClaudeAdapter
 from .adapters.codex import CodexAdapter
 from .agents import WINDOW, Fleet
 from .github import GitHub
+from .gitio import Repo
 from .pipeline import MAX_PARALLEL, Pipeline
 from .planner import MockPlanner
-from .sandbox import BwrapRunner, PlainRunner
+from .sandbox import BwrapRunner, PlainRunner, SandboxUnavailable
 from .store import Conflict, Store, acceptance_settings, fingerprint
 from .tester import MockTester
 
 
 def load_config(path):
-    with open(path, "rb") as handle:
-        config = tomllib.load(handle)
+    try:
+        with open(path, "rb") as handle:
+            config = tomllib.load(handle)
+    except FileNotFoundError:
+        raise SystemExit("no configuration at %s (give one with --config)" % path) from None
+    except tomllib.TOMLDecodeError as exc:
+        raise SystemExit("%s is not valid TOML: %s" % (path, exc)) from None
     for section in ("project", "policy"):
         if not isinstance(config.get(section), dict):
             raise SystemExit("config needs a [%s] table" % section)
@@ -405,6 +411,85 @@ def cmd_serve(store, config, args):
         httpd.server_close()
 
 
+def cmd_doctor(_store, config, args):
+    """Check this machine and this configuration against what a run needs. It creates nothing on GitHub."""
+    from . import doctor
+    failed = []
+
+    def report(result):
+        status, name, detail = result
+        first, *more = (detail.splitlines() or [""])
+        print("%-5s %-13s %s" % (status, name, first), flush=True)
+        for line in more:
+            print(" " * 20 + line, flush=True)
+        if status == doctor.FAIL:
+            failed.append(name)
+
+    report(doctor.check_git())
+    report(doctor.check_home(config["home"]))
+    runner, adapters = None, {}
+    tables = agent_tables(config)
+    real = any(table.get("kind", name) != "mock" for name, table in tables.items())
+    try:
+        runner = build_runner(config)
+        report(doctor.check_sandbox(runner))
+        if real:
+            report(doctor.check_gate(runner))
+        else:
+            report((doctor.SKIP, "network gate", "no real agent is configured"))
+        adapters = build_adapters(config, runner)
+        build_fleet(None, config, adapters)
+    except SandboxUnavailable as exc:
+        report(doctor.sandbox_failure(exc))
+    except (SystemExit, OSError, ValueError) as exc:     # a mistake in the configuration or a file it names
+        report((doctor.FAIL, "config", str(exc)))
+    for name, adapter in adapters.items():
+        report(doctor.check_agent(name, adapter))
+
+    policy, repository = config["policy"], config["project"].get("repository")
+    missing = [key for key in ("remote", "base", "test_command") if key not in policy]
+    if not repository:
+        missing.append("project.repository")
+    section = config.get("github", {})
+    api = section.get("api_url", "https://api.github.com")
+    token_env = section.get("token_env", "GITHUB_TOKEN")
+    merge_env = section.get("merge_token_env", token_env)
+    if missing:
+        report((doctor.FAIL, "config", "missing: " + ", ".join(
+            name if "." in name else "policy." + name for name in missing)))
+    else:
+        clients = []
+        try:
+            clients = [(doctor.github_client(api, token_env), token_env, "github")]
+            if merge_env != token_env:
+                clients.append((doctor.github_client(api, merge_env), merge_env, "merge github"))
+        except ValueError as exc:
+            report((doctor.FAIL, "config", "github.api_url: %s" % exc))
+        report(doctor.check_token(token_env, api))
+        if merge_env != token_env:
+            report(doctor.check_token(merge_env, api, "merge token"))
+        with tempfile.TemporaryDirectory(prefix="loopn-doctor-") as work:
+            repo = Repo(Path(work) / "repo.git", token=lambda: os.environ.get(token_env, ""))
+            result, sha = doctor.check_remote(repo, policy["remote"], policy["base"])
+            report(result)
+            report(doctor.check_push(repo, policy["remote"], sha) if sha
+                   else (doctor.SKIP, "push", "needs the base branch"))
+            for client, env_name, label in clients:
+                report(doctor.check_github(client, repository, sha, label)
+                       if os.environ.get(env_name) or not api.startswith("https://")
+                       else (doctor.SKIP, label, "needs %s" % env_name))
+            if args.skip_tests:
+                report((doctor.SKIP, "tests", "left out by --skip-tests"))
+            elif sha is None or runner is None:
+                report((doctor.SKIP, "tests", "needs the base branch and the sandbox"))
+            else:
+                report(doctor.check_tests(repo, runner, sha, policy["test_command"], args.timeout, work))
+    print("ready: every check passed" if not failed else "%d problem%s: %s" % (
+        len(failed), "" if len(failed) == 1 else "s", ", ".join(failed)))
+    if failed:
+        raise SystemExit(1)
+
+
 def cmd_eval(_store, config, args):
     """Run the fixed task set through each agent and print how each did. It uses no project database."""
     from . import evals, evalset
@@ -513,6 +598,11 @@ def main(argv=None):
     cancel = sub.add_parser("cancel")
     cancel.add_argument("task")
     cancel.set_defaults(func=cmd_cancel)
+    doctor = sub.add_parser("doctor", help="check this machine and the configuration; creates nothing on GitHub")
+    doctor.add_argument("--skip-tests", action="store_true", help="do not run the test command on the base branch")
+    doctor.add_argument("--timeout", type=int, default=600, metavar="SECONDS",
+                        help="how long the test command may run (default 600)")
+    doctor.set_defaults(func=cmd_doctor)
     evaluate = sub.add_parser("eval", help="run a fixed set of tasks through each agent and report how each did")
     evaluate.add_argument("--agent", action="append", default=[], metavar="NAME",
                           help="an agent from the config (default: every agent that is not a mock)")
@@ -527,7 +617,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     config = load_config(args.config)
     try:
-        if args.command == "eval":                 # works in homes of its own; the project's database is not involved
+        if args.command in ("eval", "doctor"):     # neither uses the project's database
             args.func(None, config, args)
             return 0
         # Only `run` is the controller. Every other command reads or makes one small change, so it can run
