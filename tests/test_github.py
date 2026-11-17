@@ -102,5 +102,25 @@ class Retries(unittest.TestCase):
                 self.assertEqual((caught.exception.status, github.opener.calls), (code, answers))
 
 
+class Address(unittest.TestCase):
+    """The token goes in the Authorization header, so it only goes over https, or to this machine."""
+
+    def test_https_and_this_machine_are_accepted(self):
+        for url in ("https://api.github.com", "https://ghe.example.com/api/v3/", "http://127.0.0.1:8080",
+                    "http://127.0.0.2", "http://localhost:1", "http://[::1]:9"):
+            with self.subTest(url=url):
+                GitHub(url)
+
+    def test_anything_else_is_refused_without_repeating_what_was_written(self):
+        for url in ("http://api.github.com", "http://ghe.example.com/api/v3", "http://127.0.0.1.example.com",
+                    "http://localhost.example.com", "ftp://ghe.example.com", "api.github.com", "https:///v3", ""):
+            with self.subTest(url=url):
+                with self.assertRaises(ValueError):
+                    GitHub(url)
+        with self.assertRaises(ValueError) as caught:
+            GitHub("http://owner:hunter2@ghe.example.com")
+        self.assertNotIn("hunter2", str(caught.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

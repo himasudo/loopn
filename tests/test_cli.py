@@ -36,6 +36,14 @@ class CommandLine(CliCase):
         self.loopn("run", "--once")
         self.assertIn("CANCELLED", self.loopn("status").stdout)
 
+    def test_a_github_address_that_would_send_the_token_in_the_clear_is_refused(self):
+        self.approve()
+        self.config.write_text(self.config.read_text().replace(self.fake.url, "http://github.example.com/api/v3", 1))
+        result = self.loopn("run", "--once")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("github.api_url", result.stderr)
+        self.assertEqual(self.branches(), ["main"])
+
 
 class WhileAControllerRuns(CliCase):
     """Only `run` is the controller. Everything else can be used while it works."""

@@ -154,8 +154,12 @@ def build_pipeline(store, config, parallel=1):
     if acceptance_settings(config["policy"])["hidden_tests"] and tester is None:
         raise SystemExit("policy.acceptance.hidden_tests is on, so the config needs a [tester] table")
     token = lambda: os.environ.get(token_env, "")
-    return Pipeline(store, config["home"], adapters=adapters, github=GitHub(api, token), git_token=token,
-                    merge_github=GitHub(api, lambda: os.environ.get(merge_env, "")), fleet=fleet,
+    try:
+        client, merge_client = GitHub(api, token), GitHub(api, lambda: os.environ.get(merge_env, ""))
+    except ValueError as exc:
+        raise SystemExit("github.api_url: %s" % exc)
+    return Pipeline(store, config["home"], adapters=adapters, github=client, git_token=token,
+                    merge_github=merge_client, fleet=fleet,
                     planner=planner, tester=tester, runner=runner, poll=int(config.get("poll_seconds", 15)),
                     parallel=parallel)
 

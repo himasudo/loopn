@@ -56,7 +56,7 @@ Loopn stops and waits for the owner when:
 - a task has used all its attempts;
 - GitHub refuses the merge, or the pull request head is no longer the commit Loopn verified.
 
-A planner's output is untrusted input. It passes the same validation as a manifest written by hand and is approved through the same recorded approval, under the principal `loopn:autonomy`. Protected paths stay protected whatever a plan says. A merge is sent only with the verified commit SHA, so GitHub rejects it if anything was pushed to the branch afterwards. Merging can use its own token (`merge_token_env`), so the token that pushes branches need not be able to merge.
+A planner's output is untrusted input. It passes the same validation as a manifest written by hand and is approved through the same recorded approval, under the principal `loopn:autonomy`. Protected paths stay protected whatever a plan says. A merge is sent only with the verified commit SHA, so GitHub rejects it if anything was pushed to the branch afterwards. Merging can use its own token (`merge_token_env`), so the token that pushes branches need not be able to merge. The token is sent only over https (`github.api_url` may use http only for localhost, and Loopn refuses to start otherwise), and a response that GitHub cuts short is a network error: a read is repeated, a write never is.
 
 When verification or CI fails and attempts remain, the next attempt receives what the verifier saw (the reason and the test output) and the diff of the change that was rejected. After a CI failure the old pull request is closed first.
 

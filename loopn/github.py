@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import http.client
+import ipaddress
 import json
 import time
 import urllib.error
@@ -20,6 +21,21 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None  # never forward the token to another host
 
 
+def _checked(api_url):
+    """The API address without a trailing slash, or ValueError: the token is sent to it, so it must be https
+    (http only for this machine, which the tests and a local stand-in use). The address is not repeated in the
+    error, since it may carry a password."""
+    parts = urllib.parse.urlsplit(api_url if isinstance(api_url, str) else "")
+    host = parts.hostname or ""
+    try:
+        here = ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        here = host == "localhost"
+    if not host or not (parts.scheme == "https" or (parts.scheme == "http" and here)):
+        raise ValueError("the GitHub API address must start with https:// (http:// is allowed only for localhost)")
+    return api_url.rstrip("/")
+
+
 def _text(error):
     """What GitHub said with an error status, cut short. The body may itself be cut short in transit."""
     try:
@@ -36,7 +52,7 @@ def _pr(value):
 
 class GitHub:
     def __init__(self, api_url="https://api.github.com", token_provider=lambda: "", timeout=30, retry_delay=0.5):
-        self.api = api_url.rstrip("/")
+        self.api = _checked(api_url)
         self.token_provider = token_provider
         self.timeout = timeout
         self.retry_delay = retry_delay
