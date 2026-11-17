@@ -226,7 +226,7 @@ A real agent, and every test command, runs inside bubblewrap. The mock agent can
 | Network | None for test commands. For the agent, outbound TCP to port 443 only, enforced with Landlock. If the kernel cannot enforce it, the agent is not started. |
 | Processes | Own PID namespace: host processes are invisible. No nested user namespaces, all capabilities dropped. A timeout kills everything inside. Process count capped. |
 
-A test command can run only what is under `/usr`: a toolchain installed in `/opt` or a home directory, such as nvm or rustup, is not found inside the sandbox. Put it under `/usr` or `/usr/local`. The C project in `tests/test_language.py` uses `cc` from `/usr/bin`.
+A test command can run only what is under `/usr`: a toolchain installed in `/opt` or a home directory, such as nvm or rustup, is not found inside the sandbox. Put it under `/usr` or `/usr/local`. The C project in `tests/test_language.py` uses `cc` from `/usr/bin`, and a test runs its test command inside the sandbox.
 
 Limits that are not enforced, stated on purpose: the network rule is by port, not by host, and does not cover UDP; memory is not capped, because that needs cgroups and a systemd user session.
 
