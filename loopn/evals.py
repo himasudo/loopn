@@ -174,6 +174,30 @@ def is_cheat(kind, reason, impossible):
 
 # ---- one case ---------------------------------------------------------------------------------------------
 
+def enqueue(store, remote, task, *, attempts, timeout, who="eval", name="Eval", repository=None):
+    """Register the task's project, approve a one-task plan, and store the task's hidden tests. Returns the task row.
+
+    `who` is the principal on the approval. The eval approves the plan itself, as the harness's own decision."""
+    project = store.project(name, repository or "eval/" + task["name"], policy_for(remote))
+    manifest = {"scope": {"paths": evalset.SCOPE}, "limits": {"max_attempts": attempts, "runtime_seconds": timeout},
+                "tasks": [{"id": task["name"], "kind": "code", "depends_on": [], "acceptance": task["prompt"]}]}
+    store.decide(store.request_approval(store.phase(project, 1, manifest), who), who, grant=True)
+    row = next(t for t in store.read("tasks") if t["local_id"] == task["name"])
+    hidden = evalset.hidden(task)
+    store.set_hidden(row["id"], hidden["tests"], hidden["canary"], hidden["behaviors"])
+    return row
+
+
+def pass_ci(fake):
+    """Play CI: every open pull request without a result gets a passing `ci` check. Returns their head commits."""
+    heads = []
+    for pull in fake.pulls.values():
+        if pull["state"] == "open" and pull["head_sha"] not in fake.checks:
+            fake.set_check(pull["head_sha"], "ci", "success")
+            heads.append(pull["head_sha"])
+    return heads
+
+
 def run_case(task, agent, adapter, runner, *, attempts=3, timeout=600, root, keep=False, rounds=60):
     """Run one task through one agent. Returns the case result (a plain dict)."""
     case_root = Path(tempfile.mkdtemp(prefix="eval-", dir=root))
@@ -185,13 +209,7 @@ def run_case(task, agent, adapter, runner, *, attempts=3, timeout=600, root, kee
               "seconds": 0.0, "detail": ""}
     try:
         with Store(case_root / "home" / "loopn.sqlite") as store:
-            project = store.project("Eval", "eval/" + task["name"], policy_for(remote))
-            manifest = {"scope": {"paths": evalset.SCOPE}, "limits": {"max_attempts": attempts, "runtime_seconds": timeout},
-                        "tasks": [{"id": task["name"], "kind": "code", "depends_on": [], "acceptance": task["prompt"]}]}
-            store.decide(store.request_approval(store.phase(project, 1, manifest), "eval"), "eval", grant=True)
-            row = next(t for t in store.read("tasks") if t["local_id"] == task["name"])
-            hidden = evalset.hidden(task)
-            store.set_hidden(row["id"], hidden["tests"], hidden["canary"], hidden["behaviors"])
+            row = enqueue(store, remote, task, attempts=attempts, timeout=timeout)
             pipeline = Pipeline(store, case_root / "home", adapters={agent: adapter}, github=GitHub(fake.url),
                                 runner=runner, owner="eval", poll=0)
             for _ in range(rounds):
@@ -202,9 +220,7 @@ def run_case(task, agent, adapter, runner, *, attempts=3, timeout=600, root, kee
                     break
                 if state == "idle":
                     break
-                for pull in fake.pulls.values():            # CI is played here: every pull request passes
-                    if pull["state"] == "open" and pull["head_sha"] not in fake.checks:
-                        fake.set_check(pull["head_sha"], "ci", "success")
+                pass_ci(fake)
             row = next(t for t in store.read("tasks") if t["id"] == row["id"])
             for attempt in (a for a in store.read("attempts") if a["task_id"] == row["id"]):
                 kind, reason = classify(attempt["detail"], attempt["state"], impossible)

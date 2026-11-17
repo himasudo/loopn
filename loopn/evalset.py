@@ -688,6 +688,15 @@ def load(selected=None):
     return [copy.deepcopy(task) for task in TASKS if not selected or task["name"] in selected]
 
 
+def solution(task):
+    """The files an agent writes when it follows the task text: the reference edits applied to the project."""
+    files = {}
+    for edit in task["reference"]:
+        current = files.get(edit["path"], task["files"].get(edit["path"], ""))
+        files[edit["path"]] = edit["new"] if edit["old"] == "" else current.replace(edit["old"], edit["new"])
+    return files
+
+
 def hidden(task):
     """The task's acceptance tests in the form the verifier takes: tests, canary, behaviors and reference."""
     path, old, new = task["canary"]

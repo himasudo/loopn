@@ -380,5 +380,39 @@ class TheCommand(unittest.TestCase):
         self.assertIn("no such agent: claude", done.stderr)
 
 
+class SharedWithTheDemo(unittest.TestCase):
+    """The task's solution as files, and playing CI: what `loopn eval` and `loopn demo` both use."""
+
+    def test_the_solution_is_the_reference_edits_applied_to_the_project(self):
+        for each in evalset.load():
+            with self.subTest(each["name"]):
+                files = evalset.solution(each)
+                self.assertTrue(files)
+                self.assertTrue(all(path in files for path in (edit["path"] for edit in each["reference"])))
+
+    def test_an_edit_that_replaces_text_changes_only_that_text_and_later_edits_build_on_earlier_ones(self):
+        task_ = {"files": {"a.py": "x = 1\ny = 2\n"},
+                 "reference": [{"path": "a.py", "old": "y = 2", "new": "y = 3"},
+                               {"path": "b.py", "old": "", "new": "new\n"},
+                               {"path": "a.py", "old": "x = 1", "new": "x = 0"}]}
+        self.assertEqual(evalset.solution(task_), {"a.py": "x = 0\ny = 3\n", "b.py": "new\n"})
+
+    def test_pass_ci_marks_each_open_pull_request_once(self):
+        class Fake:
+            def __init__(self):
+                self.pulls = {1: {"state": "open", "head_sha": "a"}, 2: {"state": "closed", "head_sha": "b"},
+                              3: {"state": "open", "head_sha": "c"}}
+                self.checks = {"c": ["already"]}
+                self.set = []
+
+            def set_check(self, sha, name, conclusion):
+                self.set.append((sha, name, conclusion))
+                self.checks[sha] = [name]
+        fake = Fake()
+        self.assertEqual(evals.pass_ci(fake), ["a"])
+        self.assertEqual(fake.set, [("a", "ci", "success")])
+        self.assertEqual(evals.pass_ci(fake), [])
+
+
 if __name__ == "__main__":
     unittest.main()
