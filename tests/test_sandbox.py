@@ -149,13 +149,31 @@ class Environment(SandboxCase):
 
 class Network(SandboxCase):
     def listener(self):
+        """A local port that records what connects to it. It is closed, and the thread waiting on it ended, at cleanup."""
         server = socket.socket()
         server.bind(("127.0.0.1", 0))
         server.listen(5)
         accepted = []
-        thread = threading.Thread(target=lambda: accepted.append(server.accept()), daemon=True)
+
+        def accept():
+            try:
+                accepted.append(server.accept())
+            except OSError:         # closed before anything came
+                pass
+
+        def stop():
+            try:
+                server.shutdown(socket.SHUT_RDWR)      # wakes the thread that waits in accept()
+            except OSError:
+                pass
+            server.close()
+            thread.join(5)
+            for connection, _ in accepted:
+                connection.close()
+
+        thread = threading.Thread(target=accept, daemon=True)
         thread.start()
-        self.addCleanup(server.close)
+        self.addCleanup(stop)
         return server.getsockname()[1], accepted
 
     CONNECT = ("import socket, sys\ntry:\n    socket.create_connection(('127.0.0.1', %d), timeout=3)\n"
