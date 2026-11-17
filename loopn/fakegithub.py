@@ -10,8 +10,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import re
 import subprocess
+import sys
 import threading
 import urllib.parse
+
+
+class _Server(ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        # A client killed in the middle of a request is an ordinary event in the tests that kill the controller.
+        if not isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError)):
+            super().handle_error(request, client_address)
 
 
 class FakeGitHub:
@@ -70,7 +78,7 @@ class FakeGitHub:
                 self._handle("PATCH")
 
         ThreadingHTTPServer.request_queue_size = 128     # a busy CI machine reset connections at the default of 5
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = _Server(("127.0.0.1", 0), Handler)
         self.url = "http://127.0.0.1:%d" % self.server.server_address[1]
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
