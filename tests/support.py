@@ -73,9 +73,9 @@ def make_remote(root):
     return remote
 
 
-def manifest(tasks=None, max_attempts=1):
+def manifest(tasks=None, max_attempts=1, paths=("src/**",)):
     tasks = tasks or [("mul", [])]
-    return {"scope": {"paths": ["src/**"]},
+    return {"scope": {"paths": list(paths)},
             "limits": {"max_attempts": max_attempts, "runtime_seconds": 60},
             "tasks": [{"id": name, "kind": "code", "depends_on": deps, "acceptance": "implement " + name}
                       for name, deps in tasks]}
@@ -111,9 +111,9 @@ class PipelineCase(unittest.TestCase):
         self.fake.close()
         self.temp.cleanup()
 
-    def approve(self, tasks=None, max_attempts=1):
+    def approve(self, tasks=None, max_attempts=1, paths=("src/**",)):
         self.revision += 1
-        phase = self.store.phase(self.project, self.revision, manifest(tasks, max_attempts))
+        phase = self.store.phase(self.project, self.revision, manifest(tasks, max_attempts, paths))
         self.store.decide(self.store.request_approval(phase, "owner"), "owner", grant=True)
 
     def pipeline(self, script, owner="controller-a", parallel=1, adapter=None, runner=None):

@@ -72,8 +72,8 @@ class HappyPath(PipelineCase):
 
 
 class Refusals(PipelineCase):
-    def refused(self, script, expect, max_attempts=1):
-        self.approve(max_attempts=max_attempts)
+    def refused(self, script, expect, max_attempts=1, paths=("src/**",)):
+        self.approve(max_attempts=max_attempts, paths=paths)
         self.assertEqual(self.pipeline(script).run(), IDLE)
         self.assertEqual(self.task()["state"], "BLOCKED")
         self.assertIn(expect, self.task()["reason"])
@@ -93,6 +93,15 @@ class Refusals(PipelineCase):
     def test_ci_configuration_is_protected(self):
         self.refused({"mul": [{"files": {"src/calc.py": MUL, ".github/workflows/ci.yml": "on: push\n"}}]},
                      "protected path: .github/workflows/ci.yml")
+
+    def test_protected_paths_are_protected_in_any_letter_case(self):
+        # With a scope this wide, a differently cased name is inside it: only the protected check can stop it.
+        for path in ("Tests/test_calc.py", ".GitHub/workflows/ci.yml"):
+            with self.subTest(path=path):
+                self.tearDown()
+                self.setUp()
+                self.refused({"mul": [{"files": {"src/calc.py": MUL, path: "import unittest\n"}}]},
+                             "protected path: " + path, paths=("**",))
 
     def test_out_of_scope_change(self):
         self.refused({"mul": [{"files": {"src/calc.py": MUL, "setup.py": "import os\n"}}]}, "out of scope: setup.py")

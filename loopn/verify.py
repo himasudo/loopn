@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import shutil
 import tempfile
+import unicodedata
 
 from .store import fingerprint
 
@@ -26,6 +27,26 @@ def _matches(path, patterns):
     return any(fnmatchcase(path, pattern) for pattern in patterns)
 
 
+def _fold(text):
+    """`text` as a checkout on a case-insensitive file system that normalises Unicode would see it."""
+    return "".join(ch for ch in unicodedata.normalize("NFKC", text) if unicodedata.category(ch) != "Cf").casefold()
+
+
+def _dotgit(part):
+    """True for `.git` however a checkout might spell it: in another case, with invisible characters or trailing
+    dots and spaces, as an NTFS stream, or as its NTFS short name."""
+    return _fold(part).split(":", 1)[0].rstrip(". ") in (".git", "git~1")
+
+
+def _protected(path, patterns):
+    """True when the path is one the policy protects, whatever case or Unicode form it is written in. Scope is
+    matched exactly (see check_changes): folding only ever widens what is refused."""
+    if any(_dotgit(part) for part in path.split("/")) or _matches(path, patterns):
+        return True
+    folded = _fold(path)
+    return any(fnmatchcase(folded, _fold(pattern)) for pattern in patterns)
+
+
 def check_changes(repo, base_sha, tree_sha, scope, policy):
     """Return None when the change set is acceptable, otherwise the reason it is not."""
     changes = repo.changes(base_sha, tree_sha)
@@ -36,7 +57,7 @@ def check_changes(repo, base_sha, tree_sha, scope, policy):
     allowed = scope.get("paths") if isinstance(scope.get("paths"), list) else []
     entries = repo.entries(tree_sha)
     for status, path in changes:
-        if ".git" in path.split("/") or _matches(path, policy["protected"]):
+        if _protected(path, policy["protected"]):
             return "protected path: " + path
         if not _matches(path, allowed):
             return "out of scope: " + path
