@@ -1,7 +1,6 @@
 """Acceptance tests: hidden tests, fail on base, canary."""
 import unittest
 
-from loopn.publish import PublishRefused, publish
 from loopn.pipeline import IDLE, WAITING
 from loopn.store import Conflict
 from loopn.verify import command_hash
