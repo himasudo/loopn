@@ -470,6 +470,8 @@ Every stage change is one SQLite transaction, the commit Loopn creates is determ
 
 Also covered: one run killed at all 19 points in a row, and three kills in a row at the same point. `tests/test_crash_matrix.py`.
 
+**Random kills.** The 19 points are where a death is dangerous by design. `tests/test_soak.py` kills the controller wherever it happens to be instead: after a random delay of 30 ms to 1.5 s, with the Git and test-command processes it started left running, as after an out-of-memory kill, and starts a new one, up to ten times per goal. The goal has three tasks, two of them at once, each with acceptance tests. It must still end done with one branch, one pull request and one merge per task, no attempt run twice, a linear history, every recorded operation confirmed, one plan and one approval, and nothing left on disk. The normal test run plays two goals; `LOOPN_SOAK_TRIALS=N` and `LOOPN_SOAK_SEED=S` play more. It found two defects the named points did not reach: a workspace directory left behind when a kill came between recording the frozen tree and removing the directory, and an approval request left undecided when a kill came between asking and granting. 4 of the first 100 goals (979 kills) failed on one of them. Both are fixed, and 120 goals with 1,197 kills since then ended clean.
+
 ## Cheat suite
 
 A fixed list of ways an agent can fake completion, run against the real pipeline. It stops **10 of 17** with the project's own checks and **17 of 17** with acceptance tests (hidden tests, fail on base, canary), each run both ways. Acceptance tests are kept per task and the agent never sees them. `tests/cheats.py`, `tests/test_cheats.py`, `tests/test_acceptance.py`.
