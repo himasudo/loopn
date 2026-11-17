@@ -1,6 +1,7 @@
 """Minimal GitHub REST client: pull requests, check runs and what reviewers wrote. Standard library only."""
 from __future__ import annotations
 
+import http.client
 import json
 import time
 import urllib.error
@@ -17,6 +18,14 @@ class GitHubError(RuntimeError):
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None  # never forward the token to another host
+
+
+def _text(error):
+    """What GitHub said with an error status, cut short. The body may itself be cut short in transit."""
+    try:
+        return error.read().decode("utf-8", "replace")[:200]
+    except (OSError, http.client.HTTPException):
+        return ""
 
 
 def _pr(value):
@@ -55,8 +64,8 @@ class GitHub:
                 if attempt < tries and exc.code in (500, 502, 503, 504):
                     time.sleep(self.retry_delay * attempt)
                     continue
-                raise GitHubError(exc.code, exc.read().decode("utf-8", "replace")[:200]) from None
-            except (urllib.error.URLError, OSError, ValueError) as exc:
+                raise GitHubError(exc.code, _text(exc)) from None
+            except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as exc:
                 if attempt < tries:
                     time.sleep(self.retry_delay * attempt)
                     continue

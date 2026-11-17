@@ -1,4 +1,5 @@
 """The GitHub client repeats reads that fail in transit and never repeats a write."""
+import http.client
 import io
 import json
 import unittest
@@ -71,6 +72,34 @@ class Retries(unittest.TestCase):
                 with self.assertRaises(GitHubError):
                     github._request(method, "/x", {"a": 1})
                 self.assertEqual(github.opener.calls, 1)
+
+    def test_a_read_survives_a_response_cut_short(self):
+        github = self.client(http.client.IncompleteRead(b"[{", 40), http.client.BadStatusLine(""), {"ok": 1})
+        self.assertEqual(github._request("GET", "/x"), {"ok": 1})
+        self.assertEqual(github.opener.calls, 3)
+
+    def test_a_write_cut_short_is_a_network_error_and_is_not_repeated(self):
+        for error in (http.client.IncompleteRead(b"", 40), http.client.BadStatusLine("")):
+            with self.subTest(error=type(error).__name__):
+                github = self.client(error, {"ok": 1})
+                with self.assertRaises(GitHubError) as caught:
+                    github._request("PUT", "/x", {"a": 1})
+                self.assertEqual((caught.exception.status, github.opener.calls), ("network", 1))
+
+    def test_an_error_whose_body_cannot_be_read_still_carries_its_status(self):
+        class Broken:
+            def read(self, *args):
+                raise http.client.IncompleteRead(b"", 5)
+
+            def close(self):
+                pass
+
+        for code, answers in ((422, 1), (503, 3)):
+            with self.subTest(code=code):
+                github = self.client(*[urllib.error.HTTPError("http://x", code, "err", {}, Broken())] * answers)
+                with self.assertRaises(GitHubError) as caught:
+                    github._request("GET", "/x")
+                self.assertEqual((caught.exception.status, github.opener.calls), (code, answers))
 
 
 if __name__ == "__main__":
