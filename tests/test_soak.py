@@ -8,15 +8,17 @@ are after an out-of-memory kill. A new controller starts after every kill, as a 
 start one. Whatever the kills were, a goal of three tasks, two of them at once, must end DONE with
 one branch, one pull request and one merge per task, and nothing left on disk.
 
-A second goal is the same, except that CI fails on the first pull request of one task. That pull
-request is closed and the task is tried again, so the kills also land in the closing and in the
-second attempt, which is merged.
+Two more kinds of goal send a task back. In one, CI fails on the first pull request of a task: it is
+closed, and the task's second attempt is merged. In the other, two tasks add a function to the same
+file: the one merged second no longer fits, is given back without using up an attempt, and is done
+again alone on the new branch.
 
 The timing is real, so two runs do not die at the same places. LOOPN_SOAK_TRIALS (default 2) sets
-how many goals are run, LOOPN_SOAK_SEED (default 1) the seed of the delays, LOOPN_SOAK_PARALLEL
-(default 2) how many tasks the controller runs at once. A goal that ends with fewer than MIN_KILLS
-kills is checked like the others but not counted, and another is run, because it proves little.
-A failure prints the kill log: when each kill came, and which stage each running attempt was in.
+how many goals of each kind are run, LOOPN_SOAK_SEED (default 1) the seed of the delays,
+LOOPN_SOAK_PARALLEL (default 2) how many tasks the controller runs at once. A goal that ends with
+fewer than MIN_KILLS kills, or without the task having been sent back, is checked like the others
+but not counted, and another is run, because it proves little. A failure prints the kill log: when
+each kill came, and which stage each running attempt was in.
 """
 import collections
 import json
@@ -30,7 +32,8 @@ import tempfile
 import time
 import unittest
 
-from support import CliCase, REPO_ROOT, git, manifest
+from loopn.store import CONFLICT
+from support import CALC, CliCase, REPO_ROOT, git, manifest
 
 TASKS = [("alpha", []), ("bravo", []), ("charlie", ["alpha"])]    # alpha and bravo run together, charlie after alpha
 FACTOR = {"alpha": 3, "bravo": 5, "charlie": 7}
@@ -42,30 +45,42 @@ MIN_KILLS = 3                 # a goal with fewer kills is not counted
 SHORTEST, LONGEST = 0.03, 1.5  # seconds before a kill, drawn evenly on a log scale
 ROUND_LIMIT = 120             # seconds one controller may take when it is not killed
 
+Attempt = collections.namedtuple("Attempt", "task state stage n pr branch commit merge detail exclusive")
+
 
 def source(name):
     return "def %s(x):\n    return x * %d\n" % (name, FACTOR[name])
 
 
-def acceptance(name, expected):
+def appended(name):
+    """The same function, added to the end of src/calc.py."""
+    return "\n\n" + source(name)
+
+
+def acceptance(name, expected, module):
     return ('import sys\nimport unittest\nsys.path.insert(0, "src")\nimport %s\n\n\n'
             "class Acceptance(unittest.TestCase):\n    def test_%s(self):\n"
-            "        self.assertEqual(%s.%s(6), %d)\n" % (name, name, name, name, expected))
+            "        self.assertEqual(%s.%s(6), %d)\n" % (module, name, module, name, expected))
 
 
-def hidden(name):
+def written(name, module=None):
+    """What the tester writes for a task: tests, canary, behaviors, and a reference change to src/<module>.py."""
     path = "tests/test_acceptance_%s.py" % name
-    return {"tests": {path: acceptance(name, 6 * FACTOR[name])}, "canary": {path: acceptance(name, 6 * FACTOR[name] + 1)},
-            "behaviors": ["%s multiplies by %d" % (name, FACTOR[name])],
-            "reference": [{"path": "src/%s.py" % name, "old": "", "new": source(name)}]}
+    reference = ({"path": "src/calc.py", "old": CALC, "new": CALC + appended(name)} if module == "calc"
+                 else {"path": "src/%s.py" % name, "old": "", "new": source(name)})
+    return {"tests": {path: acceptance(name, 6 * FACTOR[name], module or name)},
+            "canary": {path: acceptance(name, 6 * FACTOR[name] + 1, module or name)},
+            "behaviors": ["%s multiplies by %d" % (name, FACTOR[name])], "reference": [reference]}
 
 
 class RandomKills(CliCase):
     level = "autonomous"
     script = {name: [{"files": {"src/%s.py" % name: source(name)}}] for name, _ in TASKS}
-    hidden = {name: hidden(name) for name, _ in TASKS}
+    hidden = {name: written(name) for name, _ in TASKS}
     max_attempts = 1
     broken = None               # the task whose first pull request fails CI, if any
+    shared = ()                 # the tasks that add to src/calc.py
+    sent_back = 0               # tasks a goal must have sent back to count
 
     landed = collections.Counter()      # the stage of every running attempt at every kill, over all goals
     unconfirmed = collections.Counter()  # the external effects recorded as intended but not yet confirmed at a kill
@@ -131,67 +146,77 @@ class RandomKills(CliCase):
             self.pass_ci()
         self.fail("did not complete")
 
+    def assert_sent_back(self, tries):
+        """Which tasks had a second attempt, and why. tries: task -> its attempts, oldest first."""
+        self.assertEqual({name: len(attempts) for name, attempts in tries.items()}, {name: 1 for name in tries})
+
     def assert_clean_result(self):
+        """Check everything the goal left behind. Returns how many tasks were sent back."""
         self.assertEqual(self.query("PRAGMA integrity_check"), [("ok",)])
-        rows = self.query("""SELECT t.local_id, a.state, a.stage, a.n, a.pr_number, a.branch, a.commit_sha, a.merge_sha, a.detail
-                             FROM attempts a JOIN tasks t ON t.id=a.task_id ORDER BY t.local_id, a.n""")
+        rows = [Attempt(*row) for row in self.query("""
+            SELECT t.local_id, a.state, a.stage, a.n, a.pr_number, a.branch, a.commit_sha, a.merge_sha, a.detail, a.exclusive
+            FROM attempts a JOIN tasks t ON t.id=a.task_id ORDER BY t.local_id, a.rowid""")]
         names = sorted(name for name, _ in TASKS)
-        tries = {name: 2 if name == self.broken else 1 for name in names}
-        wanted = []
-        for name in names:
-            if name == self.broken:
-                wanted.append((name, "FAILED", "PUBLISHED", 1))        # its pull request was closed
-            wanted.append((name, "DONE", "CI_GREEN", tries[name]))
-        self.assertEqual([row[:4] for row in rows], wanted)            # none duplicated, none missing
-        self.assertEqual(len({row[4] for row in rows}), len(rows))     # a pull request number each
-        self.assertEqual(self.fake.created(), len(rows))               # one pull request per attempt, ever
-        self.assertEqual(len(self.fake.pulls), len(rows))
-        self.assertEqual(self.fake.merges, len(names))                 # merged once per task, through the API
-        self.assertEqual(sorted(self.branches()), sorted([row[5] for row in rows] + ["main"]))
+        tries = {name: [row for row in rows if row.task == name] for name in names}
+        for name, attempts in tries.items():                     # none missing, none duplicated
+            self.assertTrue(attempts, name)
+            self.assertEqual(attempts[-1][1:3], ("DONE", "CI_GREEN"), name)
+            self.assertEqual({row.state for row in attempts[:-1]} - {"FAILED"}, set(), name)
+        self.assert_sent_back(tries)
+
+        published = [row for row in rows if row.pr is not None]    # one pull request for each, ever, and no other
+        self.assertEqual(len({row.pr for row in published}), len(published))
+        self.assertEqual(self.fake.created(), len(published))
+        self.assertEqual(len(self.fake.pulls), len(published))
+        self.assertEqual(self.fake.merges, len(names))             # merged once per task, through the API
+        self.assertEqual(sorted(self.branches()), sorted([row.branch for row in published] + ["main"]))
         remote_git = lambda *args: git(self.root, "--git-dir", str(self.remote), *args)
-        for name, state, _, n, number, branch, commit, merge_sha, detail in rows:
-            self.assertEqual(remote_git("rev-parse", branch), commit, name)
-            pull = self.fake.pulls[number]
-            if state == "DONE":
-                self.assertEqual(merge_sha, commit, name)
-                remote_git("merge-base", "--is-ancestor", commit, "main")      # fails if it is not on main
-                if n > 1:
-                    self.assertIn("check ci concluded failure", pull["body"])   # the new pull request says why
-            else:
-                self.assertIsNone(merge_sha, name)
-                self.assertEqual((pull["state"], pull["merged"]), ("closed", False), name)
-                self.assertIn("check ci concluded failure", detail)
-                with self.assertRaises(subprocess.CalledProcessError, msg=name):
-                    remote_git("merge-base", "--is-ancestor", commit, "main")  # it never reached main
+        for row in published:
+            pull = self.fake.pulls[row.pr]
+            self.assertEqual(remote_git("rev-parse", row.branch), row.commit, row.task)
+            if row.state == "DONE":
+                self.assertEqual(row.merge, row.commit, row.task)
+                remote_git("merge-base", "--is-ancestor", row.commit, "main")      # fails if it is not on main
+            else:                                                   # CI failed on it: closed, and never merged
+                self.assertIsNone(row.merge, row.task)
+                self.assertEqual((pull["state"], pull["merged"]), ("closed", False), row.task)
+                with self.assertRaises(subprocess.CalledProcessError, msg=row.task):
+                    remote_git("merge-base", "--is-ancestor", row.commit, "main")
         self.assertEqual(remote_git("rev-list", "--count", "main"), str(1 + len(names)))   # the seed and one each
         self.assertEqual(remote_git("rev-list", "--merges", "main"), "")                   # history stays linear
         files = set(remote_git("ls-tree", "-r", "--name-only", "main").splitlines())
         for name in names:
-            self.assertLessEqual({"src/%s.py" % name, "tests/test_acceptance_%s.py" % name}, files)
-        counts = {"MERGE": len(names), "PR": len(rows), "PUSH": len(rows)}
-        if self.broken:
-            counts["CLOSE"] = 1
+            module = "calc" if name in self.shared else name
+            self.assertLessEqual({"src/%s.py" % module, "tests/test_acceptance_%s.py" % name}, files)
+        for name in self.shared:
+            self.assertIn("def %s(" % name, remote_git("show", "main:src/calc.py"))   # no one's change was lost
+
+        closed = [row for row in published if row.state == "FAILED"]
+        counts = {"MERGE": len(names), "PR": len(published), "PUSH": len(published)}
+        if closed:
+            counts["CLOSE"] = len(closed)
         self.assertEqual(self.query("SELECT kind, state, COUNT(*) FROM operations GROUP BY kind, state ORDER BY kind"),
                          [(kind, "CONFIRMED", counts[kind]) for kind in sorted(counts)])
+        charged = {name: sum(1 for row in tries[name] if row.pr is not None or row.state == "DONE") for name in names}
         self.assertEqual(self.query("SELECT local_id, state, attempts_used FROM tasks ORDER BY local_id"),
-                         [(name, "COMPLETED", tries[name]) for name in names])
+                         [(name, "COMPLETED", charged[name]) for name in names])
         self.assertEqual(self.query("SELECT state FROM phases"), [("APPROVED",)])         # one plan
         self.assertEqual(self.query("SELECT principal, state FROM approvals"), [("loopn:autonomy", "GRANTED")])
         self.assertEqual(self.query("SELECT COUNT(*) FROM hidden")[0][0], len(names))     # tests written once each
         for leftover in ("work", "verify", "plan", "tester"):
             directory = self.home / leftover
             self.assertEqual(list(directory.iterdir()) if directory.exists() else [], [], leftover)
+        return sum(1 for attempts in tries.values() if len(attempts) > 1)
 
     def goal(self, seed, log):
-        """One goal, run to the end under kills. Returns how many there were."""
+        """One goal, run to the end under kills. Returns how many kills there were, and how many tasks were sent back."""
         self.assertEqual(self.loopn("project", "add").returncode, 0)
         self.assertEqual(self.loopn("goal", "add", self.goal_text).returncode, 0)
         try:
             kills = self.play(random.Random(seed), log)
-            self.assert_clean_result()
+            return kills, self.assert_clean_result()
         except AssertionError as exc:
             raise AssertionError("seed %d: %s\nkill log:\n  %s" % (seed, exc, "\n  ".join(log))) from None
-        return kills
 
     def test_random_kills(self):
         counted = total = 0
@@ -201,10 +226,10 @@ class RandomKills(CliCase):
             if number:
                 self.tearDown()
                 self.setUp()
-            kills = self.goal(SEED + number, [])
+            kills, sent_back = self.goal(SEED + number, [])
             total += kills
-            counted += kills >= MIN_KILLS
-        self.assertEqual(counted, TRIALS, "the controller was seldom killed, so this proves little")
+            counted += kills >= MIN_KILLS and sent_back >= self.sent_back
+        self.assertEqual(counted, TRIALS, "the controller was seldom killed, or no task was sent back: this proves little")
         if "LOOPN_SOAK_TRIALS" in os.environ:
             sys.stderr.write("\n%s: %d goals, %d kills\n  attempts running at a kill, by stage: %s\n"
                              "  effects recorded but not confirmed at a kill: %s\n"
@@ -216,10 +241,51 @@ class RandomKillsWithFailedCI(RandomKills):
     """CI fails on bravo's first pull request. It is closed, bravo is tried again, and the second one is merged."""
     max_attempts = 2
     broken = "bravo"
+    sent_back = 1
     script = {**RandomKills.script, "bravo": [{"files": {"src/bravo.py": source("bravo")}},
                                               {"files": {"src/bravo.py": source("bravo") + "# second try\n"}}]}
     landed = collections.Counter()
     unconfirmed = collections.Counter()
+
+    def assert_sent_back(self, tries):
+        self.assertEqual({name: len(attempts) for name, attempts in tries.items()},
+                         {name: 2 if name == self.broken else 1 for name in tries})
+        first, second = tries[self.broken]
+        self.assertEqual((first.state, first.stage, first.n, second.n), ("FAILED", "PUBLISHED", 1, 2))
+        self.assertIn("check ci concluded failure", first.detail)
+        self.assertIn("check ci concluded failure", self.fake.pulls[second.pr]["body"])    # the new pull request says why
+
+
+class RandomKillsWithConflict(RandomKills):
+    """alpha and bravo both add a function to src/calc.py. The one merged second no longer fits the branch.
+
+    It is given back, which does not use up an attempt, and redone alone on the branch as it now is. It never
+    became a pull request. Which one it is depends on which was merged first, so the test does not name it.
+    """
+    shared = ("alpha", "bravo")
+    sent_back = 1
+    script = {**RandomKills.script, "alpha": [{"append": {"src/calc.py": appended("alpha")}}],
+              "bravo": [{"append": {"src/calc.py": appended("bravo")}}]}
+    hidden = {**RandomKills.hidden, "alpha": written("alpha", "calc"), "bravo": written("bravo", "calc")}
+    landed = collections.Counter()
+    unconfirmed = collections.Counter()
+
+    def setUp(self):
+        if PARALLEL < 2:
+            self.skipTest("one task at a time, nothing is merged under another's feet")
+        super().setUp()
+
+    def assert_sent_back(self, tries):
+        again = [name for name, attempts in tries.items() if len(attempts) > 1]
+        self.assertLessEqual(len(again), 1, tries)         # a goal where one task finished before the other began has none
+        self.assertTrue(set(again) <= set(self.shared), again)
+        for name in again:
+            first, second = tries[name]
+            self.assertEqual((first.state, first.stage, first.pr, first.branch, first.commit, first.exclusive),
+                             ("FAILED", "VERIFIED", None, None, None, 0), name)
+            self.assertTrue(first.detail.startswith(CONFLICT), first.detail)
+            self.assertIn("src/calc.py", first.detail)
+            self.assertEqual((second.n, second.exclusive), (1, 1), name)    # not charged, so it is the first, and alone
 
 
 if __name__ == "__main__":
