@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "loopn"
+version = "0.1.0"
+description = "A self-hosted control plane above coding agents: plan, sandbox, verify independently, publish, merge."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+authors = [{ name = "Himanshu Kandpal" }]
+
+[project.scripts]
+loopn = "loopn.cli:main"
+
+[tool.setuptools]
+packages = ["loopn", "loopn.adapters"]
+
+[tool.setuptools.package-data]
+loopn = ["page.html"]

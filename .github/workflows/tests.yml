@@ -26,4 +26,6 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           bwrap --version
           uname -r
+      - name: Install the build tool the packaging test uses
+        run: python -m pip install setuptools
       - run: python -m unittest discover -s tests -v

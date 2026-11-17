@@ -376,7 +376,7 @@ The rows follow the ways of cheating that two public studies of coding agents fo
 
 ## Run the tests
 
-Python 3.11 or newer and Git 2.38 or newer. No other dependencies.
+Python 3.11 or newer and Git 2.38 or newer. No other dependencies. `pip install .` (or `pipx install .`) from a clone puts a `loopn` command on the path; the examples below use `python3 -m loopn.cli`, which works from a clone without installing.
 
 ```bash
 python3 -m unittest discover -s tests -v
