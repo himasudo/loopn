@@ -781,9 +781,13 @@ class Store:
             self.event(cursor, "attempt", attempt_id, "stage", {"stage": stage, **fields})
 
     def stage_since(self, attempt_id, stage):
-        """When the attempt first reached the stage, from the event that recorded it; None if it never did."""
+        """When the attempt last reached the stage, from the event that recorded it; None if it never did.
+
+        An attempt reaches a stage once, unless the owner takes it up again (`retry`): that is recorded as reaching
+        it again, so what is timed from it starts over.
+        """
         rows = self.db.execute("SELECT at, detail FROM events WHERE entity='attempt' AND entity_id=? AND action='stage' "
-                               "ORDER BY seq", (attempt_id,))
+                               "ORDER BY seq DESC", (attempt_id,))
         return next((row["at"] for row in rows if json.loads(row["detail"]).get("stage") == stage), None)
 
     def heartbeat(self, attempt_id, fence, *, ttl=120):

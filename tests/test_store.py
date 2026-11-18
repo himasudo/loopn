@@ -401,13 +401,13 @@ class StageTimeTests(StoreCase):
         self.assertEqual(self.store.stage_since(attempt["id"], "PUBLISHED"), 1020.0)
         self.assertIsNone(self.store.stage_since(attempt["id"], "CI_GREEN"))
 
-    def test_it_is_the_first_time_and_it_belongs_to_the_attempt(self):
+    def test_it_is_the_latest_time_and_it_belongs_to_the_attempt(self):
         self.approve(max_attempts=2)
         first = self.store.claim("w")
         self.store.advance(first["id"], first["fence"], "VERIFIED", base_sha="b" * 40, tree_sha="t" * 40)
         self.now[0] += 5
-        self.store.advance(first["id"], first["fence"], "VERIFIED")                 # again: the first time stands
-        self.assertEqual(self.store.stage_since(first["id"], "VERIFIED"), 1000.0)
+        self.store.advance(first["id"], first["fence"], "VERIFIED")                 # reached again: the time starts over
+        self.assertEqual(self.store.stage_since(first["id"], "VERIFIED"), 1005.0)
         self.assertIsNone(self.store.stage_since("someone-elses", "VERIFIED"))
         self.store.fail(first["id"], first["fence"], "verification: no")
         self.now[0] += 5
@@ -415,7 +415,7 @@ class StageTimeTests(StoreCase):
         self.assertIsNone(self.store.stage_since(second["id"], "VERIFIED"))
         self.store.advance(second["id"], second["fence"], "VERIFIED", base_sha="b" * 40, tree_sha="t" * 40)
         self.assertEqual(self.store.stage_since(second["id"], "VERIFIED"), 1010.0)
-        self.assertEqual(self.store.stage_since(first["id"], "VERIFIED"), 1000.0)
+        self.assertEqual(self.store.stage_since(first["id"], "VERIFIED"), 1005.0)
 
 
 OLD_TASKS = """CREATE TABLE tasks(
