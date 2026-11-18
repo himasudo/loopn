@@ -1,10 +1,11 @@
 """End-to-end tests on the mock adapter: approval to merged pull request, and every refusal on the way."""
 import unittest
 
+from loopn.adapters import MockAdapter
 from loopn.github import GitHubError
 from loopn.pipeline import IDLE, WAITING
 from loopn.publish import PublishRefused, publish
-from loopn.store import StaleFence
+from loopn.store import JUDGED, StaleFence
 
 from support import BROKEN, MUL, PipelineCase
 
@@ -149,6 +150,141 @@ class Refusals(PipelineCase):
         self.assertEqual(self.adapter.calls, [("mul", 1), ("mul", 2)])
         self.assertEqual(self.attempt()["n"], 2)
         self.assertEqual(self.fake.created(), 1)
+
+
+class Published(PipelineCase):
+    def published(self):
+        self.approve()
+        pipeline = self.pipeline(GOOD)
+        pipeline.run()
+        return pipeline, self.attempt()
+
+
+class WaitingForChecks(Published):
+    """A check that never appears, or never finishes, cannot hold an attempt for ever. Until it ends, the attempt
+    also holds the project's turn to merge."""
+
+    def test_a_check_that_never_appears_ends_the_wait_after_two_hours(self):
+        pipeline, attempt = self.published()
+        self.now[0] += 119 * 60
+        self.assertEqual(pipeline.run(), WAITING)
+        self.assertEqual(self.attempt()["stage"], "PUBLISHED")
+        self.now[0] += 2 * 60
+        self.assertEqual(pipeline.run(), IDLE)
+        self.assertEqual(self.task()["state"], "BLOCKED")
+        self.assertEqual(self.task()["reason"], "no result from CI within 120 minutes of the push: "
+                         "waiting for check: ci; the pull request is still open")
+        self.assertEqual(self.attempt()["state"], "FAILED")
+        self.assertEqual(self.fake.pulls[attempt["pr_number"]]["state"], "open")      # left for the owner
+        self.assertEqual((self.fake.merges, self.fake.created()), (0, 1))
+
+    def test_a_check_that_keeps_running_ends_the_wait_too(self):
+        pipeline, attempt = self.published()
+        self.fake.set_check(attempt["commit_sha"], "ci", None, status="in_progress")
+        self.now[0] += 119 * 60
+        self.assertEqual(pipeline.run(), WAITING)
+        self.now[0] += 2 * 60
+        self.assertEqual(pipeline.run(), IDLE)
+        self.assertEqual(self.task()["state"], "BLOCKED")
+        self.assertIn("check still running: ci", self.task()["reason"])
+
+    def test_a_check_that_passed_late_is_a_pass(self):
+        pipeline, attempt = self.published()
+        self.now[0] += 10 * 60 * 60
+        self.fake.set_check(attempt["commit_sha"], "ci", "success")
+        self.assertEqual(pipeline.run(), WAITING)                    # supervised: now it waits for the owner
+        self.assertEqual(self.attempt()["stage"], "CI_GREEN")
+        self.assertEqual(self.task()["state"], "ACTIVE")
+
+    def test_a_check_that_failed_late_is_a_failure_not_a_timeout(self):
+        pipeline, attempt = self.published()
+        self.now[0] += 10 * 60 * 60
+        self.fake.set_check(attempt["commit_sha"], "ci", "failure")
+        self.assertEqual(pipeline.run(), IDLE)
+        self.assertEqual(self.task()["state"], "BLOCKED")
+        self.assertIn("concluded failure", self.task()["reason"])
+        self.assertNotIn("no result from CI", self.task()["reason"])
+
+    def test_the_wait_is_counted_from_the_push_not_from_when_a_controller_started(self):
+        self.published()
+        self.now[0] += 100 * 60
+        self.assertEqual(self.pipeline(GOOD, owner="controller-b").run(), WAITING)
+        self.now[0] += 21 * 60
+        self.assertEqual(self.pipeline(GOOD, owner="controller-c").run(), IDLE)
+        self.assertEqual(self.task()["state"], "BLOCKED")
+        self.assertIn("within 120 minutes", self.task()["reason"])
+
+    def test_the_limit_is_reached_to_the_second(self):
+        self.published()
+        pipeline = self.pipeline(GOOD)
+        self.now[0] += 120 * 60 - 1
+        self.assertEqual(pipeline.run(), WAITING)
+        self.now[0] += 1
+        self.assertEqual(pipeline.run(), IDLE)
+        self.assertEqual(self.task()["state"], "BLOCKED")
+
+    def test_what_counts_is_the_time_since_the_push_not_the_time_the_agent_took(self):
+        test = self
+
+        class Slow(MockAdapter):
+            def run(self, *args, **kwargs):
+                test.now[0] += 3 * 60 * 60                                  # three hours of work
+                return super().run(*args, **kwargs)
+
+        self.approve()
+        pipeline = self.pipeline(GOOD, adapter=Slow(GOOD))
+        pipeline.run()
+        self.assertEqual(self.attempt()["stage"], "PUBLISHED")
+        self.now[0] += 100 * 60
+        self.assertEqual(pipeline.run(), WAITING)
+        self.now[0] += 21 * 60
+        self.assertEqual(pipeline.run(), IDLE)
+        self.assertEqual(self.task()["state"], "BLOCKED")
+
+    def test_an_attempt_with_no_recorded_push_is_counted_from_when_it_started(self):
+        self.now[0] = 500000.0                  # far from zero, so a missing start cannot be taken for the epoch
+        pipeline, _ = self.published()
+        self.store.db.execute("DELETE FROM events WHERE entity='attempt' AND action='stage' AND detail LIKE '%PUBLISHED%'")
+        self.now[0] += 119 * 60
+        self.assertEqual(pipeline.run(), WAITING)
+        self.now[0] += 2 * 60
+        self.assertEqual(pipeline.run(), IDLE)
+        self.assertEqual(self.task()["state"], "BLOCKED")
+
+    def test_the_agent_is_not_charged_for_a_check_that_never_came(self):
+        pipeline, _ = self.published()
+        self.now[0] += 121 * 60
+        pipeline.run()
+        self.assertEqual(self.task()["attempts_used"], 0)
+        self.assertFalse(self.task()["reason"].startswith(JUDGED))
+        self.assertEqual(self.store.agent_outcomes(), {})
+
+
+class WaitingForChecksWithAttemptsLeft(Published):
+    def test_it_is_not_tried_again_because_the_next_attempt_would_wait_the_same_way(self):
+        self.approve(max_attempts=2)
+        pipeline = self.pipeline(GOOD)
+        pipeline.run()
+        attempt = self.attempt()
+        self.now[0] += 121 * 60
+        self.assertEqual(pipeline.run(), IDLE)
+        self.assertEqual(self.task()["state"], "BLOCKED")
+        self.assertEqual(len(self.store.read("attempts")), 1)
+        self.assertEqual(self.fake.created(), 1)
+        self.assertEqual(self.fake.pulls[attempt["pr_number"]]["state"], "open")
+
+
+class WaitingForChecksWithAShorterLimit(Published):
+    ci_timeout_minutes = 5
+
+    def test_the_policy_sets_the_limit(self):
+        pipeline, _ = self.published()
+        self.now[0] += 4 * 60
+        self.assertEqual(pipeline.run(), WAITING)
+        self.now[0] += 2 * 60
+        self.assertEqual(pipeline.run(), IDLE)
+        self.assertEqual(self.task()["state"], "BLOCKED")
+        self.assertIn("within 5 minutes", self.task()["reason"])
 
 
 class AfterPublication(PipelineCase):

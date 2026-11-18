@@ -166,6 +166,7 @@ Loopn stops and waits for the owner when:
 
 - a plan asks for paths, a task count or an attempt count outside the limits;
 - a task has used all its attempts;
+- a required check has not reported two hours after the push (`ci_timeout_minutes` changes the limit; see How one task runs);
 - GitHub refuses the merge, or the pull request head is no longer the commit Loopn verified.
 
 A planner's output is untrusted input. It passes the same validation as a manifest written by hand and is approved through the same recorded approval, under the principal `loopn:autonomy`. Protected paths stay protected whatever a plan says. A merge is sent only with the verified commit SHA, so GitHub rejects it if anything was pushed to the branch afterwards. Merging can use its own token (`merge_token_env`), so the token that pushes branches need not be able to merge. The token is sent only over https (`github.api_url` may use http only for localhost, and Loopn refuses to start otherwise), and a response that GitHub cuts short is a network error: a read is repeated, a write never is.
@@ -374,8 +375,10 @@ Every stage change is one SQLite transaction, and a push, a pull request, a clos
 | Agent | Routing picks one that is available (see Agents and routing); its adapter runs it in the workspace and reports how the run ended. |
 | Verify | Loopn builds a tree from the files (ignoring any `.git` the agent created), diffs it against the base, and refuses changes outside the task's scope, changes to protected paths (in any letter case), symlinks, oversized files and likely secrets. Tests run on a fresh export with the command from project policy, then the acceptance tests and the canary. |
 | Publish | With several attempts at once, the attempt first takes its turn and is put on the branch as it is now (see Parallel tasks). Loopn creates the commit itself, pushes one branch and opens one pull request whose body is a report of what Loopn checked, not what the agent claims. It refuses any tree without a passing verdict for that exact base, tree, test command and policy. |
-| CI | Only check runs on the pushed commit count. A skipped required check is a failure, and a failure sends the work back with the CI result. A request from a listed reviewer does the same (see Review comments). |
+| CI | Only check runs on the pushed commit count. A skipped required check is a failure, and a failure sends the work back with the CI result. A check that has not reported after the CI timeout blocks the task (below). A request from a listed reviewer does the same as a failure (see Review comments). |
 | Merge | Loopn merges with the verified SHA, or the owner merges on GitHub in `supervised` mode. Dependent tasks then start from the merged result. |
+
+The wait for CI has a limit, counted from the push: `ci_timeout_minutes` in `[policy]`, a whole number of minutes from 1 to 1440, 120 when it is not set. A required check that no workflow reports, or a runner that never starts, would otherwise hold the attempt, and with it the project's turn to merge, for ever. When no result has come by then the attempt ends, the task is blocked for the owner with the reason, and the pull request stays open. Nothing is charged to the agent: its attempt count and its record are untouched, and the task is not tried again, because the next attempt would wait for the same check. A check that fails is sent back at once, and one that passes late still passes, so the limit only ever ends a wait that has no result.
 
 ## Parallel tasks
 
@@ -556,7 +559,7 @@ wrote loopn.toml
 The result is checked by the rules `loopn project add` applies, and the file is written only if it passes. Two settings decide how far Loopn can be trusted with a repository, and both are in the file with a comment:
 
 - `protected` replaces the default list instead of adding to it, so the file repeats the defaults. Anything a task must not change goes here.
-- `required_checks` is what a merge waits for. Empty means a pull request is merged as soon as it is opened. A name that no workflow reports means every pull request waits for it, with no timeout. `init` leaves out a job whose name it cannot tell from the file (an expression, a condition, a reusable workflow) and says why, because a guess would be wrong in that second way. A workflow that runs only for some paths keeps its checks in the list and is flagged, because a pull request that changes none of those paths never gets them. `loopn doctor` compares the names with what the base commit reports.
+- `required_checks` is what a merge waits for. Empty means a pull request is merged as soon as it is opened. A name that no workflow reports means every pull request waits for it until the CI timeout gives up (see How one task runs). `init` leaves out a job whose name it cannot tell from the file (an expression, a condition, a reusable workflow) and says why, because a guess would be wrong in that second way. A workflow that runs only for some paths keeps its checks in the list and is flagged, because a pull request that changes none of those paths never gets them. `loopn doctor` compares the names with what the base commit reports.
 
 The configuration is not a secret (the token is read from the environment), but its home directory, `.loopn/` next to it, holds the database and work directories, so it belongs in `.gitignore`.
 
@@ -574,7 +577,7 @@ The configuration is not a secret (the token is read from the environment), but 
 | `token` | The token variable is set (a local GitHub stand-in needs none) |
 | `remote`, `push` | The base branch can be fetched; a dry-run push is accepted |
 | `github` | The repository, its pull requests and the check runs of the base commit can be read, and the account is not read-only |
-| `ci` | `policy.required_checks` names the checks a merge waits for, and the base commit reports a check run of each name. With none named, a pull request is merged as soon as it is opened, whatever CI says. A name no workflow reports leaves every pull request waiting for it. Both are warnings, not failures: a workflow that runs on pull requests only has nothing on the base commit |
+| `ci` | `policy.required_checks` names the checks a merge waits for, and the base commit reports a check run of each name. With none named, a pull request is merged as soon as it is opened, whatever CI says. A name no workflow reports holds every pull request until the CI timeout gives up. Both are warnings, not failures: a workflow that runs on pull requests only has nothing on the base commit |
 | `tests` | The test command passes on the base branch, run as the verifier runs it: in the sandbox, without network |
 
 The exit status is 1 when a check fails; a `warn` line is printed and changes nothing else. `--skip-tests` leaves out the last check; `--timeout` sets how long it may run (600 s). A toolchain outside `/usr` is the usual failure on a new machine, because only `/usr`, `/bin` and `/lib` are visible inside the sandbox. These are the lines that matter in the output for a test command that points at one, from the test fixtures (a scripted agent and a local remote, with the sandbox on), not from a real repository:

@@ -88,6 +88,7 @@ class PipelineCase(unittest.TestCase):
     hidden = None            # {task id: tester output, or a list of them} turns acceptance tests on
     concurrent = False       # True gives the store a connection per thread, as `parallel` above 1 needs
     review = None            # {"reviewers": [...]} turns on acting on what those people write on a pull request
+    ci_timeout_minutes = None    # a number sets how long a pull request may wait for its checks (default 120)
     project_files = None     # the project under test as path -> text; the Python calculator when None
     test_command = TEST_COMMAND
 
@@ -105,6 +106,8 @@ class PipelineCase(unittest.TestCase):
                        "acceptance": {"hidden_tests": True} if self.hidden is not None else {}}
         if self.review:
             self.policy["review"] = self.review
+        if self.ci_timeout_minutes is not None:
+            self.policy["ci_timeout_minutes"] = self.ci_timeout_minutes
         self.project = self.store.project("Calc", "acme/calc", self.policy)
         self.revision = 0
 

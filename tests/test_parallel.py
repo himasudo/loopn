@@ -470,6 +470,38 @@ class WorkingAtOnce(Parallel):
         self.assertIn(["calc.py", "mul.py", "sub.py"], seen)               # one run saw both changes together
 
 
+class WhenCIDoesNotAnswer(Parallel):
+    """An attempt holds the project's turn to merge until it ends, CI included. A check that never reports used to
+    hold the turn for ever, and every other attempt of the project with it."""
+    required_checks = ["ci"]
+    ci_timeout_minutes = 5
+
+    def test_the_turn_is_given_up_when_the_wait_for_a_check_ends(self):
+        self.approve([("mul", []), ("sub", [])])
+        script = {"mul": [{"files": {"src/mul.py": "M = 1\n"}}], "sub": [{"files": {"src/sub.py": "S = 1\n"}}]}
+        pipeline = self.pipeline(script, parallel=2, adapter=self.gate(script, together=2))
+        pipeline.run()
+        stages = sorted(a["stage"] for a in self.store.read("attempts"))
+        self.assertEqual(stages, ["PUBLISHED", "VERIFIED"])             # one has the turn and waits for CI; one waits
+        self.assertEqual(self.fake.created(), 1)
+
+        self.now[0] += 6 * 60
+        pipeline.run()
+        attempts = self.store.read("attempts")
+        timed_out = [a for a in attempts if a["state"] == "FAILED"]
+        carried_on = [a for a in attempts if a["state"] == "RUNNING"]
+        self.assertEqual((len(timed_out), len(carried_on)), (1, 1))
+        self.assertIn("no result from CI within 5 minutes", timed_out[0]["detail"])
+        self.assertEqual(carried_on[0]["stage"], "PUBLISHED")           # the other one got the turn and published
+        self.assertEqual(self.fake.created(), 2)
+
+        self.now[0] += 6 * 60                                           # and its own wait ends the same way
+        pipeline.run()
+        self.assertEqual(sorted(t["state"] for t in self.store.read("tasks")), ["BLOCKED", "BLOCKED"])
+        self.assertEqual((self.fake.created(), self.fake.merges), (2, 0))
+        self.assertEqual(sorted(self.fake.pulls[n]["state"] for n in self.fake.pulls), ["open", "open"])
+
+
 class Conflicting(Parallel):
     def two_tasks_changing_the_same_place(self, **kwargs):
         self.approve([("mul", []), ("sub", [])], max_attempts=1)

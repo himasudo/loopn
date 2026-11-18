@@ -146,9 +146,9 @@ def check_ci(required, seen, label="ci"):
     """What a merge waits for. `seen` is what base_checks returned.
 
     A pull request is merged when every required check has passed on its head commit. With none required that is
-    at once, whatever CI says. A name that no workflow reports is waited for for ever, since nothing says it will
-    not come, so a name the base commit does not report is worth a look (it is expected when the workflow runs
-    on pull requests only).
+    at once, whatever CI says. A name that no workflow reports is waited for until the timeout of the wait
+    (policy.ci_timeout_minutes) gives up, since nothing says it will not come, so a name the base commit does not
+    report is worth a look (it is expected when the workflow runs on pull requests only).
     """
     if not isinstance(required, list) or not all(isinstance(name, str) and name for name in required):
         return FAIL, label, "policy.required_checks must be a list of check names, such as [\"tests\"]"
@@ -166,7 +166,7 @@ def check_ci(required, seen, label="ci"):
     reported = "it reports: %s" % ", ".join(seen) if seen else "it reports no check runs"
     return WARN, label, ("the base commit has no check run named %s (%s)\n"
                          "expected if that workflow runs on pull requests only; a name no workflow reports "
-                         "leaves every pull request waiting for it" % (", ".join(missing), reported))
+                         "holds every pull request until the CI timeout gives up" % (", ".join(missing), reported))
 
 
 def _tail(text, lines=12, chars=1200):

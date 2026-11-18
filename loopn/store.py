@@ -129,6 +129,16 @@ def acceptance_settings(policy):
 # Whose comments on a pull request Loopn acts on (see review.py). Empty: none, and GitHub is not asked for them.
 # Not part of POLICY_DEFAULTS, so a policy that does not mention it keeps the hash it had before.
 REVIEW_DEFAULTS = {"reviewers": []}
+
+# How long a pull request may wait for its required checks, counted from the push. Optional in the policy and not
+# in POLICY_DEFAULTS, so a policy that does not mention it keeps the hash it had before; this is its value then.
+CI_TIMEOUT_MINUTES = 120
+
+
+def ci_timeout_seconds(policy):
+    """Seconds the pipeline waits for the required checks of a pull request, also for a project registered
+    before the setting existed."""
+    return 60 * policy.get("ci_timeout_minutes", CI_TIMEOUT_MINUTES)
 _LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")
 
 
@@ -159,7 +169,7 @@ def validate_policy(policy):
     """Return the policy with defaults applied, or raise InvalidPolicy."""
     if not isinstance(policy, dict):
         raise InvalidPolicy("policy must be a table")
-    known = {"remote", "base", "test_command", "review", *POLICY_DEFAULTS}
+    known = {"remote", "base", "test_command", "review", "ci_timeout_minutes", *POLICY_DEFAULTS}
     if set(policy) - known:
         raise InvalidPolicy("unknown policy field: " + ", ".join(sorted(set(policy) - known)))
     full = {**POLICY_DEFAULTS, **policy}
@@ -192,6 +202,9 @@ def validate_policy(policy):
             or not acceptance["paths"] or type(acceptance["max_files"]) is not int
             or not 1 <= acceptance["max_files"] <= 20):
         raise InvalidPolicy("invalid acceptance settings")
+    if "ci_timeout_minutes" in full and (type(full["ci_timeout_minutes"]) is not int
+                                         or not 1 <= full["ci_timeout_minutes"] <= 1440):
+        raise InvalidPolicy("ci_timeout_minutes must be a whole number of minutes from 1 to 1440")
     if "review" in full:
         review = full["review"]
         if not isinstance(review, dict) or set(review) - set(REVIEW_DEFAULTS):
@@ -266,6 +279,7 @@ CREATE TABLE IF NOT EXISTS events(
 INDEXES = """
 CREATE UNIQUE INDEX IF NOT EXISTS one_integrating_attempt_per_project
  ON attempts(project_id) WHERE state='RUNNING' AND integrating=1;
+CREATE INDEX IF NOT EXISTS events_of_one_entity ON events(entity, entity_id);
 """
 
 STAGES = ("CLAIMED", "WORKSPACE", "FROZEN", "VERIFIED", "PUBLISHED", "CI_GREEN")
@@ -746,6 +760,12 @@ class Store:
             cursor.execute("UPDATE attempts SET " + sets + " WHERE id=?",
                            (stage, self.clock() + ttl, *fields.values(), attempt_id))
             self.event(cursor, "attempt", attempt_id, "stage", {"stage": stage, **fields})
+
+    def stage_since(self, attempt_id, stage):
+        """When the attempt first reached the stage, from the event that recorded it; None if it never did."""
+        rows = self.db.execute("SELECT at, detail FROM events WHERE entity='attempt' AND entity_id=? AND action='stage' "
+                               "ORDER BY seq", (attempt_id,))
+        return next((row["at"] for row in rows if json.loads(row["detail"]).get("stage") == stage), None)
 
     def heartbeat(self, attempt_id, fence, *, ttl=120):
         with self.tx() as cursor:

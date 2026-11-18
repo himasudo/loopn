@@ -37,7 +37,7 @@ from .gitio import Repo, UnsafeWorkspace
 from .planner import check_plan
 from .publish import crash_point, publish
 from .store import (AUTONOMY_PRINCIPAL, CONFLICT, Cancelled, Conflict, InvalidManifest, StaleFence,
-                    acceptance_settings, review_settings)
+                    acceptance_settings, ci_timeout_seconds, review_settings)
 from .tester import check_hidden
 from .verify import check_tests, command_hash, verify
 
@@ -434,6 +434,15 @@ class Pipeline:
                 runs = self.github.check_runs(ctx["repository"], ctx["commit_sha"])
                 state, detail = ci.evaluate(runs, policy["required_checks"])
                 if state == ci.PENDING:
+                    since = store.stage_since(attempt_id, "PUBLISHED")
+                    limit = ci_timeout_seconds(policy)
+                    if store.clock() - (ctx["started"] if since is None else since) >= limit:
+                        # A name no workflow reports, or a runner that never starts, would otherwise hold this
+                        # attempt, and with it the project's turn to merge, for ever. Not the agent's doing, so
+                        # nothing is charged to it; the pull request stays open for the owner.
+                        store.fail(attempt_id, fence, "no result from CI within %d minutes of the push: %s; "
+                                   "the pull request is still open" % (limit // 60, detail), consume=False, retry=False)
+                        return PROGRESS
                     store.release(attempt_id, fence, retry_in=self.poll)
                     return WAITING
                 if state == ci.FAILURE:

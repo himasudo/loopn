@@ -10,6 +10,7 @@ from unittest import mock
 
 from loopn import (BusyController, Cancelled, Conflict, InvalidManifest, InvalidPolicy, StaleFence, Store,
                    validate_manifest, validate_policy)
+from loopn.store import CI_TIMEOUT_MINUTES, ci_timeout_seconds
 
 
 def manifest(max_attempts=1):
@@ -86,6 +87,37 @@ class ManifestAndPolicyTests(unittest.TestCase):
                     policy(author={"name": "a<b", "email": ""}), {"base": "main", "test_command": ["true"]}):
             with self.assertRaises(InvalidPolicy):
                 validate_policy(bad)
+
+
+class CiTimeoutSetting(unittest.TestCase):
+    def test_without_the_setting_the_policy_is_what_it_was_and_the_wait_has_a_limit_of_two_hours(self):
+        full = validate_policy(policy())
+        self.assertNotIn("ci_timeout_minutes", full)         # not added, so the policy keeps the hash it had
+        self.assertEqual(CI_TIMEOUT_MINUTES, 120)
+        self.assertEqual(ci_timeout_seconds(full), 7200)
+
+    def test_a_whole_number_of_minutes_from_one_to_a_day_is_taken_as_given(self):
+        for minutes in (1, 90, 1440):
+            with self.subTest(minutes=minutes):
+                full = validate_policy(policy(ci_timeout_minutes=minutes))
+                self.assertEqual(full["ci_timeout_minutes"], minutes)
+                self.assertEqual(ci_timeout_seconds(full), 60 * minutes)
+
+    def test_anything_else_is_refused(self):
+        for bad in (0, -5, 1441, 1.5, "60", True, None, [60], {"minutes": 60}):
+            with self.subTest(value=bad), self.assertRaises(InvalidPolicy):
+                validate_policy(policy(ci_timeout_minutes=bad))
+
+    def test_setting_it_changes_the_policys_hash(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = Store(Path(folder) / "loopn.sqlite")
+            try:
+                plain = store.project("A", "acme/a", policy())
+                longer = store.project("B", "acme/b", policy(ci_timeout_minutes=240))
+                row = {r["id"]: r for r in store.read("projects")}
+                self.assertNotEqual(row[plain]["policy_hash"], row[longer]["policy_hash"])
+            finally:
+                store.close()
 
 
 class ApprovalTests(StoreCase):
@@ -313,7 +345,9 @@ class OutcomeTests(StoreCase):
 
     def test_attempts_that_say_nothing_about_the_agent_do_not_count(self):
         for reason in ("pull request head changed after verification", "pull request closed without merge",
-                       "acceptance tests are required but missing", "unknown stage X", "", "cancelled by owner"):
+                       "acceptance tests are required but missing", "unknown stage X", "", "cancelled by owner",
+                       "no result from CI within 120 minutes of the push: waiting for check: ci; "
+                       "the pull request is still open"):
             self.attempt("claude", reason)
         self.attempt(None, "verification: no changes")                 # nobody had been chosen yet
         self.attempt("claude", None, claimed_only=True)                 # still running
@@ -349,6 +383,38 @@ class OutcomeTests(StoreCase):
         self.assertEqual(self.store.agent_outcomes(4)["claude"], {"judged": 4, "merged": 2})
         self.assertEqual(self.store.agent_outcomes(2)["claude"], {"judged": 2, "merged": 2})
         self.assertEqual(self.store.agent_outcomes(2)["codex"], {"judged": 1, "merged": 0})
+
+
+class StageTimeTests(StoreCase):
+    def test_the_time_an_attempt_reached_a_stage_comes_from_the_event_that_recorded_it(self):
+        self.approve()
+        attempt = self.store.claim("w")
+        self.assertIsNone(self.store.stage_since(attempt["id"], "PUBLISHED"))
+        self.now[0] += 10
+        self.store.advance(attempt["id"], attempt["fence"], "WORKSPACE", adapter="mock", base_sha="b" * 40)
+        self.now[0] += 10
+        self.store.advance(attempt["id"], attempt["fence"], "PUBLISHED", commit_sha="c" * 40, branch="x", pr_number=1)
+        self.now[0] += 500
+        self.store.release(attempt["id"], attempt["fence"], retry_in=0)       # waiting does not move it
+        self.assertEqual(self.store.stage_since(attempt["id"], "WORKSPACE"), 1010.0)
+        self.assertEqual(self.store.stage_since(attempt["id"], "PUBLISHED"), 1020.0)
+        self.assertIsNone(self.store.stage_since(attempt["id"], "CI_GREEN"))
+
+    def test_it_is_the_first_time_and_it_belongs_to_the_attempt(self):
+        self.approve(max_attempts=2)
+        first = self.store.claim("w")
+        self.store.advance(first["id"], first["fence"], "VERIFIED", base_sha="b" * 40, tree_sha="t" * 40)
+        self.now[0] += 5
+        self.store.advance(first["id"], first["fence"], "VERIFIED")                 # again: the first time stands
+        self.assertEqual(self.store.stage_since(first["id"], "VERIFIED"), 1000.0)
+        self.assertIsNone(self.store.stage_since("someone-elses", "VERIFIED"))
+        self.store.fail(first["id"], first["fence"], "verification: no")
+        self.now[0] += 5
+        second = self.store.claim("w")
+        self.assertIsNone(self.store.stage_since(second["id"], "VERIFIED"))
+        self.store.advance(second["id"], second["fence"], "VERIFIED", base_sha="b" * 40, tree_sha="t" * 40)
+        self.assertEqual(self.store.stage_since(second["id"], "VERIFIED"), 1010.0)
+        self.assertEqual(self.store.stage_since(first["id"], "VERIFIED"), 1000.0)
 
 
 class OperationAndVerdictTests(StoreCase):
