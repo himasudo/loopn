@@ -384,6 +384,8 @@ Every stage change is one SQLite transaction, and a push, a pull request, a clos
 
 The wait for CI has a limit, counted from the push: `ci_timeout_minutes` in `[policy]`, a whole number of minutes from 1 to 1440, 120 when it is not set. A required check that no workflow reports, or a runner that never starts, would otherwise hold the attempt, and with it the project's turn to merge, for ever. When no result has come by then the attempt ends, the task is blocked for the owner with the reason, and the pull request stays open. Nothing is charged to the agent: its attempt count and its record are untouched, and the task is not tried again, because the next attempt would wait for the same check. A check that fails is sent back at once, and one that passes late still passes, so the limit only ever ends a wait that has no result.
 
+Loopn never deletes a branch. A rejected attempt's pull request is closed and its branch, `loopn/<task>-<id>-<attempt>`, stays on the remote, so the owner can read what was tried and what the checks said about it. They can be deleted on GitHub whenever they are of no use.
+
 ## Parallel tasks
 
 Off by default: a repository has one attempt at a time. `parallel = 3` at the top level of the config file, or `loopn run --parallel 3` (the flag wins), lets up to three tasks of a project run at once, each in its own workspace with its own agent run. The limit is 8. A task still waits for the tasks it depends on.
