@@ -139,6 +139,8 @@ class Environment(SandboxCase):
         left = subprocess.run(["pgrep", "-f", marker], stdout=subprocess.PIPE).stdout.split()
         self.assertEqual(left, [])
 
+    @unittest.skipIf(os.geteuid() == 0, "RLIMIT_NPROC does not bind root, so the cap cannot be seen as uid 0 "
+                                      "(`loopn doctor` reports running as root)")
     def test_process_count_is_capped(self):
         script = ("import os, sys\nn = 0\ntry:\n    while n < 5000:\n        pid = os.fork()\n"
                   "        if pid == 0:\n            import time; time.sleep(20); os._exit(0)\n        n += 1\n"

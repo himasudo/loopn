@@ -431,7 +431,9 @@ def cmd_doctor(_store, config, args):
     report(doctor.check_home(config["home"]))
     runner, adapters = None, {}
     tables = agent_tables(config)
-    real = any(table.get("kind", name) != "mock" for name, table in tables.items())
+    kinds = [table.get("kind", name) for name, table in tables.items()]
+    real = any(kind != "mock" for kind in kinds)
+    report(doctor.check_user(kinds))
     try:
         runner = build_runner(config)
         report(doctor.check_sandbox(runner))

@@ -58,6 +58,23 @@ def check_home(home):
     return OK, "home", detail
 
 
+def check_user(kinds, euid=None):
+    """Claude Code refuses `--permission-mode bypassPermissions` as root, and the process limit the sandbox sets
+    (RLIMIT_NPROC) does not bind root. `kinds` is the agent kinds in the configuration."""
+    if euid is None:
+        if not hasattr(os, "geteuid"):
+            return SKIP, "user", "cannot tell which user this is"
+        euid = os.geteuid()
+    if euid == 0:
+        if "claude" in kinds:
+            return FAIL, "user", ("running as root: Claude Code refuses --permission-mode bypassPermissions as root, "
+                                  "so run Loopn as an ordinary user")
+        if set(kinds) - {"mock"}:
+            return WARN, "user", "running as root: the sandbox's process limit does not bind root; run Loopn as an ordinary user"
+        return SKIP, "user", "running as root, which only the scripted agent allows"
+    return OK, "user", "running as an ordinary user (uid %d)" % euid
+
+
 def check_sandbox(runner):
     """A bubblewrap runner exists when it could be built; this says how the agent and the tests are isolated."""
     if not runner.isolated:

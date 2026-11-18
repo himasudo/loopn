@@ -92,6 +92,10 @@ class Doctor(CliCase):
         self.assertEqual((result.returncode, status(result, "github"), status(result, "merge github")),
                          (1, "ok", "FAIL"), result.stdout)
 
+    def test_the_command_says_which_user_it_runs_as(self):
+        result = self.doctor("--skip-tests")
+        self.assertEqual(status(result, "user"), "skip" if os.geteuid() == 0 else "ok", result.stdout)
+
     def test_a_check_the_base_commit_reports_is_one_a_merge_waits_for(self):
         result = self.doctor("--skip-tests")
         self.assertEqual((result.returncode, status(result, "ci")), (0, "ok"), result.stdout)
@@ -220,6 +224,20 @@ class Doctor(CliCase):
     @staticmethod
     def command_text():
         return json.dumps(TEST_COMMAND)
+
+
+class User(unittest.TestCase):
+    def test_root_is_refused_for_claude_and_warned_about_for_another_real_agent(self):
+        self.assertEqual(doctor.check_user(["claude"], euid=0)[0], doctor.FAIL)
+        self.assertEqual(doctor.check_user(["mock", "claude"], euid=0)[0], doctor.FAIL)
+        self.assertEqual(doctor.check_user(["codex"], euid=0)[0], doctor.WARN)
+        self.assertEqual(doctor.check_user(["mock"], euid=0)[0], doctor.SKIP)
+        self.assertIn("bypassPermissions", doctor.check_user(["claude"], euid=0)[2])
+
+    def test_an_ordinary_user_passes_whatever_the_agents(self):
+        for kinds in (["claude"], ["codex"], ["mock"], ["claude", "codex"]):
+            self.assertEqual(doctor.check_user(kinds, euid=1000)[0], doctor.OK, kinds)
+        self.assertIn("uid 1000", doctor.check_user(["claude"], euid=1000)[2])
 
 
 class Versions(unittest.TestCase):

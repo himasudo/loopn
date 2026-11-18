@@ -522,6 +522,7 @@ python3 -m unittest discover -s tests -v
 | --- | --- |
 | `git` | Git 2.38 or newer, for `git merge-tree --write-tree` |
 | `home` | The home directory can be written and has 1 GB free |
+| `user` | Not root. Claude Code refuses `--permission-mode bypassPermissions` as root, and the sandbox's process limit does not bind root |
 | `sandbox`, `network gate` | bubblewrap can make a sandbox here; with a real agent, Landlock limits outbound connections to port 443 (Linux 6.7 or newer) |
 | `agent <name>` | Each configured agent starts inside the sandbox (no model call) |
 | `token` | The token variable is set (a local GitHub stand-in needs none) |
