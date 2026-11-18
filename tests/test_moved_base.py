@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 
+from loopn.github import GitHubError
 from loopn.pipeline import IDLE, WAITING
 from loopn.sandbox import PlainRunner
 from loopn.verify import command_hash
@@ -205,6 +206,43 @@ class WhenTheOwnerMerges(Case):
         self.assertEqual((now["stage"], now["state"], self.task()["state"]), ("CI_GREEN", "RUNNING", "ACTIVE"))
         self.assertEqual(len(self.verdicts()), 1)
         self.assertEqual((self.fake.merges, self.pull(attempt)["state"]), (0, "open"))
+
+
+class WhileTheChangeIsBeingPublished(Case):
+    """The branch moves after Loopn recorded the push of a commit and before the pull request was opened.
+
+    The commit is the one that was recorded: it may be on the remote already, and the record is bound to it. A commit
+    made for the branch as it now is would not match the record, so the attempt is not moved. The branch is looked at
+    before the merge, as for any pull request.
+    """
+    autonomy = {"level": "assisted"}
+
+    def test_a_failed_request_and_a_push_before_the_next_try_do_not_block_the_task(self):
+        self.approve()
+        pipeline = self.pipeline(GOOD)
+        self.fake.faults = lambda method, path: "502 before" if method == "POST" and path.endswith("/pulls") else None
+        with self.assertRaises(GitHubError):                           # the push went; the pull request did not open
+            pipeline.run()
+        self.assertEqual([(op["kind"], op["state"]) for op in self.store.read("operations")],
+                         [("PUSH", "CONFIRMED"), ("PR", "INTENT")])
+        recorded = self.attempt()
+        self.assertEqual(recorded["stage"], "VERIFIED")
+        pushed = self.push_file("docs/notes.md", "someone else\n")
+        self.fake.faults = None
+        self.assertEqual(pipeline.run(), WAITING)
+        attempt = self.attempt()
+        self.assertEqual((attempt["stage"], attempt["base_sha"]), ("PUBLISHED", recorded["base_sha"]))
+        self.assertEqual(self.remote_branches(), sorted([attempt["branch"], "main"]))        # one branch, pushed once
+        self.assertEqual(self.remote_git("rev-parse", attempt["branch"]), attempt["commit_sha"])
+        self.green(attempt)
+        self.assertEqual(pipeline.run(), IDLE)
+        self.assertEqual((self.task()["state"], self.attempt()["state"], self.fake.created(), self.fake.merges),
+                         ("COMPLETED", "DONE", 1, 1))
+        merged = self.attempt()["merge_sha"]
+        self.assertEqual(self.remote_git("rev-parse", merged + "^"), pushed)                  # on top of what was pushed
+        self.assertEqual(self.remote_git("show", "main:docs/notes.md"), "someone else")
+        self.assertEqual(self.remote_git("show", "main:src/calc.py"), MUL.strip())
+        self.assertEqual([v["passed"] for v in self.verdicts()], [True, True])               # and checked there
 
 
 class AcceptanceTestsOnAMovedBranch(Case):

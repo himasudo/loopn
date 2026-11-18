@@ -26,6 +26,9 @@ class CrashMatrix(CliCase):
         self.assertEqual(self.loopn("project", "add").returncode, 0)
         self.assertEqual(self.loopn("goal", "add", self.goal_text).returncode, 0)
 
+    def after_kill(self, point):
+        """What happens outside, after the controller died and before another one starts. Nothing, unless a class says so."""
+
     def drive(self, kill_plan):
         """Run to completion, dying once at each point in kill_plan, in order. Returns kills delivered."""
         plan, kills = list(kill_plan), []
@@ -43,6 +46,7 @@ class CrashMatrix(CliCase):
                     self.assertEqual((self.query(held), self.query("SELECT COUNT(*) FROM events")),
                                      (before, events), point)
                     self.expire_lease()
+                self.after_kill(point)
                 continue
             self.assertEqual(result.returncode, 0, result.stderr)
             if self.query("SELECT state FROM goals")[0][0] == "DONE":
@@ -54,6 +58,12 @@ class CrashMatrix(CliCase):
                 self.fake.set_check(pull["head_sha"], "ci", "success")
         self.fail("did not complete; kills delivered: %s" % kills)
 
+    def assert_landed(self, remote_git, commit, merge_sha):
+        self.assertEqual(remote_git("rev-parse", "main"), commit)             # merged result is that commit
+        self.assertEqual(merge_sha, commit)
+        self.assertEqual(remote_git("diff", "--name-only", commit + "^", commit),
+                         "src/calc.py\ntests/test_acceptance_mul.py")     # the change, and the tests it was accepted with
+
     def assert_clean_result(self):
         attempts = self.query("SELECT state, stage, commit_sha, branch, pr_number, merge_sha, n FROM attempts")
         self.assertEqual(len(attempts), 1)                       # the same attempt was resumed, never duplicated
@@ -64,10 +74,7 @@ class CrashMatrix(CliCase):
         self.assertEqual(sorted(self.branches()), sorted([branch, "main"]))   # exactly one branch was pushed
         remote_git = lambda *args: git(self.root, "--git-dir", str(self.remote), *args)
         self.assertEqual(remote_git("rev-parse", branch), commit)
-        self.assertEqual(remote_git("rev-parse", "main"), commit)             # merged result is that commit
-        self.assertEqual(merge_sha, commit)
-        self.assertEqual(remote_git("diff", "--name-only", commit + "^", commit),
-                         "src/calc.py\ntests/test_acceptance_mul.py")     # the change, and the tests it was accepted with
+        self.assert_landed(remote_git, commit, merge_sha)
         operations = self.query("SELECT kind, state FROM operations ORDER BY kind")
         self.assertEqual(operations, [("MERGE", "CONFIRMED"), ("PR", "CONFIRMED"), ("PUSH", "CONFIRMED")])
         self.assertEqual(self.fake.merges, 1)                    # merged once, through the API, by Loopn
@@ -110,6 +117,34 @@ class CrashMatrix(CliCase):
         for path in (REPO_ROOT / "loopn").rglob("*.py"):
             found.update(re.findall(r'crash_point\("([^"]+)"\)', Path(path).read_text()))
         self.assertEqual(found, set(KILL_POINTS))
+
+
+class CrashMatrixWithAMovedBranch(CrashMatrix):
+    """The same kills, and after each one someone else pushes to the branch before the controller starts again.
+
+    A controller that died after it recorded the push of a commit, and starts again when the branch has moved, has
+    to publish that commit and not another one: the record is bound to it, and it may be on the remote already. The
+    change is then looked at again on the branch as it is, and merged on top of what was pushed. Whatever the point,
+    the goal ends done, nothing that was pushed is lost, and what landed passed where it landed.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.pushed = []
+
+    def after_kill(self, point):
+        number = len(self.pushed) + 1
+        self.pushed.append(self.push_file("outside/%d.txt" % number, "number %d\n" % number, "outside %d" % number))
+
+    def assert_landed(self, remote_git, commit, merge_sha):
+        remote_git("merge-base", "--is-ancestor", merge_sha, "main")
+        for number, pushed in enumerate(self.pushed, 1):                      # nothing pushed from outside was lost
+            remote_git("merge-base", "--is-ancestor", pushed, "main")
+            self.assertEqual(remote_git("show", "main:outside/%d.txt" % number), "number %d" % number)
+        self.assertEqual(remote_git("rev-list", "--count", "main"), str(2 + len(self.pushed)))    # seed, pushes, the merge
+        self.assertEqual(remote_git("diff", "--name-only", merge_sha + "^", merge_sha),
+                         "src/calc.py\ntests/test_acceptance_mul.py")     # the change, and the tests it was accepted with
+        self.assert_checked_where_it_landed(merge_sha, HIDDEN)
 
 
 if __name__ == "__main__":

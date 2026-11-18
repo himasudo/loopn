@@ -433,7 +433,10 @@ class Pipeline:
                     store.release(attempt_id, fence, retry_in=min(self.poll, 5))
                     return WAITING
                 tip = repo.fetch(policy["remote"], policy["base"])
-                if tip != ctx["base_sha"]:
+                if tip != ctx["base_sha"] and not store.operation(attempt_id + ":push"):
+                    # Once the push is recorded the commit is fixed: it may be on the remote already, and the
+                    # record is bound to it. Moving the attempt now would make another commit, and publishing it
+                    # would be refused for it. A branch that moved after that is looked at before the merge.
                     if self._move(repo, ctx, tip, attempt_id, fence):
                         continue                     # now FROZEN on the new branch: checked again
                     return PROGRESS

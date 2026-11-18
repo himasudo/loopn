@@ -416,7 +416,7 @@ Agent work runs side by side; merging does not. What is merged has to have been 
 | --- | --- |
 | Check | When the agent finishes, the attempt is verified as usual, against the branch as it was when the attempt began. Work that fails here is given back without having waited for anything. |
 | Turn | An attempt that passed asks for its project's turn to merge. One attempt per project has it and keeps it until that attempt is merged or ends. The database refuses a second holder. |
-| Sync | With the turn, the attempt fetches the branch. If the branch moved, the attempt's change is put on the new tip by a three-way merge of trees (`git merge-tree`, Git 2.38 or newer; nothing is checked out and no reference moves). The attempt goes back to the check: project tests, acceptance tests and canary run on the combination. |
+| Sync | With the turn, the attempt fetches the branch. If the branch moved, the attempt's change is put on the new tip by a three-way merge of trees (`git merge-tree`, Git 2.38 or newer; nothing is checked out and no reference moves). The attempt goes back to the check: project tests, acceptance tests and canary run on the combination. Once the push of its commit is recorded the attempt is no longer moved: the commit is fixed, it may be on the remote, and a branch that moves after that is looked at before the merge (below). |
 | Publish | Branch, pull request, CI on that commit and merge, as for one task. Then the turn passes to the next attempt. |
 
 History stays linear, and every merged commit was verified on top of the commit before it.

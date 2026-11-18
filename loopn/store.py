@@ -1044,7 +1044,8 @@ class Store:
             prev = cursor.execute("SELECT * FROM operations WHERE idem_key=?", (key,)).fetchone()
             if prev:
                 if (prev["attempt_id"], prev["kind"], prev["input_hash"]) != (attempt_id, kind, value_hash):
-                    raise Conflict("idempotency mismatch")
+                    raise Conflict("idempotency mismatch: the %s recorded for this attempt was made for other input"
+                                   % prev["kind"])
                 return dict(prev)
             operation_id = secrets.token_hex(16)
             cursor.execute("INSERT INTO operations VALUES(?,?,?,?,?,?,?)",

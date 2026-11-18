@@ -12,6 +12,7 @@ from loopn import Store
 from loopn.adapters import MockAdapter
 from loopn.fakegithub import FakeGitHub
 from loopn.github import GitHub
+from loopn.gitio import Repo
 from loopn.pipeline import Pipeline
 from loopn.planner import MockPlanner
 from loopn.tester import MockTester
@@ -73,6 +74,18 @@ def make_remote(root, files=None):
     return remote
 
 
+def push_from_outside(root, remote, path, text, message="change from outside"):
+    """Someone else commits one file to the remote's main branch. Returns the new commit."""
+    work = Path(root) / ("outside-%d" % len(list(Path(root).glob("outside-*"))))
+    git(root, "clone", "-q", str(remote), str(work))
+    (work / path).parent.mkdir(parents=True, exist_ok=True)
+    (work / path).write_text(text)
+    git(work, "add", "-A")
+    git(work, "-c", "user.name=Someone", "-c", "user.email=someone@example.invalid", "commit", "-q", "-m", message)
+    git(work, "push", "-q", "origin", "HEAD:main")
+    return git(work, "rev-parse", "HEAD")
+
+
 def manifest(tasks=None, max_attempts=1, paths=("src/**",)):
     tasks = tasks or [("mul", [])]
     return {"scope": {"paths": list(paths)},
@@ -131,14 +144,7 @@ class PipelineCase(unittest.TestCase):
 
     def push_file(self, path, text, message="change from outside"):
         """Someone else commits one file to the remote's main branch. Returns the new commit."""
-        work = self.root / ("outside-%d" % len(list(self.root.glob("outside-*"))))
-        git(self.root, "clone", "-q", str(self.remote), str(work))
-        (work / path).parent.mkdir(parents=True, exist_ok=True)
-        (work / path).write_text(text)
-        git(work, "add", "-A")
-        git(work, "-c", "user.name=Someone", "-c", "user.email=someone@example.invalid", "commit", "-q", "-m", message)
-        git(work, "push", "-q", "origin", "HEAD:main")
-        return git(work, "rev-parse", "HEAD")
+        return push_from_outside(self.root, self.remote, path, text, message)
 
     def run_with_ci(self, pipeline, conclusion="success", rounds=20):
         """Run until idle, playing only CI: every open pull request head gets the given check result."""
@@ -220,6 +226,23 @@ class CliCase(unittest.TestCase):
         proposed = self.loopn("propose", str(self.root / "manifest.json")).stdout.split()
         self.phase, self.digest = proposed[1], proposed[-1]
         self.assertEqual(self.loopn("approve", self.phase, self.digest).stdout.strip(), "GRANTED")
+
+    def push_file(self, path, text, message="change from outside"):
+        """Someone else commits one file to the remote's main branch. Returns the new commit."""
+        return push_from_outside(self.root, self.remote, path, text, message)
+
+    def assert_checked_where_it_landed(self, merged, tests):
+        """The merge commit holds a tree that passed on the commit it was merged onto, with the accepted tests added.
+
+        What is published is the tree that passed with the tests added to it, so that is what has to be on the branch,
+        whatever moved the branch in between.
+        """
+        parent, tree = git(self.root, "--git-dir", str(self.remote), "rev-parse", merged + "^", merged + "^{tree}").split()
+        [mirror] = (self.home / "repos").iterdir()
+        repo = Repo(mirror)
+        passed = [found for (found,) in self.query("SELECT tree_sha FROM verdicts WHERE base_sha='%s' AND passed=1" % parent)]
+        self.assertIn(tree, [repo.with_files(found, tests) for found in passed],
+                      "what was merged onto %s is not a tree that passed there" % parent[:12])
 
     def branches(self):
         return git(self.root, "--git-dir", str(self.remote), "for-each-ref", "--format=%(refname:short)",
