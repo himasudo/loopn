@@ -238,6 +238,7 @@ CREATE TABLE IF NOT EXISTS tasks(
  local_id TEXT NOT NULL, kind TEXT NOT NULL, dependencies TEXT NOT NULL,
  acceptance TEXT NOT NULL, state TEXT NOT NULL,
  attempts_used INTEGER NOT NULL DEFAULT 0, reason TEXT,
+ extra INTEGER NOT NULL DEFAULT 0,
  UNIQUE(phase_id,local_id));
 CREATE TABLE IF NOT EXISTS approvals(
  nonce TEXT PRIMARY KEY, phase_id TEXT NOT NULL REFERENCES phases(id),
@@ -380,6 +381,12 @@ class Store:
                     except sqlite3.OperationalError as exc:
                         if "duplicate column" not in str(exc):    # another process upgraded it first
                             raise
+            if "extra" not in {row[1] for row in self._main.execute("PRAGMA table_info(tasks)")}:
+                try:        # attempts the owner granted beyond the plan's (see `retry`)
+                    self._main.execute("ALTER TABLE tasks ADD COLUMN extra INTEGER NOT NULL DEFAULT 0")
+                except sqlite3.OperationalError as exc:
+                    if "duplicate column" not in str(exc):
+                        raise
             self._main.execute("DROP INDEX IF EXISTS one_active_attempt_per_project")
             self._main.executescript(INDEXES)
             with self.tx() as cursor:
@@ -643,9 +650,9 @@ class Store:
         return deps
 
     def attempts_left(self, attempt_id):
-        row = self.db.execute("""SELECT t.attempts_used, p.manifest FROM attempts a JOIN tasks t ON t.id=a.task_id
+        row = self.db.execute("""SELECT t.attempts_used, t.extra, p.manifest FROM attempts a JOIN tasks t ON t.id=a.task_id
             JOIN phases p ON p.id=t.phase_id WHERE a.id=?""", (attempt_id,)).fetchone()
-        return json.loads(row["manifest"])["limits"]["max_attempts"] - row["attempts_used"]
+        return json.loads(row["manifest"])["limits"]["max_attempts"] + row["extra"] - row["attempts_used"]
 
     def last_failure(self, task_id):
         """What the previous attempt of this task got wrong, for the next attempt. None on a first attempt."""
@@ -839,9 +846,9 @@ class Store:
                 return "CANCELLED"
             if not consume:
                 cursor.execute("UPDATE tasks SET attempts_used=attempts_used-1 WHERE id=?", (row["task_id"],))
-            task = cursor.execute("""SELECT t.attempts_used, p.manifest FROM tasks t JOIN phases p ON p.id=t.phase_id
+            task = cursor.execute("""SELECT t.attempts_used, t.extra, p.manifest FROM tasks t JOIN phases p ON p.id=t.phase_id
                 WHERE t.id=?""", (row["task_id"],)).fetchone()
-            limit = json.loads(task["manifest"])["limits"]["max_attempts"]
+            limit = json.loads(task["manifest"])["limits"]["max_attempts"] + task["extra"]
             again = retry and task["attempts_used"] < limit and self._authorized(cursor, row["task_id"])
             task_state = "QUEUED" if again else "BLOCKED"
             self._end(cursor, row, "FAILED", task_state, reason)
@@ -864,7 +871,7 @@ class Store:
 
     def context(self, attempt_id):
         """Everything a stage needs: attempt, task, manifest scope and limits, project policy."""
-        row = self.db.execute("""SELECT a.*, t.local_id, t.acceptance, t.kind, p.manifest,
+        row = self.db.execute("""SELECT a.*, t.local_id, t.acceptance, t.kind, t.extra, p.manifest,
                    pr.repository, pr.policy, pr.policy_hash, pr.name AS project_name
             FROM attempts a JOIN tasks t ON t.id=a.task_id JOIN phases p ON p.id=t.phase_id
             JOIN projects pr ON pr.id=a.project_id WHERE a.id=?""", (attempt_id,)).fetchone()
@@ -872,7 +879,8 @@ class Store:
             raise Conflict("unknown attempt")
         value = dict(row)
         manifest = json.loads(value.pop("manifest"))
-        value["scope"], value["limits"] = manifest["scope"], manifest["limits"]
+        value["scope"] = manifest["scope"]
+        value["limits"] = dict(manifest["limits"], max_attempts=manifest["limits"]["max_attempts"] + value.pop("extra"))
         value["policy"] = json.loads(value["policy"])
         return value
 

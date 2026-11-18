@@ -418,6 +418,64 @@ class StageTimeTests(StoreCase):
         self.assertEqual(self.store.stage_since(first["id"], "VERIFIED"), 1000.0)
 
 
+OLD_TASKS = """CREATE TABLE tasks(
+ id TEXT PRIMARY KEY, phase_id TEXT NOT NULL REFERENCES phases(id),
+ local_id TEXT NOT NULL, kind TEXT NOT NULL, dependencies TEXT NOT NULL,
+ acceptance TEXT NOT NULL, state TEXT NOT NULL,
+ attempts_used INTEGER NOT NULL DEFAULT 0, reason TEXT,
+ UNIQUE(phase_id,local_id));"""
+
+
+class UpgradingForRetry(unittest.TestCase):
+    def test_a_database_from_before_granted_attempts_is_upgraded_in_place(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "loopn.sqlite"
+            with Store(path) as store:                      # a current database, then made to look old
+                project = store.project("Widgets", "acme/widgets", policy())
+                phase = store.phase(project, 1, manifest(2))
+                store.decide(store.request_approval(phase, "owner"), "owner", grant=True)
+                store.claim("w")
+            db = sqlite3.connect(path, isolation_level=None)
+            rows = db.execute("SELECT id,phase_id,local_id,kind,dependencies,acceptance,state,attempts_used,reason "
+                              "FROM tasks").fetchall()
+            db.executescript("DROP TABLE tasks;" + OLD_TASKS)
+            db.executemany("INSERT INTO tasks VALUES(%s)" % ",".join("?" * 9), rows)
+            db.close()
+            with Store(path) as store:
+                self.assertIn("extra", {row[1] for row in store.db.execute("PRAGMA table_info(tasks)")})
+                self.assertEqual([(t["local_id"], t["state"], t["attempts_used"], t["extra"]) for t in store.read("tasks")],
+                                 [("first", "ACTIVE", 1, 0), ("second", "QUEUED", 0, 0)])
+            with Store(path):                                       # and opening it again is harmless
+                pass
+
+
+class UpgradingTwice(unittest.TestCase):
+    def test_a_process_that_finds_the_column_already_added_goes_on(self):
+        """Another process added it between this one's look at the table and its own change."""
+        class Stale(sqlite3.Connection):
+            def execute(self, sql, *args):
+                rows = super().execute(sql, *args)
+                return [row for row in rows if row[1] != "extra"] if sql.startswith("PRAGMA table_info(tasks)") else rows
+
+        real = sqlite3.connect
+        with tempfile.TemporaryDirectory() as temp, mock.patch("sqlite3.connect", lambda *a, **k: real(*a, factory=Stale, **k)):
+            with Store(Path(temp) / "loopn.sqlite") as store:
+                self.assertEqual(store.db.execute("SELECT COUNT(extra) FROM tasks").fetchone()[0], 0)
+
+    def test_any_other_failure_of_the_change_is_not_hidden(self):
+        class Refusing(sqlite3.Connection):
+            def execute(self, sql, *args):
+                if sql.startswith("ALTER TABLE tasks ADD COLUMN extra"):
+                    raise sqlite3.OperationalError("database is locked")
+                rows = super().execute(sql, *args)
+                return [row for row in rows if row[1] != "extra"] if sql.startswith("PRAGMA table_info(tasks)") else rows
+
+        real = sqlite3.connect
+        with tempfile.TemporaryDirectory() as temp, mock.patch("sqlite3.connect", lambda *a, **k: real(*a, factory=Refusing, **k)):
+            with self.assertRaisesRegex(sqlite3.OperationalError, "database is locked"):
+                Store(Path(temp) / "loopn.sqlite")
+
+
 class RateLimitNoteTests(StoreCase):
     """GitHub's rate limit holds an attempt back. Its note goes in front of what the detail said, which is why its
     agent was chosen, and comes off again when the wait is over."""

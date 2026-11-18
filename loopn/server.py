@@ -135,7 +135,7 @@ class Dashboard:
                 "id": row["id"], "name": row["local_id"], "kind": row["kind"], "state": row["state"],
                 "reason": _clip(row["reason"], 600), "after": json.loads(row["dependencies"]),
                 "acceptance": _clip(row["acceptance"], 1500), "used": row["attempts_used"],
-                "max_attempts": manifest["limits"]["max_attempts"], "tests": tests.get(row["id"], 0),
+                "max_attempts": manifest["limits"]["max_attempts"] + row["extra"], "tests": tests.get(row["id"], 0),
                 "tests_live": "tests-%s.jsonl" % row["id"] in files, "attempts": by_task.get(row["id"], [])})
 
         def phase(row):
