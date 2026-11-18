@@ -16,7 +16,7 @@ from pathlib import Path
 from .github import GitHub, GitHubError
 from .gitio import GitError
 
-OK, FAIL, SKIP = "ok", "FAIL", "skip"
+OK, WARN, FAIL, SKIP = "ok", "warn", "FAIL", "skip"     # a warning is printed and does not fail the command
 MIN_GIT = (2, 38)        # `git merge-tree --write-tree`, used when the branch moves while an attempt works
 MIN_FREE_BYTES = 1 << 30
 PROBE_BRANCH = "loopn/doctor-check"
@@ -113,6 +113,43 @@ def check_github(client, repository, sha, label="github"):
     if not sha:
         return OK, label, "%s and its pull requests are readable (check runs not tried: no base commit)" % repository
     return OK, label, "%s, its pull requests and check runs are readable" % repository
+
+
+def base_checks(client, repository, sha):
+    """The names of the check runs the base commit has, or None when they could not be read."""
+    if not sha:
+        return None
+    try:
+        return sorted({run["name"] for run in client.check_runs(repository, sha)})
+    except GitHubError:
+        return None
+
+
+def check_ci(required, seen, label="ci"):
+    """What a merge waits for. `seen` is what base_checks returned.
+
+    A pull request is merged when every required check has passed on its head commit. With none required that is
+    at once, whatever CI says. A name that no workflow reports is waited for for ever, since nothing says it will
+    not come, so a name the base commit does not report is worth a look (it is expected when the workflow runs
+    on pull requests only).
+    """
+    if not isinstance(required, list) or not all(isinstance(name, str) and name for name in required):
+        return FAIL, label, "policy.required_checks must be a list of check names, such as [\"tests\"]"
+    if not required:
+        detail = ("policy.required_checks is empty, so a pull request is merged as soon as it is opened, "
+                  "whatever CI says")
+        if seen:
+            detail += "\nthe base commit reports: %s (name the ones that must pass in policy.required_checks)" % ", ".join(seen)
+        return WARN, label, detail
+    if seen is None:
+        return SKIP, label, "needs the check runs of the base commit"
+    missing = [name for name in required if name not in seen]
+    if not missing:
+        return OK, label, "a merge waits for %s, and the base commit reports each" % ", ".join(required)
+    reported = "it reports: %s" % ", ".join(seen) if seen else "it reports no check runs"
+    return WARN, label, ("the base commit has no check run named %s (%s)\n"
+                         "expected if that workflow runs on pull requests only; a name no workflow reports "
+                         "leaves every pull request waiting for it" % (", ".join(missing), reported))
 
 
 def _tail(text, lines=12, chars=1200):

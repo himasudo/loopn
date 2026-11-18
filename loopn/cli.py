@@ -414,7 +414,7 @@ def cmd_serve(store, config, args):
 def cmd_doctor(_store, config, args):
     """Check this machine and this configuration against what a run needs. It creates nothing on GitHub."""
     from . import doctor
-    failed = []
+    failed, warned = [], []
 
     def report(result):
         status, name, detail = result
@@ -424,6 +424,8 @@ def cmd_doctor(_store, config, args):
             print(" " * 20 + line, flush=True)
         if status == doctor.FAIL:
             failed.append(name)
+        elif status == doctor.WARN:
+            warned.append(name)
 
     report(doctor.check_git())
     report(doctor.check_home(config["home"]))
@@ -474,18 +476,26 @@ def cmd_doctor(_store, config, args):
             report(result)
             report(doctor.check_push(repo, policy["remote"], sha) if sha
                    else (doctor.SKIP, "push", "needs the base branch"))
+            seen = None
             for client, env_name, label in clients:
-                report(doctor.check_github(client, repository, sha, label)
-                       if os.environ.get(env_name) or not api.startswith("https://")
-                       else (doctor.SKIP, label, "needs %s" % env_name))
+                result = (doctor.check_github(client, repository, sha, label)
+                          if os.environ.get(env_name) or not api.startswith("https://")
+                          else (doctor.SKIP, label, "needs %s" % env_name))
+                report(result)
+                if label == "github" and result[0] == doctor.OK:
+                    seen = doctor.base_checks(client, repository, sha)
+            report(doctor.check_ci(policy.get("required_checks", []), seen))
             if args.skip_tests:
                 report((doctor.SKIP, "tests", "left out by --skip-tests"))
             elif sha is None or runner is None:
                 report((doctor.SKIP, "tests", "needs the base branch and the sandbox"))
             else:
                 report(doctor.check_tests(repo, runner, sha, policy["test_command"], args.timeout, work))
-    print("ready: every check passed" if not failed else "%d problem%s: %s" % (
-        len(failed), "" if len(failed) == 1 else "s", ", ".join(failed)))
+    summary = "ready: every check passed" if not failed else "%d problem%s: %s" % (
+        len(failed), "" if len(failed) == 1 else "s", ", ".join(failed))
+    if warned:
+        summary += " (%d warning%s: %s)" % (len(warned), "" if len(warned) == 1 else "s", ", ".join(warned))
+    print(summary)
     if failed:
         raise SystemExit(1)
 

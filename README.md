@@ -527,19 +527,22 @@ python3 -m unittest discover -s tests -v
 | `token` | The token variable is set (a local GitHub stand-in needs none) |
 | `remote`, `push` | The base branch can be fetched; a dry-run push is accepted |
 | `github` | The repository, its pull requests and the check runs of the base commit can be read, and the account is not read-only |
+| `ci` | `policy.required_checks` names the checks a merge waits for, and the base commit reports a check run of each name. With none named, a pull request is merged as soon as it is opened, whatever CI says. A name no workflow reports leaves every pull request waiting for it. Both are warnings, not failures: a workflow that runs on pull requests only has nothing on the base commit |
 | `tests` | The test command passes on the base branch, run as the verifier runs it: in the sandbox, without network |
 
-The exit status is 1 when a check fails. `--skip-tests` leaves out the last check; `--timeout` sets how long it may run (600 s). A toolchain outside `/usr` is the usual failure on a new machine, because only `/usr`, `/bin` and `/lib` are visible inside the sandbox. This is the output for a test command that points at one, from the test fixtures (a scripted agent and a local remote, with the sandbox on), not from a real repository:
+The exit status is 1 when a check fails; a `warn` line is printed and changes nothing else. `--skip-tests` leaves out the last check; `--timeout` sets how long it may run (600 s). A toolchain outside `/usr` is the usual failure on a new machine, because only `/usr`, `/bin` and `/lib` are visible inside the sandbox. These are the lines that matter in the output for a test command that points at one, from the test fixtures (a scripted agent and a local remote, with the sandbox on), not from a real repository:
 
 ```
 ok    sandbox       bubblewrap creates a sandbox here
 ok    remote        main is at 1a075a78cb62
 ok    push          a dry-run push to the remote is accepted; nothing was created
 ok    github        acme/calc, its pull requests and check runs are readable
+warn  ci            the base commit has no check run named tests (it reports no check runs)
+                    expected if that workflow runs on pull requests only; a name no workflow reports leaves every pull request waiting for it
 FAIL  tests         the test command exits 1 on the base branch, so every attempt would be judged against a failing base
                     only /usr, /bin and /lib are visible inside the sandbox, so a toolchain installed elsewhere (under /opt or a home directory) is not found
                     bwrap: execvp /opt/venv/bin/python: No such file or directory
-1 problem: tests
+1 problem: tests (1 warning: ci)
 ```
 
 ## Try it with the mock agent

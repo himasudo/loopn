@@ -11,17 +11,24 @@ from pathlib import Path
 from loopn import doctor
 from loopn.gitio import Repo
 from loopn.sandbox import BwrapRunner, PlainRunner, SandboxUnavailable
-from support import REPO_ROOT, TEST_COMMAND, CliCase, make_remote
+from support import REPO_ROOT, TEST_COMMAND, CliCase, git, make_remote
 
 
 def status(result, name):
     """The status word of one check in the command's output, or None when it printed no such check."""
-    found = re.search(r"^(ok|FAIL|skip)\s+%s\s" % re.escape(name), result.stdout, re.M)
+    found = re.search(r"^(ok|warn|FAIL|skip)\s+%s\s" % re.escape(name), result.stdout, re.M)
     return found.group(1) if found else None
 
 
 class Doctor(CliCase):
     token = {"GITHUB_TOKEN": "a-test-token"}
+
+    def setUp(self):
+        super().setUp()
+        self.fake.set_check(self.base_sha(), "ci", "success")        # a repository whose CI runs on the base branch
+
+    def base_sha(self):
+        return git(self.root, "--git-dir", str(self.remote), "rev-parse", "main")
 
     def doctor(self, *args, env=None):
         return self.loopn("doctor", *args, env={**self.token, **(env or {})})
@@ -37,8 +44,9 @@ class Doctor(CliCase):
         self.assertIn("ready: every check passed", result.stdout)
         for name in ("git", "home", "token", "remote", "push", "github", "tests", "agent mock"):
             self.assertIn(status(result, name), ("ok", "skip"), (name, result.stdout))
-        for name in ("git", "remote", "push", "github", "tests"):
+        for name in ("git", "remote", "push", "github", "ci", "tests"):
             self.assertEqual(status(result, name), "ok", (name, result.stdout))
+        self.assertNotIn("warn", result.stdout)
         self.assertEqual(self.branches(), ["main"])                      # the push was a dry run
         self.assertEqual([r for r in self.fake.requests if r[0] != "GET"], [])
         self.assertFalse((self.home / "loopn.sqlite").exists())          # no database was made
@@ -83,6 +91,66 @@ class Doctor(CliCase):
         result = self.doctor(env={"MERGE_TOKEN": "another"})
         self.assertEqual((result.returncode, status(result, "github"), status(result, "merge github")),
                          (1, "ok", "FAIL"), result.stdout)
+
+    def test_a_check_the_base_commit_reports_is_one_a_merge_waits_for(self):
+        result = self.doctor("--skip-tests")
+        self.assertEqual((result.returncode, status(result, "ci")), (0, "ok"), result.stdout)
+        self.assertIn("a merge waits for ci, and the base commit reports each", result.stdout)
+        self.assertNotIn("warning", result.stdout)
+
+    def test_a_required_check_the_base_commit_does_not_report_is_a_warning_that_lists_what_it_does(self):
+        self.fake.checks.clear()
+        self.fake.set_check(self.base_sha(), "build", "success")
+        self.fake.set_check(self.base_sha(), "lint", "success")
+        result = self.doctor("--skip-tests")
+        self.assertEqual((result.returncode, status(result, "ci")), (0, "warn"), result.stdout)
+        self.assertIn("no check run named ci", result.stdout)
+        self.assertIn("it reports: build, lint", result.stdout)
+        self.assertIn("ready: every check passed (1 warning: ci)", result.stdout)
+
+    def test_a_base_commit_with_no_check_runs_is_a_warning_too(self):
+        self.fake.checks.clear()
+        result = self.doctor("--skip-tests")
+        self.assertEqual((result.returncode, status(result, "ci")), (0, "warn"), result.stdout)
+        self.assertIn("it reports no check runs", result.stdout)
+
+    def test_one_of_two_required_checks_missing_names_only_that_one(self):
+        self.replace_in_config('required_checks = ["ci"]', 'required_checks = ["ci", "lint"]')
+        result = self.doctor("--skip-tests")
+        self.assertEqual(status(result, "ci"), "warn", result.stdout)
+        self.assertIn("no check run named lint (it reports: ci)", result.stdout)
+
+    def test_no_required_checks_is_a_warning_that_says_the_merge_does_not_wait(self):
+        for text in ('required_checks = []', ''):                          # empty, and left out of the policy
+            with self.subTest(text=text):
+                self.config.write_text(re.sub(r"required_checks = .*", text, self.config.read_text()))
+                result = self.doctor("--skip-tests")
+                self.assertEqual((result.returncode, status(result, "ci")), (0, "warn"), result.stdout)
+                self.assertIn("merged as soon as it is opened", result.stdout)
+                self.assertIn("the base commit reports: ci", result.stdout)
+
+    def test_the_warning_for_no_required_checks_does_not_need_github(self):
+        self.replace_in_config('required_checks = ["ci"]', 'required_checks = []')
+        self.fake.require_token = "the-right-one"                         # the token is refused, so nothing can be read
+        result = self.doctor("--skip-tests")
+        self.assertEqual((status(result, "github"), status(result, "ci")), ("FAIL", "warn"), result.stdout)
+        self.assertNotIn("the base commit reports", result.stdout)
+        self.assertIn("1 problem: github (1 warning: ci)", result.stdout)
+
+    def test_the_check_is_skipped_when_the_base_commit_cannot_be_read(self):
+        self.fake.require_token = "the-right-one"
+        result = self.doctor("--skip-tests")
+        self.assertEqual((status(result, "github"), status(result, "ci")), ("FAIL", "skip"), result.stdout)
+
+    def test_required_checks_that_are_not_a_list_of_names_fail(self):
+        for text in ('"ci"', "[1]", '[""]', "{ name = 1 }"):
+            with self.subTest(text=text):
+                self.config.write_text(re.sub(r"required_checks = .*", "required_checks = " + text,
+                                              self.config.read_text()))
+                result = self.doctor("--skip-tests")
+                self.assertEqual((result.returncode, status(result, "ci")), (1, "FAIL"), result.stdout)
+                self.assertIn("policy.required_checks must be a list of check names", result.stdout)
+                self.assertNotIn("Traceback", result.stderr)
 
     def test_tests_that_fail_on_the_base_branch_show_their_output(self):
         self.replace_in_config('test_command = %s' % self.command_text(),
