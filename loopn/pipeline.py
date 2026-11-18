@@ -32,7 +32,7 @@ import threading
 from . import ci, live, review
 from .adapters.base import ADAPTER_UNAVAILABLE, OK
 from .agents import AgentsUnavailable, Fleet
-from .github import GitHubError, RateLimited
+from .github import GitHubError, RateLimited, TokenRefused
 from .gitio import Repo, UnsafeWorkspace
 from .planner import check_plan
 from .publish import crash_point, publish
@@ -55,7 +55,7 @@ KILL_POINTS = (
 
 class Pipeline:
     def __init__(self, store, home, *, adapters, github, runner, planner=None, tester=None, merge_github=None,
-                 git_token=None, owner=None, poll=15, route=None, fleet=None, parallel=1):
+                 git_token=None, git_label="the token", owner=None, poll=15, route=None, fleet=None, parallel=1):
         if type(parallel) is not int or not 1 <= parallel <= MAX_PARALLEL:
             raise ValueError("parallel must be a whole number from 1 to %d" % MAX_PARALLEL)
         if parallel > 1 and not store.concurrent:
@@ -69,6 +69,7 @@ class Pipeline:
         self.planner, self.tester = planner, tester
         self.merge_github = merge_github or github   # merging can use its own credential
         self.git_token = git_token                   # for fetch and push over HTTPS; never given to an agent
+        self.git_label = git_label                   # what it is called when the remote refuses it
         self.owner = owner or "controller-%d" % os.getpid()
         self.poll = poll
         self.fleet = fleet or Fleet(store, adapters)   # which agent is usable now, and which one an attempt gets
@@ -82,7 +83,7 @@ class Pipeline:
         live.prune(self.home / "live")
 
     def repo(self, project_id):
-        return Repo(self.home / "repos" / (project_id + ".git"), token=self.git_token)
+        return Repo(self.home / "repos" / (project_id + ".git"), token=self.git_token, label=self.git_label)
 
     def workspace(self, attempt_id):
         return self.home / "work" / attempt_id
@@ -152,7 +153,8 @@ class Pipeline:
     def workers(self, stop, patience=10):
         """Start the threads that tick alongside the caller's, so `parallel` run together. `stop` ends them.
 
-        A worker that fails `patience` times in a row gives up: `failure` says why, and `stop` is set.
+        A worker that fails `patience` times in a row gives up: `failure` says why, and `stop` is set. One that
+        is told the token is refused gives up at once, since the next try would be refused too.
         """
         threads = [threading.Thread(target=self._work, args=(stop, patience), daemon=True,
                                     name="loopn-worker-%d" % number)
@@ -167,6 +169,10 @@ class Pipeline:
             try:
                 state = self.tick()
                 failures = 0
+            except TokenRefused as exc:
+                self.failure = self.failure or exc
+                stop.set()
+                return
             except Exception as exc:   # as in the caller's loop: keep going, give up after a few in a row
                 failures += 1
                 if failures >= patience:

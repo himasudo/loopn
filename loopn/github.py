@@ -49,6 +49,24 @@ class RateLimited(GitHubError):
         self.wait = wait
 
 
+class TokenRefused(GitHubError):
+    """GitHub does not accept the token it was sent (a 401): it has expired or been revoked, it is not a GitHub
+    token, or there was none to send. The same token is refused every time, so nothing retries after this.
+
+    `label` is what the token is called to the person (the variable it is read from), `sent` whether there was
+    one. The request, or the git command, had no effect."""
+    def __init__(self, label="the token", message="", sent=True):
+        super().__init__(401, message)
+        self.label, self.sent = label, sent
+
+    def __str__(self):
+        if not self.sent:
+            return "GitHub wants a token (401) and %s is empty or not set" % self.label
+        said = self.said()
+        return "GitHub refused %s (401%s): it has expired or been revoked, or it is not a GitHub token" % (
+            self.label, ": " + said if said else "")
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None  # never forward the token to another host
@@ -116,9 +134,10 @@ def _pr(value):
 
 class GitHub:
     def __init__(self, api_url="https://api.github.com", token_provider=lambda: "", timeout=30, retry_delay=0.5,
-                 clock=time.time):
+                 clock=time.time, label="the token"):
         self.api = _checked(api_url)
         self.token_provider = token_provider
+        self.label = label          # what the token is called when GitHub refuses it
         self.timeout = timeout
         self.retry_delay = retry_delay
         self.clock = clock
@@ -147,6 +166,8 @@ class GitHub:
                     time.sleep(self.retry_delay * attempt)
                     continue
                 text = _text(exc)
+                if exc.code == 401:      # the same token gets the same answer: not repeated, and not worth waiting for
+                    raise TokenRefused(self.label, text, sent=bool(token)) from None
                 # Not repeated here, for a read or a write: GitHub did nothing with it, but the time to wait is
                 # minutes, and what to do meanwhile is for the caller.
                 wait = _rate_limit_wait(exc.code, getattr(exc, "headers", None) or {}, text, self.clock())

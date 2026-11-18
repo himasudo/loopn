@@ -14,7 +14,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from .github import GitHub, GitHubError, RateLimited
+from .github import GitHub, GitHubError, RateLimited, TokenRefused
 from .gitio import GitError
 
 OK, WARN, FAIL, SKIP = "ok", "warn", "FAIL", "skip"     # a warning is printed and does not fail the command
@@ -123,9 +123,10 @@ def check_github(client, repository, sha, label="github"):
     except RateLimited as exc:
         # Not a fault of the token or the setup: a run waits such a limit out, so this is a warning, not a failure.
         return WARN, label, "not checked: GitHub is rate limiting this token; try again in %d min" % math.ceil(exc.wait / 60)
+    except TokenRefused as exc:
+        return FAIL, label, str(exc)
     except GitHubError as exc:
-        reason = {401: "the token was refused (expired, or not a GitHub token)",
-                  403: "the token is not allowed to (a fine-grained token needs Pull requests and Checks read access)",
+        reason = {403: "the token is not allowed to (a fine-grained token needs Pull requests and Checks read access)",
                   404: "the token cannot see %s (wrong name, or the token's repositories do not include it)" % repository,
                   "network": "GitHub could not be reached"}.get(exc.status, "unexpected answer")
         return FAIL, label, "%s: %s" % (reason, exc)
@@ -182,7 +183,7 @@ def check_remote(repo, remote, base):
     """Fetch the base branch as a run does. Returns (result, sha or None)."""
     try:
         sha = repo.fetch(remote, base)
-    except GitError as exc:
+    except (TokenRefused, GitError) as exc:
         return (FAIL, "remote", "cannot fetch %s from the remote: %s" % (base, exc)), None
     return (OK, "remote", "%s is at %s" % (base, sha[:12])), sha
 
@@ -191,6 +192,8 @@ def check_push(repo, remote, sha):
     """A dry-run push: the server is asked whether this token may push, and nothing is created."""
     try:
         repo.push(remote, sha, PROBE_BRANCH, dry_run=True)
+    except TokenRefused as exc:
+        return FAIL, "push", "the remote would refuse a push: %s" % exc
     except GitError as exc:
         return FAIL, "push", "the remote would refuse a push: %s (the token needs write access to the contents)" % exc
     return OK, "push", "a dry-run push to the remote is accepted; nothing was created"
@@ -227,4 +230,4 @@ def check_agent(name, adapter):
 
 
 def github_client(api_url, env_name):
-    return GitHub(api_url, lambda: os.environ.get(env_name, ""))
+    return GitHub(api_url, lambda: os.environ.get(env_name, ""), label="$" + env_name)

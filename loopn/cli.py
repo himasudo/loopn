@@ -20,7 +20,7 @@ from .adapters import MockAdapter
 from .adapters.claude import ClaudeAdapter
 from .adapters.codex import CodexAdapter
 from .agents import WINDOW, Fleet
-from .github import GitHub
+from .github import GitHub, TokenRefused
 from .gitio import Repo
 from .pipeline import MAX_PARALLEL, Pipeline
 from .planner import MockPlanner
@@ -163,11 +163,12 @@ def build_pipeline(store, config, parallel=1):
         raise SystemExit("policy.acceptance.hidden_tests is on, so the config needs a [tester] table")
     token = lambda: os.environ.get(token_env, "")
     try:
-        client, merge_client = GitHub(api, token), GitHub(api, lambda: os.environ.get(merge_env, ""))
+        client = GitHub(api, token, label="$" + token_env)
+        merge_client = GitHub(api, lambda: os.environ.get(merge_env, ""), label="$" + merge_env)
     except ValueError as exc:
         raise SystemExit("github.api_url: %s" % exc)
     return Pipeline(store, config["home"], adapters=adapters, github=client, git_token=token,
-                    merge_github=merge_client, fleet=fleet,
+                    git_label="$" + token_env, merge_github=merge_client, fleet=fleet,
                     planner=planner, tester=tester, runner=runner, poll=int(config.get("poll_seconds", 15)),
                     parallel=parallel)
 
@@ -258,6 +259,8 @@ def _run(store, pipeline, args, stop=None, helpers=()):
         try:
             state = pipeline.tick()
             failures = 0
+        except TokenRefused:       # the next try would be refused too: say so now (the attempt is kept)
+            raise
         except Exception as exc:   # network or git trouble: the attempt is kept, try again after a pause
             failures += 1
             if args.once or failures >= 10:
@@ -499,7 +502,7 @@ def cmd_doctor(_store, config, args):
         if merge_env != token_env:
             report(doctor.check_token(merge_env, api, "merge token"))
         with tempfile.TemporaryDirectory(prefix="loopn-doctor-") as work:
-            repo = Repo(Path(work) / "repo.git", token=lambda: os.environ.get(token_env, ""))
+            repo = Repo(Path(work) / "repo.git", token=lambda: os.environ.get(token_env, ""), label="$" + token_env)
             result, sha = doctor.check_remote(repo, policy["remote"], policy["base"])
             report(result)
             report(doctor.check_push(repo, policy["remote"], sha) if sha
@@ -757,6 +760,10 @@ def main(argv=None):
             args.func(store, config, args)
     except (Conflict, ValueError) as exc:
         print("error: %s" % exc, file=sys.stderr)
+        return 1
+    except TokenRefused as exc:
+        print("error: %s.\nThe work in progress is kept. Set a token GitHub accepts and run again." % _line(str(exc), 400),
+              file=sys.stderr)
         return 1
     return 0
 

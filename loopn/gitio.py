@@ -14,8 +14,16 @@ import tarfile
 import tempfile
 import threading
 
+from .github import TokenRefused
+
 
 NETWORK_TIMEOUT = 180  # seconds for fetch, ls-remote and push; a hung remote must not hang the controller
+
+# What these commands say when the server answers 401: it does not accept the credentials it was sent, or it was
+# sent none and asks for them (git cannot, with prompts off, and says so).
+_NETWORK = ("fetch", "ls-remote", "push")
+_REFUSED = ("authentication failed", "could not read username", "terminal prompts disabled",
+            "invalid username or token", "invalid username or password", "returned error: 401")
 
 
 class GitError(RuntimeError):
@@ -50,9 +58,10 @@ def _env(extra=None):
 
 
 class Repo:
-    def __init__(self, path, token=None):
+    def __init__(self, path, token=None, label="the token"):
         self.path = Path(path)
         self.token = token   # callable returning a GitHub token, used only for HTTPS remotes
+        self.label = label   # what the token is called when the remote refuses it
         self._lock = _lock_for(self.path)   # threads of one controller share a repository; see fetch
         with self._lock:
             if not (self.path / "HEAD").exists():
@@ -68,7 +77,10 @@ class Repo:
         except subprocess.TimeoutExpired:
             raise GitError("%s timed out after %ss" % (" ".join(argv[:2]), timeout)) from None
         if check and proc.returncode != 0:
-            raise GitError("%s failed: %s" % (" ".join(argv[:3]), proc.stderr.decode("utf-8", "replace").strip()[-500:]))
+            said = proc.stderr.decode("utf-8", "replace").strip()
+            if argv[1:2] and argv[1] in _NETWORK and any(phrase in said.lower() for phrase in _REFUSED):
+                raise TokenRefused(self.label, said.splitlines()[-1], sent="GIT_CONFIG_COUNT" in (env or {}))
+            raise GitError("%s failed: %s" % (" ".join(argv[:3]), said[-500:]))
         return proc
 
     def git(self, *args, data=None, env=None, cwd=None, check=True, timeout=None):
