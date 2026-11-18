@@ -1,4 +1,5 @@
-"""The GitHub client repeats reads that fail in transit and never repeats a write."""
+"""The GitHub client repeats reads that fail in transit and never repeats a write. A rate limit is told apart from
+the other refusals and carries the time to wait."""
 import http.client
 import io
 import json
@@ -9,7 +10,7 @@ import urllib.error
 from pathlib import Path
 
 from loopn.fakegithub import FAULTS, FakeGitHub, flaky
-from loopn.github import GitHub, GitHubError
+from loopn.github import RATE_LIMIT_CAP, RATE_LIMIT_WAIT, GitHub, GitHubError, RateLimited
 from support import git, make_remote
 
 
@@ -40,8 +41,12 @@ class Opener:
         return Response(answer)
 
 
-def http_error(code):
-    return urllib.error.HTTPError("http://x", code, "err", {}, io.BytesIO(b"{}"))
+def http_error(code, headers=None, body=b"{}"):
+    return urllib.error.HTTPError("http://x", code, "err", headers or {}, io.BytesIO(body))
+
+
+def said(message):
+    return json.dumps({"message": message}).encode()
 
 
 class Retries(unittest.TestCase):
@@ -105,6 +110,194 @@ class Retries(unittest.TestCase):
                 with self.assertRaises(GitHubError) as caught:
                     github._request("GET", "/x")
                 self.assertEqual((caught.exception.status, github.opener.calls), (code, answers))
+
+
+class RateLimits(unittest.TestCase):
+    """GitHub refuses a request for its rate limit with a 429, or with a 403 that is also what a token without
+    permission gets. The refusal had no effect, and the time to wait is minutes: the client says so and leaves
+    the waiting to its caller, for a read and a write alike."""
+
+    NOW = 1_000_000.0
+
+    def setUp(self):
+        self.now = self.NOW
+
+    def refused(self, code, headers=None, body=b"{}", method="GET"):
+        github = GitHub("http://127.0.0.1:1", retry_delay=0, clock=lambda: self.now)
+        github.opener = Opener(http_error(code, headers, body), {"ok": 1})
+        with self.assertRaises(GitHubError) as caught:
+            github._request(method, "/x", None if method == "GET" else {"a": 1})
+        self.assertEqual(github.opener.calls, 1)              # not sent again, however it is sent
+        return caught.exception
+
+    def wait_for(self, code, headers=None, body=b"{}"):
+        error = self.refused(code, headers, body)
+        self.assertIsInstance(error, RateLimited)
+        self.assertEqual(error.status, code)
+        return error.wait
+
+    def test_a_429_is_a_rate_limit_with_the_wait_GitHub_gives(self):
+        error = self.refused(429, {"Retry-After": "42"})
+        self.assertIsInstance(error, RateLimited)
+        self.assertEqual((error.status, error.wait), (429, 42))
+
+    def test_with_no_time_given_the_wait_is_the_minute_GitHub_advises(self):
+        self.assertEqual(RATE_LIMIT_WAIT, 60)
+        self.assertEqual(self.wait_for(429), 60)
+        self.assertEqual(self.wait_for(403, {"Retry-After": "soon"}), 60)
+
+    def test_a_403_is_a_rate_limit_when_it_comes_with_retry_after(self):
+        self.assertEqual(self.wait_for(403, {"Retry-After": "7"}, said("Forbidden")), 7)
+
+    def test_a_403_is_a_rate_limit_when_no_requests_are_left(self):
+        self.assertEqual(self.wait_for(403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": str(int(self.NOW) + 100)},
+                                       said("Forbidden")), 101)
+
+    def test_a_403_is_a_rate_limit_when_its_message_names_one(self):
+        for message in ("You have exceeded a secondary rate limit. Please wait a few minutes before you try again.",
+                        "API rate limit exceeded for user ID 1234.", "API Rate Limit Exceeded",
+                        "You have triggered an abuse detection mechanism and have been temporarily blocked."):
+            with self.subTest(message=message):
+                self.assertEqual(self.wait_for(403, {}, said(message)), 60)
+
+    def test_a_403_that_is_a_refusal_of_permission_is_not_a_rate_limit(self):
+        quiet = {"X-RateLimit-Remaining": "4999", "X-RateLimit-Reset": str(int(self.NOW) + 100)}
+        for message, headers in (("Resource not accessible by personal access token", quiet),
+                                 ("Must have admin rights to Repository.", {}), ("", {}), ("Forbidden", quiet)):
+            with self.subTest(message=message):
+                error = self.refused(403, headers, said(message))
+                self.assertNotIsInstance(error, RateLimited)
+                self.assertEqual(error.status, 403)
+
+    def test_only_a_403_or_a_429_can_be_one(self):
+        hint = {"Retry-After": "5", "X-RateLimit-Remaining": "0"}
+        for code in (400, 401, 404, 405, 409, 422):
+            with self.subTest(code=code):
+                error = self.refused(code, hint, said("API rate limit exceeded"))
+                self.assertNotIsInstance(error, RateLimited)
+                self.assertEqual(error.status, code)
+
+    def test_no_requests_left_waits_until_the_reset_and_a_second_more(self):
+        out = {"X-RateLimit-Remaining": "0"}
+        self.assertEqual(self.wait_for(429, {**out, "X-RateLimit-Reset": str(int(self.NOW) + 100)}), 101)
+        self.assertEqual(self.wait_for(403, {**out, "X-RateLimit-Reset": str(int(self.NOW) + 100)}), 101)
+        self.now = self.NOW + 0.4                              # a part of a second counts as a whole one
+        self.assertEqual(self.wait_for(429, {**out, "X-RateLimit-Reset": str(int(self.NOW) + 100)}), 101)
+
+    def test_with_requests_left_the_reset_is_not_what_is_waited_for(self):
+        self.assertEqual(self.wait_for(429, {"X-RateLimit-Remaining": "10",
+                                             "X-RateLimit-Reset": str(int(self.NOW) + 500)}), 60)
+        self.assertEqual(self.wait_for(429, {"X-RateLimit-Reset": str(int(self.NOW) + 500)}), 60)
+        self.assertEqual(self.wait_for(429, {"X-RateLimit-Remaining": "0"}), 60)          # no reset time given
+
+    def test_retry_after_is_preferred_to_the_reset(self):
+        self.assertEqual(self.wait_for(429, {"Retry-After": "5", "X-RateLimit-Remaining": "0",
+                                             "X-RateLimit-Reset": str(int(self.NOW) + 500)}), 5)
+
+    def test_the_wait_is_never_less_than_a_second_nor_more_than_an_hour(self):
+        self.assertEqual(RATE_LIMIT_CAP, 3600)
+        out = {"X-RateLimit-Remaining": "0"}
+        for headers, wait in (({"Retry-After": "0"}, 1), ({"Retry-After": "-7"}, 1), ({"Retry-After": "1"}, 1),
+                              ({"Retry-After": "2"}, 2), ({"Retry-After": "3600"}, 3600),
+                              ({"Retry-After": "3601"}, 3600), ({"Retry-After": "99999999999999999999"}, 3600),
+                              ({**out, "X-RateLimit-Reset": str(int(self.NOW) - 50)}, 1),
+                              ({**out, "X-RateLimit-Reset": str(int(self.NOW) + 3599)}, 3600),
+                              ({**out, "X-RateLimit-Reset": str(int(self.NOW) + 3598)}, 3599),
+                              ({**out, "X-RateLimit-Reset": str(int(self.NOW) + 10 ** 6)}, 3600)):
+            with self.subTest(headers=headers):
+                self.assertEqual(self.wait_for(429, headers), wait)
+
+    def test_a_header_that_is_not_a_whole_number_is_ignored(self):
+        for value in ("soon", "nan", "inf", "-inf", "1.5", "", " "):
+            with self.subTest(value=value):
+                self.assertEqual(self.wait_for(429, {"Retry-After": value}), 60)
+                self.assertEqual(self.wait_for(429, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": value}), 60)
+        self.assertEqual(self.wait_for(403, {"X-RateLimit-Remaining": "none"}, said("rate limit")), 60)
+        error = self.refused(403, {"X-RateLimit-Remaining": "none"}, said("Forbidden"))
+        self.assertNotIsInstance(error, RateLimited)
+
+    def test_header_names_are_read_whatever_their_case(self):
+        for name in ("retry-after", "RETRY-AFTER", "Retry-after"):
+            with self.subTest(name=name):
+                self.assertEqual(self.wait_for(429, {name: "7"}), 7)
+        self.assertEqual(self.wait_for(403, {"x-ratelimit-remaining": "0",
+                                             "X-RATELIMIT-RESET": str(int(self.NOW) + 20)}, said("Forbidden")), 21)
+
+    def test_a_read_and_a_write_are_alike(self):
+        for method in ("GET", "POST", "PUT", "PATCH"):
+            with self.subTest(method=method):
+                error = self.refused(429, {"Retry-After": "9"}, method=method)
+                self.assertEqual((type(error), error.wait), (RateLimited, 9))
+
+    def test_it_is_a_GitHub_error_that_says_what_GitHub_said_and_when_to_try_again(self):
+        error = self.refused(429, {"Retry-After": "42"}, said("slow down"))
+        self.assertIsInstance(error, GitHubError)
+        self.assertIn("(429)", str(error))
+        self.assertIn("42 s", str(error))
+        self.assertIn("slow down", str(error))
+
+    def test_a_gateway_error_is_still_repeated_and_never_taken_for_a_rate_limit(self):
+        github = GitHub("http://127.0.0.1:1", retry_delay=0)
+        github.opener = Opener(http_error(503, {"Retry-After": "30"}), {"ok": 1})
+        self.assertEqual(github._request("GET", "/x"), {"ok": 1})
+        github.opener = Opener(*[http_error(503, {"Retry-After": "30"})] * 3)
+        with self.assertRaises(GitHubError) as caught:
+            github._request("GET", "/x")
+        self.assertNotIsInstance(caught.exception, RateLimited)
+        self.assertEqual((caught.exception.status, github.opener.calls), (503, 3))
+
+
+class RateLimitsOverHttp(unittest.TestCase):
+    """The same, as a server sends it: the fake refuses requests at the door, with no effect."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="loopn-limits-")
+        self.addCleanup(temp.cleanup)
+        remote = make_remote(temp.name)
+        git(temp.name, "--git-dir", str(remote), "update-ref", "refs/heads/work", "refs/heads/main")
+        self.fake = FakeGitHub(remote)
+        self.addCleanup(self.fake.close)
+        self.now = 5000.0
+        self.github = GitHub(self.fake.url, retry_delay=0, clock=lambda: self.now)
+
+    def create(self):
+        return self.github.create_pr("acme/calc", base="main", branch="work", title="t", body="b")
+
+    def test_a_write_that_was_refused_had_no_effect_and_the_same_call_works_later(self):
+        self.fake.limits = lambda method, path: (403, {"Retry-After": "30"}, "You have exceeded a secondary rate limit.")
+        with self.assertRaises(RateLimited) as caught:
+            self.create()
+        self.assertEqual((caught.exception.status, caught.exception.wait), (403, 30))
+        self.assertEqual((self.fake.pulls, self.fake.created(), self.fake.requests), ({}, 0, []))
+        self.assertEqual(self.fake.limited, [("POST", "/repos/acme/calc/pulls")])
+        self.fake.limits = None
+        self.assertEqual(self.create()["number"], 1)
+        self.assertEqual(self.fake.created(), 1)
+
+    def test_a_read_is_refused_once_and_not_sent_again(self):
+        self.fake.limits = lambda method, path: (429, {"Retry-After": "11"}, "Too Many Requests")
+        with self.assertRaises(RateLimited) as caught:
+            self.github.repository("acme/calc")
+        self.assertEqual((caught.exception.status, caught.exception.wait), (429, 11))
+        self.assertEqual(self.fake.limited, [("GET", "/repos/acme/calc")])
+
+    def test_the_reset_time_is_counted_from_the_clock_of_the_client(self):
+        self.fake.limits = lambda method, path: (403, {"X-RateLimit-Limit": "5000", "X-RateLimit-Remaining": "0",
+                                                       "X-RateLimit-Reset": "5090"}, "API rate limit exceeded")
+        with self.assertRaises(RateLimited) as caught:
+            self.github.repository("acme/calc")
+        self.assertEqual(caught.exception.wait, 91)
+        self.now = 5080.0
+        with self.assertRaises(RateLimited) as caught:
+            self.github.repository("acme/calc")
+        self.assertEqual(caught.exception.wait, 11)
+
+    def test_a_403_for_permission_comes_through_as_the_refusal_it_is(self):
+        self.fake.limits = lambda method, path: (403, {"X-RateLimit-Remaining": "4990"}, "Resource not accessible")
+        with self.assertRaises(GitHubError) as caught:
+            self.github.repository("acme/calc")
+        self.assertNotIsInstance(caught.exception, RateLimited)
+        self.assertEqual(caught.exception.status, 403)
 
 
 class Address(unittest.TestCase):

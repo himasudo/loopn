@@ -24,7 +24,7 @@ from .gitio import Repo
 from .pipeline import MAX_PARALLEL, Pipeline
 from .planner import MockPlanner
 from .sandbox import BwrapRunner, PlainRunner, SandboxUnavailable
-from .store import Conflict, Store, acceptance_settings, fingerprint
+from .store import RATE_LIMIT_NOTE, Conflict, Store, acceptance_settings, fingerprint
 from .tester import MockTester
 
 
@@ -204,7 +204,8 @@ def _progress(store):
     goals = ["goal %s" % g["state"] for g in store.read("goals") if g["state"] != "DONE"]
     tasks = {t["id"]: t for t in store.read("tasks")}
     running = ["%s %s%s%s" % (tasks[a["task_id"]]["local_id"], a["stage"], " pr#%s" % a["pr_number"] if a["pr_number"] else "",
-                              " (waiting for an agent)" if (a["detail"] or "").startswith("waiting")
+                              " (waiting for GitHub)" if (a["detail"] or "").startswith(RATE_LIMIT_NOTE)
+                              else " (waiting for an agent)" if (a["detail"] or "").startswith("waiting")
                               else " (waiting for its turn to merge)" if a["stage"] == "VERIFIED" and not a["integrating"] else "")
                for a in store.read("attempts") if a["state"] == "RUNNING"]
     done = sum(1 for t in tasks.values() if t["state"] == "COMPLETED")

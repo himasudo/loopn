@@ -289,10 +289,22 @@ JUDGED = ("verification: ", "CI on ", "review: ", "agent ", "workspace rejected:
 # How the pipeline words an attempt whose work no longer fits the branch it was meant for. The task is
 # tried again on the newer branch, alone (see Store.claim).
 CONFLICT = "conflict with "
+# What the detail of an attempt starts with while GitHub's rate limit holds it back. What the detail said before, which
+# is why its agent was chosen, follows after NOTE_END and comes back when the wait is over.
+RATE_LIMIT_NOTE = "waiting: GitHub rate limit"
+NOTE_END = " | "
 _TABLES = ("projects", "phases", "tasks", "approvals", "attempts", "operations", "verdicts", "goals", "hidden",
            "agent_health", "events")
 GOAL_LIVE = ("QUEUED", "PLANNED", "NEEDS_OWNER", "RUNNING")
 AUTONOMY_PRINCIPAL = "loopn:autonomy"
+
+
+def _without_rate_limit_note(detail):
+    """The detail with the note of a rate limit taken off its front, or None when nothing else was in it."""
+    detail = detail or ""
+    if detail.startswith(RATE_LIMIT_NOTE):
+        detail = detail.partition(NOTE_END)[2]
+    return detail or None
 
 
 class Store:
@@ -781,6 +793,24 @@ class Store:
             self._held(cursor, attempt_id, fence)
             cursor.execute("UPDATE attempts SET lease_until=?, detail=COALESCE(?, detail) WHERE id=?",
                            (self.clock() + retry_in, detail, attempt_id))
+
+    def rate_limited(self, attempt_id, fence, *, retry_in):
+        """GitHub refused a request for its rate limit. The attempt can be claimed again after `retry_in` seconds,
+        and says when, ahead of what its detail said, which `stop_waiting` brings back."""
+        with self.tx() as cursor:
+            row = self._held(cursor, attempt_id, fence)
+            note = "%s, retrying at %s UTC" % (RATE_LIMIT_NOTE, time.strftime("%H:%M", time.gmtime(self.clock() + retry_in)))
+            kept = _without_rate_limit_note(row["detail"])
+            cursor.execute("UPDATE attempts SET lease_until=?, detail=? WHERE id=?",
+                           (self.clock() + retry_in, note + NOTE_END + kept if kept else note, attempt_id))
+
+    def stop_waiting(self, attempt_id, fence):
+        """The attempt runs again: the note of the rate limit comes off the front of its detail."""
+        with self.tx() as cursor:
+            row = self._held(cursor, attempt_id, fence)
+            if (row["detail"] or "").startswith(RATE_LIMIT_NOTE):
+                cursor.execute("UPDATE attempts SET detail=? WHERE id=?",
+                               (_without_rate_limit_note(row["detail"]), attempt_id))
 
     def _end(self, cursor, attempt, state, task_state, reason, merge_sha=None):
         cursor.execute("UPDATE attempts SET state=?,ended=?,detail=?,merge_sha=? WHERE id=?",

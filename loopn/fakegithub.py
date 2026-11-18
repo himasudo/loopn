@@ -4,7 +4,8 @@ It reads branch heads from a local bare repository (the same one Loopn pushes
 to), so a pull request's head SHA is whatever was really pushed. It can drop a
 response after applying the effect, to exercise recovery from a lost reply, and
 it can fail any request the way a bad gateway or a dropped connection does,
-before or after the request took effect (`faults`, `flaky`).
+before or after the request took effect (`faults`, `flaky`), and it can refuse
+requests for a rate limit (`limits`).
 """
 from __future__ import annotations
 
@@ -47,6 +48,9 @@ class FakeGitHub:
         self.lose_response = set() # {"POST pulls"} or {"PUT merge"}: apply the effect once, then drop the reply
         self.faults = None         # (method, path) -> None or one of FAULTS: fail that request in that way
         self.faulted = []          # (method, path, fault) of every request failed that way
+        self.limits = None         # (method, path) -> None or (status, headers, message): refuse that request for a
+                                   # rate limit, as GitHub does, before it has any effect
+        self.limited = []          # (method, path) of every request refused that way
         self.refuse_merge = False  # answer merge requests with 405, as branch protection would
         self.merges = 0            # merges performed through the API
         self.require_token = None  # when set, a request without this bearer token is answered with 401
@@ -60,10 +64,12 @@ class FakeGitHub:
             def log_message(self, *args):
                 pass
 
-            def _send(self, code, value):
+            def _send(self, code, value, headers=()):
                 data = json.dumps(value).encode()
                 self.send_response(code)
                 self.send_header("Content-Type", "application/json")
+                for name, text in dict(headers).items():
+                    self.send_header(name, str(text))
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
@@ -71,11 +77,17 @@ class FakeGitHub:
             def _handle(self, method):
                 length = int(self.headers.get("Content-Length") or 0)
                 body = json.loads(self.rfile.read(length) or b"null") if length else None
+                headers = ()
                 with fake._lock:
-                    fault = fake.faults(method, self.path) if fake.faults else None
+                    limit = fake.limits(method, self.path) if fake.limits else None
+                    fault = None if limit else fake.faults(method, self.path) if fake.faults else None
                     if fault:
                         fake.faulted.append((method, self.path, fault))
-                    if fault and fault.endswith("before"):     # not a request that was served: nothing is recorded
+                    if limit:                                  # refused at the door: nothing is recorded as served
+                        fake.limited.append((method, self.path))
+                        code, headers, message = limit
+                        value, drop = {"message": message}, False
+                    elif fault and fault.endswith("before"):     # not a request that was served: nothing is recorded
                         code, value, drop = 502, {"message": "Bad Gateway"}, fault.startswith("drop")
                     else:
                         fake.requests.append((method, self.path))
@@ -91,7 +103,7 @@ class FakeGitHub:
                     self.close_connection = True
                     self.connection.close()
                     return
-                self._send(code, value)
+                self._send(code, value, headers)
 
             def do_GET(self):
                 self._handle("GET")

@@ -1,8 +1,12 @@
 """End-to-end tests on the mock adapter: approval to merged pull request, and every refusal on the way."""
+import os
+import time
 import unittest
+from unittest import mock
 
 from loopn.adapters import MockAdapter
-from loopn.github import GitHubError
+from loopn.cli import _progress
+from loopn.github import GitHubError, RateLimited
 from loopn.pipeline import IDLE, WAITING
 from loopn.publish import PublishRefused, publish
 from loopn.store import JUDGED, StaleFence
@@ -285,6 +289,191 @@ class WaitingForChecksWithAShorterLimit(Published):
         self.assertEqual(pipeline.run(), IDLE)
         self.assertEqual(self.task()["state"], "BLOCKED")
         self.assertIn("within 5 minutes", self.task()["reason"])
+
+
+class RateLimitedByGitHub(Published):
+    """GitHub says to slow down. The request did nothing and the task is not at fault: the attempt waits for the
+    time GitHub gives, says so, and goes on from the same stage, after a restart too."""
+    autonomy = {"level": "assisted"}              # Loopn merges, so the merge can be refused too
+
+    def refuse(self, method, ending, wait=600, code=429):
+        """Until lifted, requests of this kind are refused for the rate limit."""
+        self.fake.limits = lambda m, path: ((code, {"Retry-After": str(wait)}, "slow down")
+                                            if m == method and path.split("?")[0].endswith(ending) else None)
+
+    def sent(self):
+        return len(self.fake.requests) + len(self.fake.limited)
+
+    def waits(self, note="waiting: GitHub rate limit, retrying at 00:26 UTC", stage="VERIFIED", until=1600.0):
+        attempt = self.attempt()
+        self.assertEqual((attempt["state"], attempt["stage"]), ("RUNNING", stage))
+        self.assertEqual(attempt["detail"], note)
+        self.assertEqual(attempt["lease_until"], until)
+        self.assertEqual((self.task()["state"], self.task()["attempts_used"]), ("ACTIVE", 1))   # the one attempt, still
+        self.assertEqual([row["state"] for row in self.store.read("attempts")], ["RUNNING"])
+        self.assertEqual(self.store.agent_outcomes(), {})
+
+    def test_a_pull_request_refused_for_the_rate_limit_is_opened_when_the_wait_is_over(self):
+        self.approve()
+        pipeline = self.pipeline(GOOD)
+        self.refuse("POST", "/pulls")
+        self.assertEqual(pipeline.run(), WAITING)
+        self.waits()
+        self.assertEqual((self.fake.created(), self.fake.limited), (0, [("POST", "/repos/acme/calc/pulls")]))
+        sent = self.sent()
+        self.now[0] += 599
+        self.assertEqual(pipeline.run(), IDLE)
+        self.assertEqual(self.sent(), sent)                          # nothing goes out before GitHub's time is up
+        self.fake.limits = None
+        self.now[0] += 1
+        self.assertEqual(pipeline.run(), WAITING)                    # opened; now it waits for the check
+        attempt = self.attempt()
+        self.assertEqual((attempt["stage"], self.fake.created()), ("PUBLISHED", 1))
+        self.fake.set_check(attempt["commit_sha"], "ci", "success")
+        self.assertEqual(pipeline.run(), IDLE)
+        self.assertEqual(self.task()["state"], "COMPLETED")
+        self.assertEqual((self.fake.merges, self.fake.created(), len(self.store.read("attempts"))), (1, 1, 1))
+
+    def test_a_read_of_the_check_runs_is_refused_and_the_wait_for_CI_goes_on(self):
+        pipeline, attempt = self.published()
+        self.refuse("GET", "/check-runs", wait=300)
+        self.now[0] += 60
+        self.assertEqual(pipeline.run(), WAITING)
+        self.waits(stage="PUBLISHED", until=1360.0, note="waiting: GitHub rate limit, retrying at 00:22 UTC")
+        self.fake.limits = None
+        self.fake.set_check(attempt["commit_sha"], "ci", "success")
+        self.now[0] += 300
+        self.assertEqual(pipeline.run(), IDLE)
+        self.assertEqual(self.task()["state"], "COMPLETED")
+        self.assertEqual((self.fake.merges, self.fake.created()), (1, 1))
+
+    def test_a_merge_refused_for_the_rate_limit_is_made_once_when_the_wait_is_over(self):
+        pipeline, attempt = self.published()
+        self.fake.set_check(attempt["commit_sha"], "ci", "success")
+        self.refuse("PUT", "/merge", wait=1800)
+        self.assertEqual(pipeline.run(), WAITING)
+        self.waits(stage="CI_GREEN", until=2800.0, note="waiting: GitHub rate limit, retrying at 00:46 UTC")
+        self.assertEqual((self.fake.merges, self.fake.limited), (0, [("PUT", "/repos/acme/calc/pulls/%d/merge" % attempt["pr_number"])]))
+        operation = next(op for op in self.store.read("operations") if op["kind"] == "MERGE")
+        self.assertEqual(operation["state"], "INTENT")               # recorded before it was sent, not confirmed
+        self.fake.limits = None
+        self.now[0] += 1800
+        self.assertEqual(pipeline.run(), IDLE)
+        self.assertEqual(self.task()["state"], "COMPLETED")
+        self.assertEqual(self.fake.merges, 1)
+        self.assertEqual([op["state"] for op in self.store.read("operations") if op["kind"] == "MERGE"], ["CONFIRMED"])
+
+    def test_a_restart_during_the_wait_does_not_send_early_and_carries_on_after_it(self):
+        self.approve()
+        self.refuse("POST", "/pulls", wait=900)
+        self.assertEqual(self.pipeline(GOOD).run(), WAITING)
+        self.fake.limits = None
+        self.now[0] += 899
+        sent = self.sent()
+        self.assertEqual(self.pipeline(GOOD, owner="controller-b").run(), IDLE)
+        self.assertEqual(self.sent(), sent)
+        self.now[0] += 1
+        self.assertEqual(self.pipeline(GOOD, owner="controller-c").run(), WAITING)
+        self.assertEqual((self.attempt()["stage"], self.fake.created()), ("PUBLISHED", 1))
+
+    def test_the_wait_is_what_GitHub_said_within_a_second_and_an_hour(self):
+        for wait, held in ((5, 5), (1800, 1800), (99999, 3600), (0, 1)):
+            with self.subTest(wait=wait):
+                self.tearDown()
+                self.setUp()
+                self.approve()
+                self.refuse("POST", "/pulls", wait=wait)
+                self.pipeline(GOOD).run()
+                self.assertEqual(self.attempt()["lease_until"], 1000.0 + held)
+
+    def test_the_time_in_the_note_is_UTC_whatever_the_zone_of_the_machine(self):
+        self.approve()
+        self.refuse("POST", "/pulls", wait=3600)
+        self.addCleanup(time.tzset)                                  # after the zone below is put back
+        with mock.patch.dict(os.environ, {"TZ": "Asia/Kolkata"}):
+            time.tzset()
+            self.pipeline(GOOD).run()
+        self.assertEqual(self.attempt()["detail"], "waiting: GitHub rate limit, retrying at 01:16 UTC")
+
+    def test_a_wait_noted_by_a_controller_that_lost_the_attempt_changes_nothing(self):
+        pipeline, attempt = self.published()
+        self.now[0] += 1
+        taken = self.store.claim("controller-b")                      # the lease had run out: a higher fence now
+        self.assertGreater(taken["fence"], attempt["fence"])
+        with mock.patch.object(pipeline, "_drive", side_effect=RateLimited(429, 600, "slow down")):
+            self.assertEqual(pipeline._attempt(attempt["id"], attempt["fence"]), WAITING)
+        self.assertNotIn("rate limit", self.attempt()["detail"] or "")
+        self.assertEqual(self.attempt()["fence"], taken["fence"])
+
+    def test_a_403_that_says_it_is_a_rate_limit_is_waited_for_too(self):
+        self.approve()
+        self.fake.limits = lambda m, path: ((403, {}, "You have exceeded a secondary rate limit.")
+                                            if m == "POST" else None)
+        self.assertEqual(self.pipeline(GOOD).run(), WAITING)
+        self.waits(note="waiting: GitHub rate limit, retrying at 00:17 UTC", until=1060.0)
+
+    def test_a_403_for_permission_is_not_waited_for(self):
+        self.approve()
+        self.fake.limits = lambda m, path: (403, {}, "Resource not accessible by personal access token") if m == "POST" else None
+        pipeline = self.pipeline(GOOD)
+        with self.assertRaises(GitHubError):
+            pipeline.run()
+        self.assertNotIn("rate limit", (self.attempt()["detail"] or ""))
+
+    def test_one_request_goes_out_each_time_the_wait_is_over_however_long_the_limit_lasts(self):
+        self.approve()
+        pipeline = self.pipeline(GOOD)
+        self.refuse("POST", "/pulls", wait=300)
+        for round_ in range(1, 7):
+            self.assertEqual(pipeline.run(), WAITING)
+            self.assertEqual(pipeline.run(), IDLE)
+            self.assertEqual(len(self.fake.limited), round_)
+            self.now[0] += 300
+        self.assertEqual((self.attempt()["state"], self.task()["attempts_used"], self.fake.created()), ("RUNNING", 1, 0))
+
+    def test_the_progress_line_tells_a_wait_for_github_from_one_for_an_agent_and_from_none(self):
+        pipeline, attempt = self.published()
+        pr = attempt["pr_number"]
+        self.assertEqual(_progress(self.store), "mul PUBLISHED pr#%d; 0/1 tasks merged" % pr)     # waiting for CI is not a wait
+        self.refuse("GET", "/check-runs")
+        pipeline.run()
+        self.assertEqual(_progress(self.store), "mul PUBLISHED pr#%d (waiting for GitHub); 0/1 tasks merged" % pr)
+        self.store.release(attempt["id"], self.attempt()["fence"], detail="waiting: no agent can implement: x")
+        self.assertEqual(_progress(self.store), "mul PUBLISHED pr#%d (waiting for an agent); 0/1 tasks merged" % pr)
+
+
+class RateLimitedWhileTheOwnerDecides(Published):
+    """Supervised: after the checks the attempt waits for the owner to merge, and reads the pull request to see."""
+
+    def test_the_note_of_the_wait_goes_when_the_attempt_runs_again(self):
+        pipeline, attempt = self.published()
+        self.fake.set_check(attempt["commit_sha"], "ci", "success")
+        self.assertEqual(pipeline.run(), WAITING)
+        self.assertEqual(self.attempt()["stage"], "CI_GREEN")
+        self.fake.limits = lambda m, path: (429, {"Retry-After": "120"}, "slow down") if m == "GET" and "/pulls/" in path else None
+        self.assertEqual(pipeline.run(), WAITING)
+        self.assertEqual(self.attempt()["detail"], "waiting: GitHub rate limit, retrying at 00:18 UTC")
+        self.fake.limits = None
+        self.now[0] += 120
+        self.assertEqual(pipeline.run(), WAITING)                    # still the owner's to merge
+        self.assertEqual((self.attempt()["stage"], self.attempt()["detail"]), ("CI_GREEN", None))
+
+    def test_what_the_attempt_said_about_its_agent_stays_through_the_wait(self):
+        pipeline, attempt = self.published()
+        self.fake.set_check(attempt["commit_sha"], "ci", "success")
+        pipeline.run()
+        why = "outcomes: mock, 0 of 0 judged attempts merged; only agent available"
+        self.store.db.execute("UPDATE attempts SET detail=? WHERE id=?", (why, attempt["id"]))
+        self.fake.limits = lambda m, path: (429, {"Retry-After": "120"}, "slow down") if m == "GET" and "/pulls/" in path else None
+        pipeline.run()
+        self.assertEqual(self.attempt()["detail"], "waiting: GitHub rate limit, retrying at 00:18 UTC | " + why)
+        self.fake.limits = None
+        self.now[0] += 120
+        pipeline.run()
+        self.assertEqual(self.attempt()["detail"], why)
+        self.fake.merge(attempt["pr_number"])
+        self.assertEqual(pipeline.run(), IDLE)
+        self.assertEqual(self.task()["state"], "COMPLETED")
 
 
 class AfterPublication(PipelineCase):

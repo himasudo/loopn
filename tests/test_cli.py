@@ -45,6 +45,29 @@ class CommandLine(CliCase):
         self.assertEqual(self.branches(), ["main"])
 
 
+class MeetingARateLimit(CliCase):
+    """`loopn run` is not stopped by GitHub's rate limit: it waits, says so, and goes on."""
+
+    def test_a_run_that_meets_the_limit_waits_and_then_goes_on_instead_of_failing(self):
+        self.approve()
+        self.fake.limits = lambda method, path: (429, {"Retry-After": "3600"}, "slow down") if method == "POST" else None
+        result = self.loopn("run", "--once")
+        self.assertEqual((result.returncode, result.stdout.strip(), result.stderr), (0, "waiting", ""))
+        self.assertRegex(self.loopn("status").stdout,
+                         r"RUNNING\s+VERIFIED\s+waiting: GitHub rate limit, retrying at \d\d:\d\d UTC")
+        self.assertEqual((self.fake.created(), len(self.fake.limited)), (0, 1))
+        again = self.loopn("run", "--once")                                   # GitHub's hour has not passed
+        self.assertEqual((again.returncode, again.stdout.strip()), (0, "waiting"))
+        self.assertEqual(len(self.fake.limited), 1)                            # so nothing was sent
+        self.fake.limits = None
+        self.expire_lease()                                                    # the hour passes
+        self.assertEqual(self.loopn("run", "--once").stdout.strip(), "waiting")      # now for CI
+        status = self.loopn("status").stdout
+        self.assertIn("PUBLISHED", status)
+        self.assertNotIn("rate limit", status)
+        self.assertEqual(self.fake.created(), 1)
+
+
 class WhileAControllerRuns(CliCase):
     """Only `run` is the controller. Everything else can be used while it works."""
 

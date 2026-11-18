@@ -32,11 +32,11 @@ import threading
 from . import ci, live, review
 from .adapters.base import ADAPTER_UNAVAILABLE, OK
 from .agents import AgentsUnavailable, Fleet
-from .github import GitHubError
+from .github import GitHubError, RateLimited
 from .gitio import Repo, UnsafeWorkspace
 from .planner import check_plan
 from .publish import crash_point, publish
-from .store import (AUTONOMY_PRINCIPAL, CONFLICT, Cancelled, Conflict, InvalidManifest, StaleFence,
+from .store import (AUTONOMY_PRINCIPAL, CONFLICT, RATE_LIMIT_NOTE, Cancelled, Conflict, InvalidManifest, StaleFence,
                     acceptance_settings, ci_timeout_seconds, review_settings)
 from .tester import check_hidden
 from .verify import check_tests, command_hash, verify
@@ -128,6 +128,14 @@ class Pipeline:
             self.store.fail(attempt_id, fence, str(exc), retry=False)
             self._cleanup(attempt_id)
             return PROGRESS
+        except RateLimited as limited:
+            # GitHub did nothing with the request and nothing is wrong with the task: wait as long as GitHub says,
+            # in the open, and carry on from the same stage. Sending again sooner could get the token banned.
+            try:
+                self.store.rate_limited(attempt_id, fence, retry_in=limited.wait)
+            except Conflict:
+                pass
+            return WAITING
         except Exception:
             # Unexpected or transient (network, git). Keep the attempt; retry later.
             try:
@@ -344,6 +352,8 @@ class Pipeline:
         store = self.store
         while True:
             ctx = store.context(attempt_id)
+            if (ctx["detail"] or "").startswith(RATE_LIMIT_NOTE):
+                store.stop_waiting(attempt_id, fence)       # it runs again: the wait for GitHub is over
             repo, policy, stage = self.repo(ctx["project_id"]), ctx["policy"], ctx["stage"]
 
             if stage == "CLAIMED":

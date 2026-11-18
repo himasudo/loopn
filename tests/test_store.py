@@ -5,12 +5,13 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
 from loopn import (BusyController, Cancelled, Conflict, InvalidManifest, InvalidPolicy, StaleFence, Store,
                    validate_manifest, validate_policy)
-from loopn.store import CI_TIMEOUT_MINUTES, ci_timeout_seconds
+from loopn.store import CI_TIMEOUT_MINUTES, NOTE_END, RATE_LIMIT_NOTE, ci_timeout_seconds
 
 
 def manifest(max_attempts=1):
@@ -415,6 +416,96 @@ class StageTimeTests(StoreCase):
         self.store.advance(second["id"], second["fence"], "VERIFIED", base_sha="b" * 40, tree_sha="t" * 40)
         self.assertEqual(self.store.stage_since(second["id"], "VERIFIED"), 1010.0)
         self.assertEqual(self.store.stage_since(first["id"], "VERIFIED"), 1000.0)
+
+
+class RateLimitNoteTests(StoreCase):
+    """GitHub's rate limit holds an attempt back. Its note goes in front of what the detail said, which is why its
+    agent was chosen, and comes off again when the wait is over."""
+    WHY = "outcomes: mock, 0 of 0 judged attempts merged; only agent available"
+
+    def detail(self, attempt):
+        return next(row["detail"] for row in self.store.read("attempts") if row["id"] == attempt["id"])
+
+    def claimed(self, why=None):
+        self.approve()
+        attempt = self.store.claim("w")
+        if why:
+            self.store.advance(attempt["id"], attempt["fence"], "WORKSPACE", adapter="mock", base_sha="b" * 40, detail=why)
+        return attempt
+
+    def test_the_note_says_when_to_try_again_and_the_attempt_cannot_be_claimed_before(self):
+        attempt = self.claimed()
+        self.store.rate_limited(attempt["id"], attempt["fence"], retry_in=600)          # 1000 + 600 s is 00:26:40
+        self.assertEqual(self.detail(attempt), "waiting: GitHub rate limit, retrying at 00:26 UTC")
+        self.assertIsNone(self.store.claim("w"))
+        self.now[0] += 599
+        self.assertIsNone(self.store.claim("w"))
+        self.now[0] += 1
+        self.assertEqual(self.store.claim("w")["id"], attempt["id"])
+
+    def test_what_the_detail_said_stays_behind_the_note_and_comes_back(self):
+        attempt = self.claimed(self.WHY)
+        self.store.rate_limited(attempt["id"], attempt["fence"], retry_in=60)
+        self.assertEqual(self.detail(attempt), "waiting: GitHub rate limit, retrying at 00:17 UTC | " + self.WHY)
+        self.store.stop_waiting(attempt["id"], attempt["fence"])
+        self.assertEqual(self.detail(attempt), self.WHY)
+        self.store.stop_waiting(attempt["id"], attempt["fence"])                        # nothing more to take off
+        self.assertEqual(self.detail(attempt), self.WHY)
+
+    def test_a_detail_that_has_the_separator_in_it_comes_back_whole(self):
+        attempt = self.claimed("first | second | third")
+        self.store.rate_limited(attempt["id"], attempt["fence"], retry_in=60)
+        self.store.stop_waiting(attempt["id"], attempt["fence"])
+        self.assertEqual(self.detail(attempt), "first | second | third")
+
+    def test_a_second_limit_replaces_the_note_and_keeps_the_rest_once(self):
+        attempt = self.claimed(self.WHY)
+        self.store.rate_limited(attempt["id"], attempt["fence"], retry_in=60)
+        self.now[0] += 100
+        self.store.rate_limited(attempt["id"], attempt["fence"], retry_in=300)         # 1100 + 300 s is 00:23:20
+        self.assertEqual(self.detail(attempt), "waiting: GitHub rate limit, retrying at 00:23 UTC | " + self.WHY)
+        self.store.stop_waiting(attempt["id"], attempt["fence"])
+        self.assertEqual(self.detail(attempt), self.WHY)
+
+    def test_with_nothing_said_before_nothing_is_left_when_the_note_goes(self):
+        attempt = self.claimed()
+        self.assertIsNone(self.detail(attempt))
+        self.store.rate_limited(attempt["id"], attempt["fence"], retry_in=60)
+        self.store.stop_waiting(attempt["id"], attempt["fence"])
+        self.assertIsNone(self.detail(attempt))
+
+    def test_any_other_detail_is_left_alone(self):
+        attempt = self.claimed()
+        for kept in ("waiting: no agent can implement: mock quota_exhausted", self.WHY, "waiting for check: ci",
+                     "a waiting: GitHub rate limit in the middle", "", "waiting: GitHub rate"):
+            with self.subTest(kept=kept):
+                self.store.release(attempt["id"], attempt["fence"], retry_in=0, detail=kept)
+                self.store.stop_waiting(attempt["id"], attempt["fence"])
+                self.assertEqual(self.detail(attempt), kept)
+
+    def test_only_the_holder_of_the_attempt_can_note_the_wait_or_end_it(self):
+        old = self.claimed()
+        self.now[0] += 121
+        new = self.store.claim("w2")
+        self.assertGreater(new["fence"], old["fence"])
+        with self.assertRaises(StaleFence):
+            self.store.rate_limited(old["id"], old["fence"], retry_in=60)
+        self.assertIsNone(self.detail(new))
+        self.store.rate_limited(new["id"], new["fence"], retry_in=60)
+        with self.assertRaises(StaleFence):
+            self.store.stop_waiting(old["id"], old["fence"])
+        self.assertIn("rate limit", self.detail(new))
+
+    def test_the_time_is_in_UTC_whatever_the_zone_of_the_machine(self):
+        attempt = self.claimed()
+        self.addCleanup(time.tzset)                                   # after the zone below is put back
+        with mock.patch.dict(os.environ, {"TZ": "Asia/Kolkata"}):
+            time.tzset()
+            self.store.rate_limited(attempt["id"], attempt["fence"], retry_in=3600)
+        self.assertEqual(self.detail(attempt), "waiting: GitHub rate limit, retrying at 01:16 UTC")
+
+    def test_the_note_starts_as_the_progress_line_and_the_page_expect(self):
+        self.assertEqual((RATE_LIMIT_NOTE, NOTE_END), ("waiting: GitHub rate limit", " | "))
 
 
 class OperationAndVerdictTests(StoreCase):

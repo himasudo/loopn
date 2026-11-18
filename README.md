@@ -171,6 +171,8 @@ Loopn stops and waits for the owner when:
 
 A planner's output is untrusted input. It passes the same validation as a manifest written by hand and is approved through the same recorded approval, under the principal `loopn:autonomy`. Protected paths stay protected whatever a plan says. A merge is sent only with the verified commit SHA, so GitHub rejects it if anything was pushed to the branch afterwards. Merging can use its own token (`merge_token_env`), so the token that pushes branches need not be able to merge. The token is sent only over https (`github.api_url` may use http only for localhost, and Loopn refuses to start otherwise), and a response that GitHub cuts short is a network error: a read is repeated, a write never is.
 
+A rate limit is not an error. A request that GitHub refuses for one (a 429, or a 403 that comes with `Retry-After`, says no requests are left, or names the limit) did nothing, so the attempt waits for the time GitHub gives (`Retry-After`, else the time the limit resets, else 60 seconds; at least a second and at most an hour), sends nothing meanwhile, and goes on from the same stage. `status` shows `waiting: GitHub rate limit, retrying at 14:32 UTC`. A restart does not shorten the wait, and the attempt is charged to neither the task nor the agent. A 403 that is a refusal of permission is not taken for a rate limit.
+
 When verification or CI fails and attempts remain, the next attempt receives what the verifier saw (the reason and the test output) and the diff of the change that was rejected. After a CI failure the old pull request is closed first.
 
 ## Acceptance tests
@@ -576,7 +578,7 @@ The configuration is not a secret (the token is read from the environment), but 
 | `agent <name>` | Each configured agent starts inside the sandbox (no model call) |
 | `token` | The token variable is set (a local GitHub stand-in needs none) |
 | `remote`, `push` | The base branch can be fetched; a dry-run push is accepted |
-| `github` | The repository, its pull requests and the check runs of the base commit can be read, and the account is not read-only |
+| `github` | The repository, its pull requests and the check runs of the base commit can be read, and the account is not read-only. A rate limit is a warning, since nothing could be checked and a run waits such a limit out |
 | `ci` | `policy.required_checks` names the checks a merge waits for, and the base commit reports a check run of each name. With none named, a pull request is merged as soon as it is opened, whatever CI says. A name no workflow reports holds every pull request until the CI timeout gives up. Both are warnings, not failures: a workflow that runs on pull requests only has nothing on the base commit |
 | `tests` | The test command passes on the base branch, run as the verifier runs it: in the sandbox, without network |
 

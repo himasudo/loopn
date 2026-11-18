@@ -4,16 +4,31 @@ from __future__ import annotations
 import http.client
 import ipaddress
 import json
+import math
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
 
+# When GitHub refuses a request for its rate limit and does not say for how long, the wait it advises for a secondary
+# limit; and the longest wait taken from what it says, since a limit on a token resets within the hour.
+RATE_LIMIT_WAIT = 60
+RATE_LIMIT_CAP = 3600
+
+
 class GitHubError(RuntimeError):
     def __init__(self, status, message=""):
         super().__init__("GitHub request failed (%s) %s" % (status, message))
         self.status = status
+
+
+class RateLimited(GitHubError):
+    """GitHub refused the request because of a rate limit, so it did nothing, and it may be sent again after
+    `wait` seconds. Nothing here waits: whoever called decides how to spend the time."""
+    def __init__(self, status, wait, message=""):
+        super().__init__(status, "rate limit, to be tried again in %d s: %s" % (wait, message))
+        self.wait = wait
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -44,6 +59,37 @@ def _text(error):
         return ""
 
 
+def _whole(value):
+    """A header's value as a whole number, or None. Not float(): that accepts nan and inf."""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _rate_limit_wait(code, headers, text, now):
+    """Seconds to wait if this error answer is a rate limit, else None.
+
+    A 429 always is one. A 403 is also what a token without permission gets, so it counts only when GitHub says
+    it is a limit: it sends Retry-After, or says no requests are left, or names the limit in its message.
+    The wait is what GitHub gives: Retry-After, else the time the limit resets, else RATE_LIMIT_WAIT.
+    """
+    headers = {str(name).lower(): value for name, value in headers.items()}
+    retry_after = _whole(headers.get("retry-after"))
+    reset = _whole(headers.get("x-ratelimit-reset"))
+    exhausted = _whole(headers.get("x-ratelimit-remaining")) == 0
+    named = any(phrase in text.lower() for phrase in ("rate limit", "abuse detection"))
+    if not (code == 429 or (code == 403 and ("retry-after" in headers or exhausted or named))):
+        return None
+    if retry_after is not None:
+        wait = retry_after
+    elif exhausted and reset is not None:
+        wait = math.ceil(reset - now) + 1
+    else:
+        wait = RATE_LIMIT_WAIT
+    return min(max(wait, 1), RATE_LIMIT_CAP)
+
+
 def _pr(value):
     return {"number": value["number"], "head_sha": value["head"]["sha"], "branch": value["head"]["ref"],
             "state": value["state"], "merged": bool(value.get("merged_at")),
@@ -51,11 +97,13 @@ def _pr(value):
 
 
 class GitHub:
-    def __init__(self, api_url="https://api.github.com", token_provider=lambda: "", timeout=30, retry_delay=0.5):
+    def __init__(self, api_url="https://api.github.com", token_provider=lambda: "", timeout=30, retry_delay=0.5,
+                 clock=time.time):
         self.api = _checked(api_url)
         self.token_provider = token_provider
         self.timeout = timeout
         self.retry_delay = retry_delay
+        self.clock = clock
         self.opener = urllib.request.build_opener(_NoRedirect)
 
     def _request(self, method, path, body=None):
@@ -80,7 +128,13 @@ class GitHub:
                 if attempt < tries and exc.code in (500, 502, 503, 504):
                     time.sleep(self.retry_delay * attempt)
                     continue
-                raise GitHubError(exc.code, _text(exc)) from None
+                text = _text(exc)
+                # Not repeated here, for a read or a write: GitHub did nothing with it, but the time to wait is
+                # minutes, and what to do meanwhile is for the caller.
+                wait = _rate_limit_wait(exc.code, getattr(exc, "headers", None) or {}, text, self.clock())
+                if wait is not None:
+                    raise RateLimited(exc.code, wait, text) from None
+                raise GitHubError(exc.code, text) from None
             except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as exc:
                 if attempt < tries:
                     time.sleep(self.retry_delay * attempt)

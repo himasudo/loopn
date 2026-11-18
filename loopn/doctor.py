@@ -5,6 +5,7 @@ and the push is a dry run, which makes the server decide whether this token may 
 """
 from __future__ import annotations
 
+import math
 import os
 import re
 import shutil
@@ -13,7 +14,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from .github import GitHub, GitHubError
+from .github import GitHub, GitHubError, RateLimited
 from .gitio import GitError
 
 OK, WARN, FAIL, SKIP = "ok", "warn", "FAIL", "skip"     # a warning is printed and does not fail the command
@@ -119,6 +120,9 @@ def check_github(client, repository, sha, label="github"):
         client.find_pr(repository, PROBE_BRANCH)
         if sha:
             client.check_runs(repository, sha)
+    except RateLimited as exc:
+        # Not a fault of the token or the setup: a run waits such a limit out, so this is a warning, not a failure.
+        return WARN, label, "not checked: GitHub is rate limiting this token; try again in %d min" % math.ceil(exc.wait / 60)
     except GitHubError as exc:
         reason = {401: "the token was refused (expired, or not a GitHub token)",
                   403: "the token is not allowed to (a fine-grained token needs Pull requests and Checks read access)",

@@ -76,6 +76,30 @@ class Doctor(CliCase):
         self.assertIn("acme/calc", result.stdout)
         self.assertIn("404", result.stdout)
 
+    def test_a_rate_limited_token_is_a_warning_that_says_when_to_try_again(self):
+        self.fake.limits = lambda method, path: (403, {"Retry-After": "90"}, "You have exceeded a secondary rate limit.")
+        result = self.doctor("--skip-tests")
+        self.assertEqual((result.returncode, status(result, "github"), status(result, "ci")), (0, "warn", "skip"),
+                         result.stdout)
+        self.assertIn("not checked: GitHub is rate limiting this token; try again in 2 min", result.stdout)
+        self.assertNotIn("not allowed", result.stdout)                   # a 403, but not a refusal of permission
+        self.assertIn("ready: every check passed (1 warning: github)", result.stdout)
+        self.assertEqual(self.fake.requests, [])
+
+    def test_the_minutes_to_wait_are_rounded_up(self):
+        for seconds, minutes in (("1", 1), ("60", 1), ("61", 2), ("3600", 60)):
+            with self.subTest(seconds=seconds):
+                self.fake.limits = lambda method, path, s=seconds: (429, {"Retry-After": s}, "slow down")
+                result = self.doctor("--skip-tests")
+                self.assertIn("try again in %d min" % minutes, result.stdout)
+
+    def test_a_403_that_is_a_refusal_of_permission_is_still_a_failure(self):
+        self.fake.limits = lambda method, path: (403, {"X-RateLimit-Remaining": "4000"},
+                                                 "Resource not accessible by personal access token")
+        result = self.doctor("--skip-tests")
+        self.assertEqual((result.returncode, status(result, "github")), (1, "FAIL"), result.stdout)
+        self.assertIn("the token is not allowed to", result.stdout)
+
     def test_an_account_with_read_access_only_is_reported(self):
         self.fake.read_only = True
         result = self.doctor()
