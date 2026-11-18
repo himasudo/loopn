@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shlex
 import shutil
 import sys
 import tempfile
@@ -570,12 +571,57 @@ def cmd_demo(args):
     return demo.run(keep=args.keep)
 
 
+def cmd_init(args):
+    """Write a configuration for a repository that already exists. It needs no database or credentials."""
+    from . import scaffold
+    target = Path(args.config)
+    if target.exists():
+        print("error: %s already exists; remove it or choose another with --config" % target, file=sys.stderr)
+        return 1
+    try:
+        try:
+            command = shlex.split(args.test_command) if args.test_command else None
+        except ValueError as exc:
+            raise scaffold.Problem("--test-command: %s" % exc) from None
+        checks = [] if args.no_required_checks else (args.required_check or None)
+        findings = scaffold.inspect(args.path, repository=args.repository, base=args.base, test_command=command,
+                                    checks=checks)
+        config = scaffold.build(findings, agents=args.agent or ["claude"], autonomy=args.autonomy,
+                                hidden_tests=not args.no_hidden_tests, parallel=args.parallel, author=args.author)
+        text = scaffold.render(config)
+    except scaffold.Problem as exc:
+        print("error: %s" % exc, file=sys.stderr)
+        return 1
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with open(target, "x", encoding="utf-8") as handle:
+            handle.write(text)
+    except OSError as exc:
+        print("error: cannot write %s: %s" % (target, exc), file=sys.stderr)
+        return 1
+    print("\n".join(scaffold.describe(findings, config, str(target))))
+    if target.resolve().is_relative_to(findings.root.resolve()):
+        print("\nnote: the configuration is inside the checkout, so its home directory (.loopn: the database, "
+              "work directories and logs) will be made there too; add .loopn/ to .gitignore, or keep the "
+              "configuration elsewhere")
+    flag = "" if str(target) == "loopn.toml" else " --config %s" % shlex.quote(str(target))
+    print("\nnext:\n  export GITHUB_TOKEN=...    a fine-grained token for %s with Contents and Pull requests "
+          "(read and write) and Checks (read)\n  loopn%s doctor\n  loopn%s project add\n"
+          "  loopn%s goal add \"what you want done\"\n  loopn%s run" % ((findings.repository,) + (flag,) * 4))
+    return 0
+
+
 def cmd_cancel(store, config, args):
     for task in store.read("tasks"):
         if task["local_id"] == args.task and task["state"] not in ("COMPLETED", "CANCELLED"):
             print(store.cancel(task["id"]))
             return
     raise SystemExit("no open task with that id")
+
+
+def scaffold_agents():
+    from . import scaffold
+    return scaffold.AGENTS
 
 
 def main(argv=None):
@@ -634,7 +680,24 @@ def main(argv=None):
     evaluate.set_defaults(func=cmd_eval)
     demo = sub.add_parser("demo", help="watch the pipeline decide: a scripted agent on a local project, no token or agent needed")
     demo.add_argument("--keep", action="store_true", help="keep the temporary directory (the database and repositories) and say where")
+    init = sub.add_parser("init", help="write a loopn.toml for a repository that already exists, from its checkout")
+    init.add_argument("path", nargs="?", default=".", help="the checkout (default: this directory)")
+    init.add_argument("--repository", metavar="OWNER/REPO", help="the GitHub repository, when origin does not say")
+    init.add_argument("--base", metavar="BRANCH", help="the branch pull requests are made against")
+    init.add_argument("--test-command", metavar="COMMAND", help="how the tests run, such as \"make test\" (default: guessed)")
+    init.add_argument("--required-check", action="append", default=[], metavar="NAME",
+                      help="a check a merge waits for (default: those of the workflows that run on pull requests)")
+    init.add_argument("--no-required-checks", action="store_true", help="wait for no check (not what most repositories want)")
+    init.add_argument("--agent", action="append", default=[], choices=scaffold_agents(), metavar="NAME",
+                      help="claude or codex, in order of preference (default: claude)")
+    init.add_argument("--autonomy", default="autonomous", choices=("autonomous", "assisted", "supervised"),
+                      help="what Loopn may do without you (default: autonomous)")
+    init.add_argument("--author", metavar="NAME", help="the name on the commits Loopn makes (default: Loopn)")
+    init.add_argument("--no-hidden-tests", action="store_true", help="leave out the acceptance tests a second agent writes")
+    init.add_argument("--parallel", type=int, default=1, metavar="N", help="tasks to work on at once (1 to %d)" % MAX_PARALLEL)
     args = parser.parse_args(argv)
+    if args.command == "init":     # it makes the configuration the other commands need, so it cannot load one
+        return cmd_init(args)
     if args.command == "demo":     # no configuration, database or credentials: it runs in a temporary directory
         return cmd_demo(args)
     config = load_config(args.config)
