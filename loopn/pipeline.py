@@ -443,6 +443,11 @@ class Pipeline:
             elif stage == "PUBLISHED":
                 runs = self.github.check_runs(ctx["repository"], ctx["commit_sha"])
                 state, detail = ci.evaluate(runs, policy["required_checks"])
+                if state != ci.SUCCESS and self._gone(attempt_id, fence, ctx, policy,
+                                                      self.github.get_pr(ctx["repository"], ctx["pr_number"])):
+                    # The pull request was merged, closed or pushed to on GitHub while it waited. A check that
+                    # never reports, or one that fails after a merge, would not say so.
+                    return PROGRESS
                 if state == ci.PENDING:
                     since = store.stage_since(attempt_id, "PUBLISHED")
                     limit = ci_timeout_seconds(policy)
@@ -463,26 +468,15 @@ class Pipeline:
 
             elif stage == "CI_GREEN":
                 pull = self.github.get_pr(ctx["repository"], ctx["pr_number"])
-                if pull["head_sha"] != ctx["commit_sha"]:
-                    store.fail(attempt_id, fence, PR_MOVED, retry=False)
-                    return PROGRESS
-                merges = policy["autonomy"]["level"] in ("autonomous", "assisted")
-                if pull["merged"]:
-                    merge_sha = pull["merge_sha"] or ctx["commit_sha"]
-                    if merges:
-                        self._record_merge(attempt_id, fence, ctx, merge_sha)
-                    crash_point("before_complete")
-                    store.complete(attempt_id, fence, merge_sha)
+                if self._gone(attempt_id, fence, ctx, policy, pull):
                     return PROGRESS
                 if pull["state"] != "open":
-                    if store.operation(attempt_id + ":close"):
-                        # Closed by this controller, to send the work back for what a reviewer asked; it stopped
-                        # before saying so.
-                        self._send_back(attempt_id, fence, ctx, "review: " + (
-                            self._asked(policy, ctx) or "the pull request was closed after a reviewer asked for changes"))
-                    else:
-                        store.fail(attempt_id, fence, PR_CLOSED, retry=False)
+                    # Closed by this controller, to send the work back for what a reviewer asked; it stopped
+                    # before saying so.
+                    self._send_back(attempt_id, fence, ctx, "review: " + (
+                        self._asked(policy, ctx) or "the pull request was closed after a reviewer asked for changes"))
                     return PROGRESS
+                merges = policy["autonomy"]["level"] in ("autonomous", "assisted")
                 asked = self._asked(policy, ctx)
                 if asked:
                     self._send_back(attempt_id, fence, ctx, "review: " + asked)
@@ -494,6 +488,30 @@ class Pipeline:
 
             else:
                 raise Conflict("unknown stage " + stage)
+
+    def _gone(self, attempt_id, fence, ctx, policy, pull):
+        """End the attempt when GitHub shows its pull request is no longer what was verified and published.
+
+        True when it did: the head is not the verified commit (someone pushed to the branch), or the pull request
+        was merged (by the owner, or by this controller before it stopped), or it was closed by someone else.
+        False when the pull request is open and unchanged, and also when it was closed by this controller to send
+        the work back: the caller knows why.
+        """
+        store = self.store
+        if pull["head_sha"] != ctx["commit_sha"]:
+            store.fail(attempt_id, fence, PR_MOVED, retry=False)
+            return True
+        if pull["merged"]:
+            merge_sha = pull["merge_sha"] or ctx["commit_sha"]
+            if policy["autonomy"]["level"] in ("autonomous", "assisted"):
+                self._record_merge(attempt_id, fence, ctx, merge_sha)
+            crash_point("before_complete")
+            store.complete(attempt_id, fence, merge_sha)
+            return True
+        if pull["state"] != "open" and not store.operation(attempt_id + ":close"):
+            store.fail(attempt_id, fence, PR_CLOSED, retry=False)
+            return True
+        return False
 
     def _move(self, repo, ctx, tip, attempt_id, fence):
         """The branch moved on while this attempt worked: put its changes on the branch as it is now.

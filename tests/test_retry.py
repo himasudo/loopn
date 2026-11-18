@@ -87,6 +87,32 @@ class AfterTheLimitOnCI(Retried):
         self.assertEqual(self.states(), ("COMPLETED", "DONE"))
         self.assertEqual(self.adapter.calls, [("mul", 1), ("mul", 2)])
 
+    def test_a_merge_the_owner_made_by_hand_while_the_check_never_reported_is_noticed_at_once(self):
+        pipeline = self.blocked()
+        self.fake.merge(1)                                           # in the browser, after Loopn stopped waiting
+        self.retry()
+        self.assertEqual(pipeline.run(), IDLE)                       # not waiting for a check that will not come
+        self.assertEqual(self.states(), ("COMPLETED", "DONE"))
+        self.assertEqual((self.fake.merges, self.fake.created(), len(self.store.read("attempts"))), (0, 1, 1))
+        self.assertEqual(self.attempt()["merge_sha"], self.remote_git("rev-parse", "main"))
+        self.assertEqual({op["state"] for op in self.store.read("operations")}, {"CONFIRMED"})
+        self.assertEqual(self.adapter.calls, [("mul", 1)])
+
+    def test_a_pull_request_the_owner_closed_by_hand_is_blocked_again_with_that_reason_and_then_gets_a_new_attempt(self):
+        pipeline = self.blocked()
+        self.fake.close_pr(1)
+        self.assertEqual(self.retry()["how"], "resumed")             # it stopped for the limit, so it is taken up
+        self.assertEqual(pipeline.run(), IDLE)
+        self.assertEqual(self.states(), ("BLOCKED", "BLOCKED"))
+        self.assertEqual(self.task()["reason"], "pull request closed without merge")
+        self.assertEqual((self.fake.created(), len(self.store.read("attempts"))), (1, 1))
+        self.now[0] += 60
+        self.assertEqual(self.retry(), {"how": "queued", "n": 2, "of": 2, "stage": None, "pr": None,
+                                        "left_open": None, "goal": GOAL})
+        self.assertEqual(self.run_with_ci(pipeline), IDLE)
+        self.assertEqual(self.states(), ("COMPLETED", "DONE"))
+        self.assertEqual((self.fake.created(), self.fake.merges), (2, 1))
+
 
 class AfterGitHubRefusedTheMerge(Retried):
     plans = {GOAL: manifest(max_attempts=1)}

@@ -501,6 +501,21 @@ class WhenCIDoesNotAnswer(Parallel):
         self.assertEqual((self.fake.created(), self.fake.merges), (2, 0))
         self.assertEqual(sorted(self.fake.pulls[n]["state"] for n in self.fake.pulls), ["open", "open"])
 
+    def test_the_turn_is_given_up_when_the_pull_request_that_holds_it_is_closed_on_github(self):
+        self.approve([("mul", []), ("sub", [])])
+        script = {"mul": [{"files": {"src/mul.py": "M = 1\n"}}], "sub": [{"files": {"src/sub.py": "S = 1\n"}}]}
+        pipeline = self.pipeline(script, parallel=2, adapter=self.gate(script, together=2))
+        pipeline.run()
+        held = next(a for a in self.store.read("attempts") if a["stage"] == "PUBLISHED")
+        self.fake.close_pr(held["pr_number"])                           # by the owner, long before the limit
+        pipeline.run()
+        attempts = {a["id"]: a for a in self.store.read("attempts")}
+        self.assertEqual((attempts[held["id"]]["state"], attempts[held["id"]]["detail"]),
+                         ("FAILED", "pull request closed without merge"))
+        other = next(a for a in attempts.values() if a["id"] != held["id"])
+        self.assertEqual((other["state"], other["stage"]), ("RUNNING", "PUBLISHED"))   # it got the turn and published
+        self.assertEqual(self.fake.created(), 2)
+
 
 class Conflicting(Parallel):
     def two_tasks_changing_the_same_place(self, **kwargs):

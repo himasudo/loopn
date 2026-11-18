@@ -291,6 +291,161 @@ class WaitingForChecksWithAShorterLimit(Published):
         self.assertIn("within 5 minutes", self.task()["reason"])
 
 
+class ChangedOnGitHubWhileWaiting(Published):
+    """The owner can merge or close the pull request, or push to its branch, while Loopn waits for its check. A check
+    that never reports, or one that fails after the merge, says nothing about that, so the pull request is read
+    whenever the check has not passed. The subclasses give the state of the check; what Loopn does about the pull
+    request does not depend on it."""
+    check = None                                  # None: it has not reported; else (conclusion, status)
+
+    def published(self):
+        self.approve(max_attempts=2)              # a task wrongly sent to a new attempt would show
+        pipeline = self.pipeline(GOOD)
+        pipeline.run()
+        attempt = self.attempt()
+        if self.check:
+            self.fake.set_check(attempt["commit_sha"], "ci", self.check[0], status=self.check[1])
+        return pipeline, attempt
+
+    def sent(self):
+        """What Loopn changed on GitHub after the pull request was opened: a close or a merge."""
+        return [(method, path) for method, path in self.fake.requests if method in ("PATCH", "PUT")]
+
+    def kinds(self):
+        return sorted(op["kind"] for op in self.store.read("operations"))
+
+    def test_a_merge_made_on_github_is_the_end_of_the_task(self):
+        pipeline, attempt = self.published()
+        self.fake.merge(attempt["pr_number"])
+        self.assertEqual(pipeline.run(), IDLE)
+        self.assertEqual((self.task()["state"], self.attempt()["state"]), ("COMPLETED", "DONE"))
+        self.assertEqual(self.attempt()["merge_sha"], self.remote_git("rev-parse", "main"))
+        self.assertEqual((self.fake.created(), self.fake.merges, len(self.store.read("attempts"))), (1, 0, 1))
+        self.assertEqual(self.sent(), [])
+        # Loopn records a merge it finds on GitHub when it is the one that merges; the owner's, in supervised mode, is not its own.
+        self.assertEqual(self.kinds(), ["PR", "PUSH"] if self.autonomy["level"] == "supervised" else ["MERGE", "PR", "PUSH"])
+        self.assertEqual({op["state"] for op in self.store.read("operations")}, {"CONFIRMED"})
+
+    def test_a_merge_with_no_merge_commit_named_is_recorded_as_the_verified_commit(self):
+        pipeline, attempt = self.published()
+        self.fake.pulls[attempt["pr_number"]].update(merged=True, state="closed", merge_sha=None)
+        self.assertEqual(pipeline.run(), IDLE)
+        self.assertEqual((self.task()["state"], self.attempt()["merge_sha"]), ("COMPLETED", attempt["commit_sha"]))
+
+    def test_a_pull_request_closed_on_github_blocks_the_task_and_is_not_closed_again(self):
+        pipeline, attempt = self.published()
+        self.fake.close_pr(attempt["pr_number"])
+        self.assertEqual(pipeline.run(), IDLE)
+        self.assertEqual((self.task()["state"], self.attempt()["state"]), ("BLOCKED", "FAILED"))
+        self.assertEqual(self.task()["reason"], "pull request closed without merge")
+        self.assertEqual((self.fake.created(), len(self.store.read("attempts"))), (1, 1))          # not tried again
+        self.assertEqual((self.task()["attempts_used"], self.sent()), (1, []))                     # charged, as at CI_GREEN
+        self.assertEqual(self.kinds(), ["PR", "PUSH"])
+
+    def test_a_commit_pushed_to_the_branch_blocks_the_task_and_the_pull_request_stays_open(self):
+        pipeline, attempt = self.published()
+        self.fake.pulls[attempt["pr_number"]]["head_sha"] = "f" * 40
+        self.assertEqual(pipeline.run(), IDLE)
+        self.assertEqual((self.task()["state"], self.attempt()["state"]), ("BLOCKED", "FAILED"))
+        self.assertEqual(self.task()["reason"], "pull request head changed after verification")
+        self.assertEqual(self.fake.pulls[attempt["pr_number"]]["state"], "open")
+        self.assertEqual((self.fake.created(), self.fake.merges, len(self.store.read("attempts"))), (1, 0, 1))
+        self.assertEqual((self.task()["attempts_used"], self.sent()), (1, []))
+
+    def test_what_was_merged_after_a_push_is_not_taken_for_the_verified_work(self):
+        pipeline, attempt = self.published()
+        self.fake.pulls[attempt["pr_number"]].update(head_sha="f" * 40, merged=True, state="closed", merge_sha="f" * 40)
+        self.assertEqual(pipeline.run(), IDLE)
+        self.assertEqual((self.task()["state"], self.task()["reason"]),
+                         ("BLOCKED", "pull request head changed after verification"))
+        self.assertEqual(self.kinds(), ["PR", "PUSH"])
+
+    def test_a_merge_made_on_github_after_the_limit_is_still_the_end_of_the_task_not_a_timeout(self):
+        pipeline, attempt = self.published()
+        self.now[0] += 3 * 60 * 60                                   # well past the limit
+        self.fake.merge(attempt["pr_number"])
+        self.assertEqual(pipeline.run(), IDLE)
+        self.assertEqual((self.task()["state"], self.attempt()["state"]), ("COMPLETED", "DONE"))
+
+    def test_a_pull_request_closed_on_github_after_the_limit_is_reported_as_closed_not_as_a_timeout(self):
+        pipeline, attempt = self.published()
+        self.now[0] += 3 * 60 * 60
+        self.fake.close_pr(attempt["pr_number"])
+        self.assertEqual(pipeline.run(), IDLE)
+        self.assertEqual(self.task()["reason"], "pull request closed without merge")
+
+    def test_a_pull_request_nobody_touched_goes_on_as_the_check_says(self):
+        pipeline, attempt = self.published()
+        self.assertEqual(pipeline.run(), WAITING)
+        self.assertEqual((self.attempt()["stage"], self.task()["state"]), ("PUBLISHED", "ACTIVE"))
+        self.assertEqual((self.sent(), self.fake.pulls[attempt["pr_number"]]["state"]), ([], "open"))
+
+
+class ChangedOnGitHubWhileACheckRuns(ChangedOnGitHubWhileWaiting):
+    check = (None, "in_progress")
+
+
+class ChangedOnGitHubAfterACheckFailed(ChangedOnGitHubWhileWaiting):
+    check = ("failure", "completed")
+
+    def test_a_pull_request_nobody_touched_goes_on_as_the_check_says(self):
+        pipeline, attempt = self.published()
+        pipeline.run()
+        first = self.store.read("attempts")[0]
+        self.assertEqual(first["state"], "FAILED")
+        self.assertIn("concluded failure", first["detail"])
+        self.assertEqual(self.fake.pulls[attempt["pr_number"]]["state"], "closed")         # sent back: closed here
+        self.assertEqual([method for method, path in self.sent()], ["PATCH"])
+        self.assertIn("CLOSE", self.kinds())
+
+    def test_a_pull_request_closed_here_before_the_controller_died_is_not_mistaken_for_one_closed_by_someone_else(self):
+        class Died(BaseException):
+            pass
+
+        pipeline, attempt = self.published()
+        with mock.patch.object(self.store, "fail", side_effect=Died()):
+            with self.assertRaises(Died):
+                pipeline.tick()
+        self.assertEqual(self.fake.pulls[attempt["pr_number"]]["state"], "closed")         # closed, attempt not yet ended
+        self.assertEqual(self.attempt()["state"], "RUNNING")
+        self.now[0] += 1000                                                                # its lease runs out
+        self.pipeline(GOOD, owner="controller-b").run()
+        first = self.store.read("attempts")[0]
+        self.assertEqual(first["state"], "FAILED")
+        self.assertIn("concluded failure", first["detail"])                # sent back for the check, as it was going to be
+        self.assertEqual([method for method, path in self.sent()], ["PATCH"])     # closed once, by the one that died
+
+
+class ChangedOnGitHubWhenLoopnMerges(ChangedOnGitHubWhileWaiting):
+    autonomy = {"level": "assisted"}
+
+
+class ChangedOnGitHubWhenLoopnMergesAfterACheckFailed(ChangedOnGitHubAfterACheckFailed):
+    autonomy = {"level": "assisted"}
+
+
+class ReadingThePullRequestWhileWaiting(Published):
+    """The pull request is read while the check has not passed, and not once more by the poll that sees it pass:
+    the stage that follows reads it itself."""
+
+    def reads(self):
+        """(check-run reads, pull request reads) so far."""
+        gets = [path for method, path in self.fake.requests if method == "GET"]
+        return sum("/check-runs" in path for path in gets), sum(path.endswith("/pulls/1") for path in gets)
+
+    def test_one_read_for_each_poll_that_has_no_result_and_none_for_the_one_that_does(self):
+        pipeline, attempt = self.published()
+        before = self.reads()
+        self.assertEqual(before[0], before[1])                       # each poll so far had no result: one read each
+        self.assertEqual(pipeline.tick(), WAITING)
+        self.assertEqual(self.reads(), (before[0] + 1, before[1] + 1))
+        self.fake.set_check(attempt["commit_sha"], "ci", "success")
+        before = self.reads()
+        self.assertEqual(pipeline.tick(), WAITING)                   # supervised: CI_GREEN, waiting for the owner
+        self.assertEqual(self.attempt()["stage"], "CI_GREEN")
+        self.assertEqual(self.reads(), (before[0] + 1, before[1] + 1))    # CI_GREEN's own read, not PUBLISHED's as well
+
+
 class RateLimitedByGitHub(Published):
     """GitHub says to slow down. The request did nothing and the task is not at fault: the attempt waits for the
     time GitHub gives, says so, and goes on from the same stage, after a restart too."""
@@ -340,6 +495,20 @@ class RateLimitedByGitHub(Published):
         self.now[0] += 60
         self.assertEqual(pipeline.run(), WAITING)
         self.waits(stage="PUBLISHED", until=1360.0, note="waiting: GitHub rate limit, retrying at 00:22 UTC")
+        self.fake.limits = None
+        self.fake.set_check(attempt["commit_sha"], "ci", "success")
+        self.now[0] += 300
+        self.assertEqual(pipeline.run(), IDLE)
+        self.assertEqual(self.task()["state"], "COMPLETED")
+        self.assertEqual((self.fake.merges, self.fake.created()), (1, 1))
+
+    def test_a_read_of_the_pull_request_while_the_check_is_pending_is_refused_and_the_wait_goes_on(self):
+        pipeline, attempt = self.published()
+        self.refuse("GET", "/pulls/%d" % attempt["pr_number"], wait=300)
+        self.now[0] += 60
+        self.assertEqual(pipeline.run(), WAITING)
+        self.waits(stage="PUBLISHED", until=1360.0, note="waiting: GitHub rate limit, retrying at 00:22 UTC")
+        self.assertEqual(self.fake.limited, [("GET", "/repos/acme/calc/pulls/%d" % attempt["pr_number"])])
         self.fake.limits = None
         self.fake.set_check(attempt["commit_sha"], "ci", "success")
         self.now[0] += 300

@@ -265,6 +265,25 @@ class Repair(ReviewCase):
         self.assertTrue(attempts[0]["detail"].startswith("review: "))
         self.assertEqual((self.task()["state"], self.fake.created(), self.fake.merges), ("COMPLETED", 2, 1))
 
+    def test_a_pull_request_closed_here_is_sent_back_even_when_what_a_reviewer_asked_can_no_longer_be_read(self):
+        class Died(BaseException):
+            pass
+
+        self.approve([("mul", [])], max_attempts=2)
+        first = self.pipeline(self.script)
+        self.publish_first(first)
+        self.fake.comment(1, "owner", "/loopn fix rename it")
+        with mock.patch.object(self.store, "fail", side_effect=Died()):
+            with self.assertRaises(Died):
+                first.tick()
+        self.fake.pulls[1]["comments"].clear()                              # the reviewer deleted the comment since
+        self.now[0] += 1000
+        self.run_with_ci(self.pipeline(self.script, owner="controller-b"))
+        attempts = self.store.read("attempts")
+        self.assertEqual([a["state"] for a in attempts], ["FAILED", "DONE"])
+        self.assertEqual(attempts[0]["detail"], "review: the pull request was closed after a reviewer asked for changes")
+        self.assertEqual((self.task()["state"], self.fake.created(), self.fake.merges), ("COMPLETED", 2, 1))
+
     def test_a_pull_request_closed_by_someone_else_is_not_mistaken_for_one_closed_here(self):
         self.approve([("mul", [])], max_attempts=2)
         pipeline = self.pipeline(self.script)
