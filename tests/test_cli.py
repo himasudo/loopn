@@ -1,11 +1,19 @@
 """The command line, driven as separate processes."""
+import argparse
+import contextlib
+import io
+import sqlite3
+import tempfile
 import threading
 import time
+import unicodedata
 import unittest
+from pathlib import Path
+from unittest import mock
 
 from cheats import CANARY, HIDDEN, REFERENCE
 from loopn import Store
-from loopn.cli import _beat
+from loopn.cli import _beat, _line, _plain, _run, _say, cmd_agents
 from loopn.store import BusyController
 from support import CliCase
 
@@ -133,6 +141,140 @@ class CommandLineWithAcceptanceTests(CliCase):
                      "canary of tests/test_acceptance_mul.py", "calc.mul(4, 5), 21"):
             self.assertIn(text, shown)
         self.assertNotEqual(self.loopn("tests", "nothing").returncode, 0)
+
+
+# What an agent writes, or a test prints, can hold anything: here, in order, an escape sequence that clears the screen,
+# one that sets the window title, a bell, an eight-bit control sequence, a right-to-left override, a zero-width space
+# and a null byte.
+ESCAPES = "\x1b[2J\x1b]0;owned\x07\x9b31m\u202eevil\u200b\x00done"
+LEFT = "[2J]0;owned31mevildone"          # what remains of it: the characters themselves, which do nothing
+
+
+def acting(text):
+    """The characters of `text` that a terminal could act on: control and format characters, but not tabs or line breaks."""
+    return [char for char in text if char not in "\t\n" and unicodedata.category(char) in ("Cc", "Cf")]
+
+
+class PlainText(unittest.TestCase):
+    def test_what_a_terminal_would_act_on_is_dropped_and_the_rest_stays(self):
+        self.assertEqual(_plain(ESCAPES), LEFT)
+        self.assertEqual(_plain("tab\there\nnext line"), "tab\there\nnext line")
+        self.assertEqual(_plain("na\u00efve \u65e5\u672c\u8a9e \u2713 \U0001f642"), "na\u00efve \u65e5\u672c\u8a9e \u2713 \U0001f642")
+
+    def test_white_space_that_is_not_a_space_a_tab_or_a_line_break_becomes_a_space(self):
+        self.assertEqual(_plain("a\rb\x0bc\x0cd\x85e\u2028f\u00a0g"), "a b c d e f g")
+
+    def test_every_code_point_is_kept_or_dropped_by_its_kind(self):
+        everything = "".join(chr(code) for code in range(0x110000) if not 0xD800 <= code <= 0xDFFF)
+        shown = _plain(everything)
+        self.assertEqual(acting(shown), [])
+        self.assertEqual({char for char in shown if char.isspace()}, {" ", "\t", "\n"})
+        readable = {char for char in everything if unicodedata.category(char)[0] in "LNPSM"}
+        self.assertLessEqual(readable, set(shown))                 # nothing a person reads is lost
+        self.assertEqual(_plain(shown), shown)
+
+    def test_a_line_is_plain_on_one_line_and_cut_to_its_limit(self):
+        self.assertEqual(_line("a  b\n\n c\t" + ESCAPES, 100), "a b c " + LEFT)
+        self.assertEqual(_line("x" * 300, 200), "x" * 197 + "...")
+        self.assertEqual((_line("ab", 2), _line("abcdef", 5), _line(None, 5), _line("", 5)), ("ab", "ab...", "", ""))
+
+    def test_a_line_of_an_eval_run_is_plain(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            _say("claude   mul   failed   1 attempt   3s  " + ESCAPES)
+        self.assertEqual(out.getvalue(), "claude   mul   failed   1 attempt   3s  " + LEFT + "\n")
+
+
+class ARetriedError(unittest.TestCase):
+    def test_the_error_is_shown_plain_and_cut_to_one_short_line(self):
+        class Flaky:
+            poll, failure, calls = 0, None, 0
+
+            def tick(self):
+                self.calls += 1
+                if self.calls == 1:
+                    raise RuntimeError("GitHub said:\n" + ESCAPES + " " + "x" * 500)
+                return "idle"
+
+            def working(self):
+                return False
+
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as temp, Store(Path(temp) / "loopn.sqlite") as store, \
+                mock.patch("loopn.cli.time.sleep"), contextlib.redirect_stdout(out):
+            _run(store, Flaky(), argparse.Namespace(once=False, follow=False))
+        first, *rest = out.getvalue().splitlines()
+        self.assertEqual(acting(out.getvalue()), [])
+        self.assertTrue(first.startswith("retrying after error (1): GitHub said: " + LEFT + " xxx"), first)
+        self.assertEqual(len(first), len("retrying after error (1): ") + 200)
+        self.assertEqual(rest, ["idle"])
+
+
+class WhatAnAgentSaysAboutItself(unittest.TestCase):
+    def test_the_probe_of_an_agent_is_shown_plain_on_one_line(self):
+        class Agent:
+            def probe(self):
+                return True, "claude 9.9\n" + ESCAPES
+
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as temp, Store(Path(temp) / "loopn.sqlite") as store, \
+                mock.patch("loopn.cli.build_runner"), mock.patch("loopn.cli.build_fleet"), \
+                mock.patch("loopn.cli.build_adapters", return_value={"claude": Agent()}), contextlib.redirect_stdout(out):
+            cmd_agents(store, {}, None)
+        self.assertEqual(out.getvalue(), "claude     starts in the sandbox: claude 9.9 " + LEFT + "\n")
+
+
+class TerminalText(CliCase):
+    """`loopn status` prints reasons and details. They hold what an agent wrote or a test printed, so none of it may act."""
+
+    def write(self, sql, *values):
+        db = sqlite3.connect(self.home / "loopn.sqlite")
+        try:
+            db.execute(sql, values)
+            db.commit()
+        finally:
+            db.close()
+
+    def started(self):
+        self.approve()
+        self.assertEqual(self.loopn("run", "--once").stdout.strip(), "waiting")      # the task has an attempt, published
+        self.assertEqual(self.loopn("goal", "add", "a goal that nothing runs").returncode, 0)
+
+    def test_a_reason_and_a_detail_are_shown_without_control_characters(self):
+        self.started()
+        self.write("UPDATE goals SET reason=?", "blocked: " + ESCAPES)
+        self.write("UPDATE tasks SET reason=?", "tests failed: " + ESCAPES)
+        self.write("UPDATE attempts SET detail=?", "waiting: " + ESCAPES)
+        shown = self.loopn("status").stdout
+        self.assertEqual(acting(shown), [], repr(shown))
+        for text in ("  [blocked: " + LEFT + "]", "tests failed: " + LEFT, "waiting: " + LEFT):
+            self.assertIn(text, shown)
+
+    def test_a_goal_reason_is_on_one_line_and_cut_as_a_task_reason_is(self):
+        self.started()
+        self.write("UPDATE goals SET reason=?", "task mul: first line\nsecond line " + "x" * 500)
+        row = next(line for line in self.loopn("status").stdout.splitlines() if line.startswith("goal "))
+        self.assertTrue(row.endswith("...]"), row)
+        self.assertEqual(len(row.split("  [", 1)[1]), 200 + 1, row)                # the 200 characters and the bracket
+        self.assertIn("task mul: first line second line xxx", row)
+
+
+NOTE = "\n# \x1b[2Jthe screen\x07 \u202eis rewritten\n"     # a comment at the end of each test file
+
+
+class AcceptanceTestsWithEscapes(CliCase):
+    hidden = {"mul": {"tests": {path: text + NOTE for path, text in HIDDEN.items()},
+                      "canary": {path: text + NOTE for path, text in CANARY.items()},
+                      "behaviors": ["multiplies\x1b[2J two integers"], "reference": REFERENCE}}
+
+    def test_the_tests_are_shown_without_control_characters(self):
+        self.approve()
+        self.assertEqual(self.loopn("run", "--once").stdout.strip(), "waiting")
+        shown = self.loopn("tests", "mul").stdout
+        self.assertEqual(acting(shown), [], repr(shown))
+        self.assertIn("  - multiplies[2J two integers", shown)
+        self.assertEqual(shown.count("# [2Jthe screen is rewritten"), 2, shown)       # in the tests and in the canary
+        self.assertIn("calc.mul(4, 5), 20", shown)                                     # the rest is as it was
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import unittest
 from pathlib import Path
 
@@ -51,6 +52,15 @@ class Doctor(CliCase):
         self.assertEqual([r for r in self.fake.requests if r[0] != "GET"], [])
         self.assertFalse((self.home / "loopn.sqlite").exists())          # no database was made
         self.assertNotIn("a-test-token", result.stdout + result.stderr)
+
+    def test_what_a_failing_test_command_printed_cannot_act_on_the_terminal(self):
+        noisy = ["python3", "-c", "import sys; sys.stdout.buffer.write(b'\\x1b[2Jboom\\x07 \\xe2\\x80\\xaeafter'); sys.exit(1)"]
+        self.replace_in_config("test_command = %s" % json.dumps(TEST_COMMAND), "test_command = %s" % json.dumps(noisy))
+        result = self.doctor()
+        self.assertEqual((result.returncode, status(result, "tests")), (1, "FAIL"), result.stdout)
+        self.assertIn("[2Jboom after", result.stdout)                    # what it printed, without the control characters
+        self.assertEqual([char for char in result.stdout if char not in "\t\n"
+                          and unicodedata.category(char) in ("Cc", "Cf")], [], repr(result.stdout))
 
     def test_a_missing_token_is_a_failure_when_github_itself_is_the_server(self):
         self.replace_in_config('api_url = "%s"' % self.fake.url, 'api_url = "https://api.github.com"')

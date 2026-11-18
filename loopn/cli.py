@@ -14,6 +14,7 @@ import tempfile
 import threading
 import time
 import tomllib
+import unicodedata
 
 from .adapters import MockAdapter
 from .adapters.claude import ClaudeAdapter
@@ -261,7 +262,7 @@ def _run(store, pipeline, args, stop=None, helpers=()):
             failures += 1
             if args.once or failures >= 10:
                 raise
-            print("retrying after error (%d): %s" % (failures, str(exc)[:200]), flush=True)
+            print("retrying after error (%d): %s" % (failures, _line(str(exc), 200)), flush=True)
             time.sleep(max(pipeline.poll, 5))
             continue
         line = _progress(store)
@@ -298,10 +299,32 @@ def _cooldown(store, info):
     return "%s, back in %d min" % (info["status"], max(1, round((info["until"] - store.clock()) / 60)))
 
 
+def _plain(text):
+    """`text` without what a terminal would act on.
+
+    A reason, a detail or a test file holds what an agent wrote or what a test printed. An escape sequence in
+    it could move the cursor, clear the screen or set the window title, and a right-to-left override changes the
+    order in which text is read. Control characters and format characters are dropped. Spaces, tabs and line
+    breaks stay; every other kind of white space becomes a space.
+    """
+    kept = []
+    for char in text:
+        if char.isspace():
+            kept.append(char if char in " \t\n" else " ")
+        elif unicodedata.category(char) not in ("Cc", "Cf"):
+            kept.append(char)
+    return "".join(kept)
+
+
 def _line(text, limit):
     """`text` on one line, cut to `limit` characters: a reason can run over several lines, a table row cannot."""
-    flat = " ".join((text or "").split())
+    flat = " ".join(_plain(text or "").split())
     return flat if len(flat) <= limit else flat[:limit - 3] + "..."
+
+
+def _say(line):
+    """One line of progress from `loopn eval`; it can carry the words of an agent."""
+    print(_plain(line), flush=True)
 
 
 def _window(config):
@@ -318,8 +341,8 @@ def cmd_status(store, config, args):
         print("agent %-10s %d of %d judged attempts merged%s" % (
             name, record["merged"], record["judged"], " (the latest %d)" % window if record["judged"] == window else ""))
     for goal in store.read("goals"):
-        print("goal  %-12s %s%s" % (goal["state"], goal["text"][:60],
-                                    "  [%s]" % goal["reason"] if goal["reason"] else ""))
+        reason = _line(goal["reason"], 200)
+        print("goal  %-12s %s%s" % (goal["state"], goal["text"][:60], "  [%s]" % reason if reason else ""))
     for phase in store.read("phases"):
         if phase["state"] == "AWAITING_APPROVAL":
             print("plan  awaiting your approval: loopn approve %s %s" % (phase["id"], phase["hash"]))
@@ -348,11 +371,11 @@ def cmd_tests(store, config, args):
                 raise SystemExit("task has no acceptance tests")
             print("What they check:")
             for behavior in hidden["behaviors"]:
-                print("  - " + behavior)
+                print("  - " + _plain(behavior))
             for path, text in sorted(hidden["tests"].items()):
-                print("\n--- %s\n%s" % (path, text.rstrip("\n")))
+                print("\n--- %s\n%s" % (_plain(path), _plain(text.rstrip("\n"))))
             for path, text in sorted(hidden["canary"].items()):
-                print("\n--- canary of %s (must fail on a correct change)\n%s" % (path, text.rstrip("\n")))
+                print("\n--- canary of %s (must fail on a correct change)\n%s" % (_plain(path), _plain(text.rstrip("\n"))))
             return
     raise SystemExit("no such task")
 
@@ -365,7 +388,8 @@ def cmd_agents(store, config, args):
     for name, adapter in adapters.items():
         if hasattr(adapter, "probe"):
             ok, detail = adapter.probe()
-            print("%-10s %s: %s" % (name, "starts in the sandbox" if ok else "CANNOT START in the sandbox", detail))
+            print("%-10s %s: %s" % (name, "starts in the sandbox" if ok else "CANNOT START in the sandbox",
+                                    _line(detail, 300)))
         else:
             print("%-10s scripted" % name)
         if name in down:
@@ -420,7 +444,7 @@ def cmd_doctor(_store, config, args):
 
     def report(result):
         status, name, detail = result
-        first, *more = (detail.splitlines() or [""])
+        first, *more = (_plain(detail).splitlines() or [""])
         print("%-5s %-13s %s" % (status, name, first), flush=True)
         for line in more:
             print(" " * 20 + line, flush=True)
@@ -555,7 +579,7 @@ def cmd_eval(_store, config, args):
     try:
         with tempfile.TemporaryDirectory(prefix="work-", dir=directory) as root:
             evals.run_eval(tasks, chosen, runner, attempts=args.attempts, timeout=args.timeout, root=root, keep=args.keep,
-                           on_result=results.append, say=lambda line: print(line, flush=True))
+                           on_result=results.append, say=_say)
     finally:
         if results:
             path = evals.save(directory, evals.report(results, attempts=args.attempts, timeout=args.timeout, tasks=tasks))
