@@ -514,6 +514,52 @@ Python 3.11 or newer and Git 2.38 or newer. No other dependencies. `pip install 
 python3 -m unittest discover -s tests -v
 ```
 
+## Set up a repository
+
+In a checkout of the repository Loopn should work on, as an ordinary user:
+
+```bash
+export GITHUB_TOKEN=...      # fine-grained: Contents and Pull requests read and write, Checks read
+loopn init                   # writes loopn.toml from the checkout
+loopn doctor                 # finds what would stop a run
+loopn project add
+loopn goal add "what you want done"
+loopn run
+```
+
+`loopn init` needs no token or database, never overwrites a file, and prints each choice with where it came from. This is its output in a clone of this repository (the line with the path of `claude` is left out):
+
+```
+wrote loopn.toml
+  repository       himasudo/loopn  (origin)
+  remote           https://github.com/himasudo/loopn.git
+  base branch      main  (origin/HEAD)
+  test command     python3 -m unittest discover -s tests -q  (tests/ has Python test files)
+  protected        .github/**, .gitmodules, .gitattributes, tests/**
+  required checks  tests (3.11), tests (3.13)  (.github/workflows)
+  agents           claude
+  author           Himanshu Kandpal  (no email)
+  autonomy         autonomous, plans of up to 3 tasks inside **, 2 attempts per task
+  hidden tests     on
+```
+
+| Setting | Taken from | Override |
+| --- | --- | --- |
+| `repository`, `remote` | `origin`; a user name or password in the address is not copied | `--repository OWNER/REPO` |
+| `base` | `origin/HEAD`, else the checked-out branch, else `main` | `--base` |
+| `test_command` | The first of: `make test`; the `test` script of `package.json`; pytest configuration; Python test files under `tests/`; `go.mod`; `Cargo.toml` | `--test-command "make test"` |
+| `protected` | `.github/**`, `.gitmodules`, `.gitattributes`, the test directories, and the files that decide how tests run (`conftest.py`, `pytest.ini`, `tox.ini`, the Makefile when the command is `make test`) | edit the file |
+| `required_checks` | The jobs of the workflows that run on pull requests, named as GitHub reports them: `tests (3.11)` for a job `tests` with a matrix | `--required-check NAME` (repeat), `--no-required-checks` |
+| `author` | `Loopn`, no email | `--author NAME` |
+| agents, autonomy | `claude`; `autonomous`, up to 3 tasks inside `**`, 2 attempts | `--agent` (`claude` or `codex`, in order of preference), `--autonomy`, `--no-hidden-tests`, `--parallel N` |
+
+The result is checked by the rules `loopn project add` applies, and the file is written only if it passes. Two settings decide how far Loopn can be trusted with a repository, and both are in the file with a comment:
+
+- `protected` replaces the default list instead of adding to it, so the file repeats the defaults. Anything a task must not change goes here.
+- `required_checks` is what a merge waits for. Empty means a pull request is merged as soon as it is opened. A name that no workflow reports means every pull request waits for it, with no timeout. `init` leaves out a job whose name it cannot tell from the file (an expression, a condition, a reusable workflow) and says why, because a guess would be wrong in that second way. A workflow that runs only for some paths keeps its checks in the list and is flagged, because a pull request that changes none of those paths never gets them. `loopn doctor` compares the names with what the base commit reports.
+
+The configuration is not a secret (the token is read from the environment), but its home directory, `.loopn/` next to it, holds the database and work directories, so it belongs in `.gitignore`.
+
 ## Check a machine first
 
 `loopn doctor` finds what would stop a run before a run does. It changes nothing: no database is made, nothing is created on GitHub, and the push is a dry run, which makes the server say whether the token may push without creating a branch.
@@ -622,5 +668,6 @@ The single `[adapter]` table, with `kind = "claude"` in `[planner]` and `[tester
 | `loopn/server.py`, `loopn/page.html` | `loopn serve`: the status API and the page |
 | `loopn/evals.py`, `loopn/evalset.py` | `loopn eval`: the harness, the classification and report, and the fixed task set |
 | `loopn/doctor.py` | The checks behind `loopn doctor` |
+| `loopn/scaffold.py` | `loopn init`: what a checkout says about its repository, tests and CI, and the configuration written from it |
 | `loopn/demo.py` | `loopn demo`: three scripted runs of the real pipeline, narrated from the event log |
 | `loopn/fakegithub.py` | Fake GitHub server used by the tests and the demo; it can fail requests at random, before or after they took effect |

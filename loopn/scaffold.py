@@ -589,8 +589,11 @@ def render(config):
             "required_checks = " + toml_list(policy["required_checks"]), "",
             "[policy.author]", "name = " + toml_string(policy["author"]["name"]), 'email = ""', "",
             "[policy.autonomy]",
-            'level = %s        # "assisted": you approve plans; "supervised": you approve plans and merges' % toml_string(autonomy["level"]),
-            "paths = %s        # a plan may only change these; narrow it, for example [\"src/**\"]" % toml_list(autonomy["paths"]),
+            '# "autonomous": Loopn approves plans inside the limits below and merges; "assisted": you approve plans;',
+            '# "supervised": you approve plans and merges.',
+            "level = " + toml_string(autonomy["level"]),
+            '# A plan may only change these paths; narrow them, for example ["src/**"].',
+            "paths = " + toml_list(autonomy["paths"]),
             "max_tasks = %d" % autonomy["max_tasks"], "max_attempts = %d" % autonomy["max_attempts"], "",
             "[policy.acceptance]", "hidden_tests = %s" % ("true" if policy["acceptance"]["hidden_tests"] else "false"), ""]
     for name, table in config["agents"].items():
