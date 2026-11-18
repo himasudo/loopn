@@ -1,4 +1,5 @@
 """Store tests: manifests, approvals, leases and fences, operations, verdicts, backup."""
+import json
 import os
 from pathlib import Path
 import sqlite3
@@ -11,7 +12,7 @@ from unittest import mock
 
 from loopn import (BusyController, Cancelled, Conflict, InvalidManifest, InvalidPolicy, StaleFence, Store,
                    validate_manifest, validate_policy)
-from loopn.store import CI_TIMEOUT_MINUTES, NOTE_END, RATE_LIMIT_NOTE, ci_timeout_seconds
+from loopn.store import CI_TIMEOUT_MINUTES, NOTE_END, PR_CLOSED, PR_MOVED, RATE_LIMIT_NOTE, ci_timeout_seconds
 
 
 def manifest(max_attempts=1):
@@ -416,6 +417,270 @@ class StageTimeTests(StoreCase):
         self.store.advance(second["id"], second["fence"], "VERIFIED", base_sha="b" * 40, tree_sha="t" * 40)
         self.assertEqual(self.store.stage_since(second["id"], "VERIFIED"), 1010.0)
         self.assertEqual(self.store.stage_since(first["id"], "VERIFIED"), 1005.0)
+
+
+class RetryTests(StoreCase):
+    """The owner takes up a task Loopn blocked: an attempt whose pull request is still open goes on from where it
+    stopped, anything else gets a new attempt."""
+    CI = "no result from CI within 120 minutes of the push: waiting for check: ci; the pull request is still open"
+    REFUSED = "GitHub refused the merge (405): At least 1 approving review is required."
+
+    def reach(self, attempt, stage):
+        """Move a claimed attempt through the stages as the pipeline does, as far as `stage`."""
+        fields = {"WORKSPACE": {"adapter": "mock", "base_sha": "b" * 40}, "FROZEN": {"tree_sha": "t" * 40},
+                  "PUBLISHED": {"commit_sha": "c" * 40, "branch": "loopn/first-x-%d" % attempt["n"], "pr_number": 7}}
+        for name in ("WORKSPACE", "FROZEN", "VERIFIED", "PUBLISHED", "CI_GREEN"):
+            if stage == "CLAIMED":
+                return
+            if name == "PUBLISHED":
+                self.assertTrue(self.store.integrate(attempt["id"], attempt["fence"]))      # the turn to merge
+            self.store.advance(attempt["id"], attempt["fence"], name, **fields.get(name, {}))
+            if name == stage:
+                return
+
+    def blocked(self, stage, reason, *, consume=True, max_attempts=1):
+        """The first task's first attempt, stopped in `stage` for `reason`; returns the attempt."""
+        self.approve(max_attempts=max_attempts)
+        attempt = self.store.claim("w")
+        self.reach(attempt, stage)
+        self.store.fail(attempt["id"], attempt["fence"], reason, consume=consume, retry=False)
+        self.assertEqual(self.task("first")["state"], "BLOCKED")
+        return attempt
+
+    def row(self, attempt):
+        return next(a for a in self.store.read("attempts") if a["id"] == attempt["id"])
+
+    def retried(self):
+        return [json.loads(e["detail"]) for e in self.store.read("events") if e["action"] == "retried"]
+
+    def test_only_a_blocked_task_can_be_retried(self):
+        self.approve()
+        first = self.task("first")["id"]
+        with self.assertRaisesRegex(Conflict, "task first is queued, not blocked"):
+            self.store.retry(first)
+        attempt = self.store.claim("w")
+        with self.assertRaisesRegex(Conflict, "task first is active, not blocked"):
+            self.store.retry(first)
+        with self.assertRaisesRegex(Conflict, "unknown task"):
+            self.store.retry("nope")
+        self.store.fail(attempt["id"], attempt["fence"], "agent failed: boom", retry=False)
+        self.store.retry(first)
+        with self.assertRaisesRegex(Conflict, "task first is queued, not blocked"):      # it was taken up
+            self.store.retry(first)
+        self.assertEqual(len(self.retried()), 1)
+
+    def test_a_finished_task_and_a_cancelled_one_are_not_blocked(self):
+        self.approve()
+        attempt = self.store.claim("w")
+        self.store.complete(attempt["id"], attempt["fence"], "m" * 40)
+        self.store.cancel(self.task("second")["id"])
+        with self.assertRaisesRegex(Conflict, "task first is completed, not blocked"):
+            self.store.retry(self.task("first")["id"])
+        with self.assertRaisesRegex(Conflict, "task second is cancelled, not blocked"):
+            self.store.retry(self.task("second")["id"])
+        self.assertEqual(self.retried(), [])
+
+    def test_the_plan_must_still_be_approved(self):
+        project, _ = self.approve()
+        attempt = self.store.claim("w")
+        self.store.fail(attempt["id"], attempt["fence"], "agent failed: boom", retry=False)
+        first = self.task("first")["id"]
+        self.now[0] += 7 * 86400                      # an approval lasts seven days
+        with self.assertRaisesRegex(Conflict, "task first cannot go on: the approval of its plan has run out"):
+            self.store.retry(first)
+        self.now[0] = 1000.0
+        self.store.db.execute("UPDATE projects SET policy_hash='another'")
+        with self.assertRaisesRegex(Conflict, "cannot go on: the project's policy changed after its plan was approved"):
+            self.store.retry(first)
+        self.store.db.execute("UPDATE projects SET policy_hash=(SELECT policy_hash FROM phases)")
+        self.store.change_policy(project, policy(ci_timeout_minutes=5))                  # pauses the plan
+        with self.assertRaisesRegex(Conflict, "cannot go on: its plan is paused, not approved"):
+            self.store.retry(first)
+        with self.assertRaisesRegex(Conflict, "task second cannot go on: its plan is paused, not approved"):
+            self.store.retry(self.task("second")["id"])                  # blocked by the change itself
+        self.store.phase(project, 2, manifest())                          # a new plan replaces it
+        self.store.db.execute("UPDATE phases SET state='SUPERSEDED' WHERE revision=1")
+        with self.assertRaisesRegex(Conflict, "cannot go on: its plan is superseded, not approved"):
+            self.store.retry(first)
+        self.assertEqual((self.task("first")["state"], self.retried()), ("BLOCKED", []))
+
+    def test_what_is_wrong_with_an_unknown_task_is_said_in_words(self):
+        with self.store.tx() as cursor:
+            self.assertEqual(self.store._not_authorized(cursor, "nope"), "it is not a known task")
+
+    def test_an_attempt_stopped_for_ci_goes_on_from_PUBLISHED_and_its_clock_starts_over(self):
+        attempt = self.blocked("PUBLISHED", self.CI, consume=False)
+        self.assertEqual(self.task("first")["attempts_used"], 0)            # given back when it stopped
+        self.now[0] += 3600
+        done = self.store.retry(self.task("first")["id"])
+        self.assertEqual(done, {"how": "resumed", "n": 1, "of": 1, "stage": "PUBLISHED", "pr": 7, "goal": None})
+        row = self.row(attempt)
+        self.assertEqual((row["state"], row["stage"], row["ended"], row["lease_until"]), ("RUNNING", "PUBLISHED", None, 0))
+        self.assertEqual((row["pr_number"], row["commit_sha"], row["branch"]), (7, "c" * 40, "loopn/first-x-1"))
+        self.assertEqual(row["detail"], "resumed by the owner; it had stopped: " + self.CI)
+        self.assertGreater(row["fence"], attempt["fence"])
+        task = self.task("first")
+        self.assertEqual((task["state"], task["reason"], task["attempts_used"]), ("ACTIVE", None, 1))
+        self.assertEqual(self.store.stage_since(attempt["id"], "PUBLISHED"), 4600.0)   # the limit counts from now
+        taken = self.store.claim("w2")
+        self.assertEqual((taken["id"], taken["stage"], taken["n"]), (attempt["id"], "PUBLISHED", 1))
+        with self.assertRaises(StaleFence):
+            self.store.advance(attempt["id"], attempt["fence"], "CI_GREEN")         # the old holder is shut out
+        self.assertEqual([(e["how"], e["was"]) for e in self.retried()], [("resumed", self.CI)])
+
+    def test_a_merge_GitHub_refused_goes_on_from_CI_GREEN_and_stays_charged(self):
+        attempt = self.blocked("CI_GREEN", self.REFUSED)
+        self.assertEqual(self.task("first")["attempts_used"], 1)
+        done = self.store.retry(self.task("first")["id"])
+        self.assertEqual((done["how"], done["n"], done["stage"], done["pr"]), ("resumed", 1, "CI_GREEN", 7))
+        self.assertEqual((self.row(attempt)["state"], self.row(attempt)["stage"]), ("RUNNING", "CI_GREEN"))
+        self.assertEqual(self.task("first")["attempts_used"], 1)
+        taken = self.store.claim("w")                                       # and if GitHub refuses again, the same again
+        self.store.fail(taken["id"], taken["fence"], self.REFUSED.replace("1 approving", "2 approving"), retry=False)
+        again = self.store.retry(self.task("first")["id"])
+        self.assertEqual((again["how"], again["n"], self.task("first")["attempts_used"]), ("resumed", 1, 1))
+        self.assertEqual(len(self.store.read("attempts")), 1)
+
+    def test_the_turn_to_merge_is_taken_again_unless_another_task_has_it(self):
+        independent = manifest()
+        independent["tasks"][1]["depends_on"] = []
+        project = self.store.project("Widgets", "acme/widgets", policy())
+        phase = self.store.phase(project, 1, independent)
+        self.store.decide(self.store.request_approval(phase, "owner"), "owner", grant=True)
+        first, second = self.store.claim("w", limit=2), self.store.claim("w", limit=2)
+        self.assertEqual((first["n"], second["n"]), (1, 1))
+        self.reach(first, "PUBLISHED")
+        self.store.fail(first["id"], first["fence"], self.CI, consume=False, retry=False)      # releases the turn
+        self.reach(second, "PUBLISHED")                                      # which the other task now has
+        with self.assertRaisesRegex(Conflict, "another task of this project is in its turn to merge"):
+            self.store.retry(self.task("first")["id"])
+        self.assertEqual((self.task("first")["state"], self.row(first)["state"], self.retried()), ("BLOCKED", "FAILED", []))
+        self.store.complete(second["id"], second["fence"], "m" * 40)
+        self.store.retry(self.task("first")["id"])
+        self.assertEqual((self.row(first)["state"], self.row(first)["integrating"]), ("RUNNING", 1))
+
+    def test_a_pull_request_loopn_closed_gets_a_new_attempt_not_the_old_one(self):
+        self.approve()
+        attempt = self.store.claim("w")
+        self.reach(attempt, "PUBLISHED")
+        close = self.store.intent(attempt["id"], attempt["fence"], attempt["id"] + ":close", "CLOSE", {"number": 7})
+        self.store.confirm(close["id"], "7")
+        self.store.fail(attempt["id"], attempt["fence"], "CI on cccccccccccc: ci: failure", retry=False)
+        done = self.store.retry(self.task("first")["id"])
+        self.assertEqual(done, {"how": "queued", "n": 2, "of": 2, "stage": None, "pr": None, "left_open": None, "goal": None})
+        self.assertEqual(self.row(attempt)["state"], "FAILED")
+
+    def gone(self, reason, left_open):
+        self.blocked("CI_GREEN", reason)
+        done = self.store.retry(self.task("first")["id"])
+        self.assertEqual((done["how"], done["n"], done["of"], done["left_open"]), ("queued", 2, 2, left_open))
+
+    def test_a_pull_request_someone_closed_gets_a_new_attempt(self):
+        self.gone(PR_CLOSED, None)                                   # it is closed: nothing is left open
+
+    def test_a_pull_request_someone_pushed_to_gets_a_new_attempt_and_stays_open(self):
+        self.gone(PR_MOVED, 7)                                       # Loopn does not close what someone else changed
+
+    def test_a_new_attempt_can_be_asked_for_and_the_open_pull_request_is_left(self):
+        attempt = self.blocked("PUBLISHED", self.CI, consume=False)
+        done = self.store.retry(self.task("first")["id"], new_attempt=True)
+        self.assertEqual((done["how"], done["n"], done["of"], done["left_open"]), ("queued", 2, 2, 7))
+        task = self.task("first")
+        self.assertEqual((task["state"], task["reason"], task["attempts_used"], task["extra"]), ("QUEUED", None, 1, 1))
+        self.assertEqual(self.row(attempt)["state"], "FAILED")
+        claimed = self.store.claim("w")
+        self.assertEqual((claimed["task_id"], claimed["n"], claimed["stage"]), (task["id"], 2, "CLAIMED"))
+        self.assertNotEqual(claimed["id"], attempt["id"])
+
+    def test_used_up_attempts_are_given_one_more_each_time(self):
+        self.approve(max_attempts=2)
+        first = self.task("first")["id"]
+        for n in (1, 2):
+            attempt = self.store.claim("w")
+            self.assertEqual(attempt["n"], n)
+            self.store.fail(attempt["id"], attempt["fence"], "verification: no")
+        self.assertEqual((self.task("first")["state"], self.task("first")["attempts_used"]), ("BLOCKED", 2))
+        done = self.store.retry(first)
+        self.assertEqual((done["how"], done["n"], done["of"], done["left_open"]), ("queued", 3, 3, None))
+        attempt = self.store.claim("w")
+        self.assertEqual(attempt["n"], 3)
+        self.assertEqual(self.store.attempts_left(attempt["id"]), 0)
+        self.store.fail(attempt["id"], attempt["fence"], "verification: no")
+        self.assertEqual(self.task("first")["state"], "BLOCKED")            # the one more was used
+        again = self.store.retry(first)
+        self.assertEqual((again["n"], again["of"], self.task("first")["extra"]), (4, 4, 2))
+
+    def test_attempts_that_are_left_are_not_added_to(self):
+        self.blocked("WORKSPACE", "agent failed: boom", max_attempts=3)
+        done = self.store.retry(self.task("first")["id"])
+        self.assertEqual((done["how"], done["n"], done["of"], self.task("first")["extra"]), ("queued", 2, 3, 0))
+
+    def test_an_attempt_given_back_before_it_published_has_its_number_again(self):
+        self.blocked("CLAIMED", "could not write usable acceptance tests: x", consume=False)
+        self.assertEqual(self.task("first")["attempts_used"], 0)
+        done = self.store.retry(self.task("first")["id"])
+        self.assertEqual((done["how"], done["n"], done["of"], self.task("first")["extra"]), ("queued", 1, 1, 0))
+        self.assertEqual(self.store.claim("w")["n"], 1)
+
+    def test_the_stages_see_the_limit_with_what_the_owner_granted(self):
+        self.blocked("PUBLISHED", self.CI, consume=False)
+        self.store.retry(self.task("first")["id"], new_attempt=True)
+        claimed = self.store.claim("w")
+        self.assertEqual(self.store.context(claimed["id"])["limits"], {"max_attempts": 2, "runtime_seconds": 60})
+        self.assertEqual(self.store.attempts_left(claimed["id"]), 0)         # this one is the last
+
+    def test_an_attempt_the_owner_added_that_is_given_back_is_tried_again(self):
+        self.approve(max_attempts=1)
+        attempt = self.store.claim("w")
+        self.store.fail(attempt["id"], attempt["fence"], "verification: no")
+        self.assertEqual(self.task("first")["state"], "BLOCKED")
+        self.store.retry(self.task("first")["id"])                             # 2 of 2
+        attempt = self.store.claim("w")
+        self.assertEqual(attempt["n"], 2)
+        self.store.fail(attempt["id"], attempt["fence"], "agent claude is out of quota", consume=False)
+        task = self.task("first")
+        self.assertEqual((task["state"], task["attempts_used"]), ("QUEUED", 1))      # not charged, so not out of attempts
+        self.assertEqual(self.store.claim("w")["n"], 2)
+
+    def test_a_resumed_attempt_is_said_to_be_one_of_as_many_as_the_owner_allowed(self):
+        self.approve(max_attempts=1)
+        attempt = self.store.claim("w")
+        self.store.fail(attempt["id"], attempt["fence"], "verification: no")
+        self.store.retry(self.task("first")["id"])
+        attempt = self.store.claim("w")
+        self.reach(attempt, "PUBLISHED")
+        self.store.fail(attempt["id"], attempt["fence"], self.CI, consume=False, retry=False)
+        done = self.store.retry(self.task("first")["id"])
+        self.assertEqual((done["how"], done["n"], done["of"], done["stage"]), ("resumed", 2, 2, "PUBLISHED"))
+
+    def test_the_goal_of_the_task_goes_on(self):
+        project = self.store.project("Widgets", "acme/widgets", policy())
+        goal = self.store.add_goal(project, "add the functions")
+        phase = self.store.plan_goal(goal, manifest())
+        self.store.decide(self.store.request_approval(phase, "owner"), "owner", grant=True)
+        self.store.set_goal(goal, "RUNNING")
+        attempt = self.store.claim("w")
+        self.store.fail(attempt["id"], attempt["fence"], "agent failed: boom", retry=False)
+        self.store.set_goal(goal, "BLOCKED", "task first: agent failed: boom")      # as the controller does
+        self.assertEqual(self.store.live_goals(), [])
+        done = self.store.retry(self.task("first")["id"])
+        self.assertEqual(done["goal"], "add the functions")
+        row = next(g for g in self.store.read("goals") if g["id"] == goal)
+        self.assertEqual((row["state"], row["reason"]), ("RUNNING", None))
+        self.assertEqual([g["id"] for g in self.store.live_goals()], [goal])
+
+    def test_a_goal_that_has_not_noticed_the_block_is_left_as_it_is(self):
+        project = self.store.project("Widgets", "acme/widgets", policy())
+        goal = self.store.add_goal(project, "add the functions")
+        phase = self.store.plan_goal(goal, manifest())
+        self.store.decide(self.store.request_approval(phase, "owner"), "owner", grant=True)
+        self.store.set_goal(goal, "RUNNING")
+        attempt = self.store.claim("w")
+        self.store.fail(attempt["id"], attempt["fence"], "agent failed: boom", retry=False)
+        self.store.retry(self.task("first")["id"])
+        events = [e for e in self.store.read("events") if e["entity"] == "goal" and e["action"] == "state"]
+        self.assertEqual(len(events), 1)                                    # only the one that set it running
+        self.assertEqual(next(g for g in self.store.read("goals") if g["id"] == goal)["state"], "RUNNING")
 
 
 OLD_TASKS = """CREATE TABLE tasks(

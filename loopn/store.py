@@ -290,6 +290,10 @@ JUDGED = ("verification: ", "CI on ", "review: ", "agent ", "workspace rejected:
 # How the pipeline words an attempt whose work no longer fits the branch it was meant for. The task is
 # tried again on the newer branch, alone (see Store.claim).
 CONFLICT = "conflict with "
+# How the pipeline words the end of an attempt whose pull request cannot be merged as it is: someone closed it, or
+# someone pushed to its branch. `Store.retry` queues a new attempt for these and takes any other one up where it stopped.
+PR_CLOSED = "pull request closed without merge"
+PR_MOVED = "pull request head changed after verification"
 # What the detail of an attempt starts with while GitHub's rate limit holds it back. What the detail said before, which
 # is why its agent was chosen, follows after NOTE_END and comes back when the wait is over.
 RATE_LIMIT_NOTE = "waiting: GitHub rate limit"
@@ -673,11 +677,22 @@ class Store:
         return int(cursor.execute("SELECT v FROM settings WHERE k='fence'").fetchone()[0])
 
     def _authorized(self, cursor, task_id):
+        return self._not_authorized(cursor, task_id) is None
+
+    def _not_authorized(self, cursor, task_id):
+        """Why the task's plan does not let it run, in words; None when it does."""
         row = cursor.execute("""SELECT p.state, p.policy_hash, p.authorized_until, pr.policy_hash AS current
             FROM tasks t JOIN phases p ON t.phase_id=p.id JOIN projects pr ON p.project_id=pr.id
             WHERE t.id=?""", (task_id,)).fetchone()
-        return (row is not None and row["state"] == "APPROVED" and row["policy_hash"] == row["current"]
-                and row["authorized_until"] is not None and self.clock() < row["authorized_until"])
+        if row is None:
+            return "it is not a known task"
+        if row["state"] != "APPROVED":
+            return "its plan is %s, not approved" % row["state"].lower().replace("_", " ")
+        if row["policy_hash"] != row["current"]:
+            return "the project's policy changed after its plan was approved"
+        if row["authorized_until"] is None or self.clock() >= row["authorized_until"]:
+            return "the approval of its plan has run out"
+        return None
 
     def _repair(self, cursor, task_id):
         """True when the task's last attempt did not fit the branch it was meant for (see CONFLICT)."""
@@ -872,6 +887,74 @@ class Store:
                 cursor.execute("UPDATE attempts SET lease_until=0 WHERE task_id=? AND state='RUNNING'", (task_id,))
             self.event(cursor, "task", task_id, "cancel_requested", {"state": new_state})
             return new_state
+
+    def retry(self, task_id, *, new_attempt=False):
+        """The owner takes up a blocked task again. Returns what was done, for the caller to say.
+
+        An attempt whose pull request is still there is carried on from where it stopped (`how` is "resumed"): it
+        was waiting for something outside Loopn, such as a CI result, a review GitHub requires, or a check run again
+        on GitHub. That is so when it stopped in PUBLISHED or CI_GREEN, Loopn did not close the pull request, and the
+        reason was not that someone else closed it or pushed to its branch. Anything else, or `new_attempt`, queues
+        a new attempt (`how` is "queued"), and `left_open` is the number of the pull request that stays open beside
+        it, if one does. When the attempts the plan allows are used up, that is one more than the plan allowed.
+        Nothing goes on if the plan is no longer approved.
+        """
+        with self.tx() as cursor:
+            task = cursor.execute("""SELECT t.*, p.manifest FROM tasks t JOIN phases p ON p.id=t.phase_id
+                WHERE t.id=?""", (task_id,)).fetchone()
+            if task is None:
+                raise Conflict("unknown task")
+            if task["state"] != "BLOCKED":
+                raise Conflict("task %s is %s, not blocked" % (task["local_id"], task["state"].lower()))
+            why_not = self._not_authorized(cursor, task_id)
+            if why_not:
+                raise Conflict("task %s cannot go on: %s" % (task["local_id"], why_not))
+            last = cursor.execute("SELECT * FROM attempts WHERE task_id=? ORDER BY rowid DESC LIMIT 1", (task_id,)).fetchone()
+            open_pr = None            # the attempt whose pull request is still there, if there is one
+            if (last is not None and last["state"] == "FAILED" and last["pr_number"] is not None
+                    and last["stage"] in ("PUBLISHED", "CI_GREEN")
+                    and not (last["detail"] or "").startswith(PR_CLOSED)
+                    and cursor.execute("SELECT 1 FROM operations WHERE idem_key=?", (last["id"] + ":close",)).fetchone() is None):
+                open_pr = last
+            if open_pr is not None and not new_attempt and not (open_pr["detail"] or "").startswith(PR_MOVED):
+                done = self._resume(cursor, task, open_pr)
+            else:
+                done = self._queue(cursor, task, open_pr)
+            goal = cursor.execute("SELECT id, state, text FROM goals WHERE phase_id=?", (task["phase_id"],)).fetchone()
+            if goal is not None and goal["state"] == "BLOCKED":
+                cursor.execute("UPDATE goals SET state='RUNNING',reason=NULL WHERE id=?", (goal["id"],))
+                self.event(cursor, "goal", goal["id"], "state", {"state": "RUNNING", "reason": None})
+            done["goal"] = goal["text"] if goal is not None else None
+            return done
+
+    def _resume(self, cursor, task, attempt):
+        """Make the attempt run again from the stage it stopped in. The controller takes it up on its next pass."""
+        if attempt["integrating"] and cursor.execute(
+                "SELECT 1 FROM attempts WHERE project_id=? AND state='RUNNING' AND integrating=1",
+                (attempt["project_id"],)).fetchone():
+            raise Conflict("another task of this project is in its turn to merge; try again when it has finished")
+        was = " ".join((attempt["detail"] or "no reason was recorded").split())[:300]
+        cursor.execute("UPDATE attempts SET state='RUNNING',ended=NULL,fence=?,lease_until=0,detail=? WHERE id=?",
+                       (self._next_fence(cursor), "resumed by the owner; it had stopped: " + was, attempt["id"]))
+        cursor.execute("UPDATE tasks SET state='ACTIVE',reason=NULL,attempts_used=MAX(attempts_used,?) WHERE id=?",
+                       (attempt["n"], task["id"]))
+        self.event(cursor, "attempt", attempt["id"], "stage", {"stage": attempt["stage"], "resumed": True})
+        self.event(cursor, "task", task["id"], "retried", {"how": "resumed", "attempt": attempt["id"], "was": was})
+        limit = json.loads(task["manifest"])["limits"]["max_attempts"] + task["extra"]
+        return {"how": "resumed", "n": attempt["n"], "of": limit, "stage": attempt["stage"], "pr": attempt["pr_number"]}
+
+    def _queue(self, cursor, task, left_open):
+        """Queue a new attempt. A branch that was pushed keeps its attempt number, so the next one is numbered after it."""
+        allowed = json.loads(task["manifest"])["limits"]["max_attempts"]
+        pushed = cursor.execute("SELECT MAX(n) FROM attempts WHERE task_id=? AND branch IS NOT NULL",
+                                (task["id"],)).fetchone()[0] or 0
+        used = max(task["attempts_used"], pushed)
+        extra = max(task["extra"], used + 1 - allowed)
+        cursor.execute("UPDATE tasks SET state='QUEUED',reason=NULL,attempts_used=?,extra=? WHERE id=?",
+                       (used, extra, task["id"]))
+        self.event(cursor, "task", task["id"], "retried", {"how": "queued", "attempt": used + 1, "extra": extra})
+        return {"how": "queued", "n": used + 1, "of": allowed + extra, "stage": None, "pr": None,
+                "left_open": left_open["pr_number"] if left_open is not None else None}
 
     def context(self, attempt_id):
         """Everything a stage needs: attempt, task, manifest scope and limits, project policy."""

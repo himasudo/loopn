@@ -238,6 +238,19 @@ class State(ServerCase):
         self.assertEqual([(t["name"], t["state"], t["after"], t["max_attempts"]) for t in approved["tasks"]],
                          [("mul", "QUEUED", [], 2), ("docs", "QUEUED", ["mul"], 2)])
 
+    def test_the_limit_of_a_task_counts_the_attempt_the_owner_added_by_taking_it_up_again(self):
+        self.project()
+        goal, phase = self.plan("add mul")                                    # two attempts
+        self.approve(phase)
+        for _ in range(2):
+            attempt = self.store.claim("controller")
+            self.store.fail(attempt["id"], attempt["fence"], "verification: the tests failed")
+        task = self.state()["goals"][0]["phase"]["tasks"][0]
+        self.assertEqual((task["state"], task["used"], task["max_attempts"]), ("BLOCKED", 2, 2))
+        self.store.retry(self.store.read("tasks")[0]["id"])
+        task = self.state()["goals"][0]["phase"]["tasks"][0]
+        self.assertEqual((task["state"], task["used"], task["max_attempts"]), ("QUEUED", 2, 3))
+
     def test_an_attempt_shows_its_stage_agent_pull_request_and_live_file(self):
         self.project()
         goal, phase = self.plan("add mul")

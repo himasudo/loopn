@@ -36,8 +36,8 @@ from .github import GitHubError, RateLimited
 from .gitio import Repo, UnsafeWorkspace
 from .planner import check_plan
 from .publish import crash_point, publish
-from .store import (AUTONOMY_PRINCIPAL, CONFLICT, RATE_LIMIT_NOTE, Cancelled, Conflict, InvalidManifest, StaleFence,
-                    acceptance_settings, ci_timeout_seconds, review_settings)
+from .store import (AUTONOMY_PRINCIPAL, CONFLICT, PR_CLOSED, PR_MOVED, RATE_LIMIT_NOTE, Cancelled, Conflict,
+                    InvalidManifest, StaleFence, acceptance_settings, ci_timeout_seconds, review_settings)
 from .tester import check_hidden
 from .verify import check_tests, command_hash, verify
 
@@ -464,7 +464,7 @@ class Pipeline:
             elif stage == "CI_GREEN":
                 pull = self.github.get_pr(ctx["repository"], ctx["pr_number"])
                 if pull["head_sha"] != ctx["commit_sha"]:
-                    store.fail(attempt_id, fence, "pull request head changed after verification", retry=False)
+                    store.fail(attempt_id, fence, PR_MOVED, retry=False)
                     return PROGRESS
                 merges = policy["autonomy"]["level"] in ("autonomous", "assisted")
                 if pull["merged"]:
@@ -481,7 +481,7 @@ class Pipeline:
                         self._send_back(attempt_id, fence, ctx, "review: " + (
                             self._asked(policy, ctx) or "the pull request was closed after a reviewer asked for changes"))
                     else:
-                        store.fail(attempt_id, fence, "pull request closed without merge", retry=False)
+                        store.fail(attempt_id, fence, PR_CLOSED, retry=False)
                     return PROGRESS
                 asked = self._asked(policy, ctx)
                 if asked:

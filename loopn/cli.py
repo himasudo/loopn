@@ -644,6 +644,21 @@ def cmd_cancel(store, config, args):
     raise SystemExit("no open task with that id")
 
 
+def cmd_retry(store, config, args):
+    tasks = [task for task in store.read("tasks") if task["local_id"] == args.task]
+    if not tasks:
+        raise SystemExit("no task with that id")
+    blocked = [task for task in tasks if task["state"] == "BLOCKED"]
+    done = store.retry((blocked or tasks)[-1]["id"], new_attempt=args.new_attempt)     # the newest, if several have the id
+    if done["how"] == "resumed":
+        print("%s: attempt %d of %d goes on from %s (pull request #%s)" % (args.task, done["n"], done["of"], done["stage"], done["pr"]))
+    else:
+        print("%s: attempt %d of %d is queued%s" % (args.task, done["n"], done["of"], (
+            "; pull request #%s stays open, close it on GitHub if you do not want it" % done["left_open"]) if done["left_open"] else ""))
+    if done["goal"]:
+        print("goal: %s" % _line(done["goal"], 60))
+
+
 def scaffold_agents():
     from . import scaffold
     return scaffold.AGENTS
@@ -687,6 +702,10 @@ def main(argv=None):
     cancel = sub.add_parser("cancel")
     cancel.add_argument("task")
     cancel.set_defaults(func=cmd_cancel)
+    retry = sub.add_parser("retry", help="take up a blocked task again: its open pull request if it has one, else a new attempt")
+    retry.add_argument("task")
+    retry.add_argument("--new-attempt", action="store_true", help="queue a new attempt even if its pull request is still open")
+    retry.set_defaults(func=cmd_retry)
     doctor = sub.add_parser("doctor", help="check this machine and the configuration; creates nothing on GitHub")
     doctor.add_argument("--skip-tests", action="store_true", help="do not run the test command on the base branch")
     doctor.add_argument("--timeout", type=int, default=600, metavar="SECONDS",
