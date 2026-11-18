@@ -484,6 +484,8 @@ class Pipeline:
                 if not merges:
                     store.release(attempt_id, fence, retry_in=self.poll)
                     return WAITING
+                if not self._still_fits(repo, policy, ctx, attempt_id, fence):
+                    return PROGRESS
                 self._merge(attempt_id, fence, ctx)   # then loop: the next pass sees it merged
 
             else:
@@ -528,18 +530,58 @@ class Pipeline:
             store.fail(attempt_id, fence, "%s%s: %s" % (CONFLICT, tip[:12], shown), consume=bool(ctx["exclusive"]))
             self._cleanup(attempt_id)
             return False
-        hidden = store.hidden(ctx["task_id"])
-        if hidden:
-            there = repo.entries(tip)
-            clash = sorted(path for path in hidden["tests"]
-                           if path in there or any(name.startswith(path + "/") for name in there))
-            if clash:
-                store.drop_hidden(ctx["task_id"])
-                store.fail(attempt_id, fence, "the branch now has %s, where the acceptance tests were to go; "
-                           "they will be written again" % ", ".join(clash[:3]), consume=False)
-                return False
+        clash = self._clash(repo, store.hidden(ctx["task_id"]), tip)
+        if clash:
+            store.drop_hidden(ctx["task_id"])
+            store.fail(attempt_id, fence, "the branch now has %s, where the acceptance tests were to go; "
+                       "they will be written again" % ", ".join(clash[:3]), consume=False)
+            return False
         store.advance(attempt_id, fence, "FROZEN", base_sha=tip, tree_sha=tree)
         return True
+
+    def _clash(self, repo, hidden, tip):
+        """The paths where the acceptance tests were to go that the branch `tip` now has."""
+        if not hidden:
+            return []
+        there = repo.entries(tip)
+        return sorted(path for path in hidden["tests"]
+                      if path in there or any(name.startswith(path + "/") for name in there))
+
+    def _still_fits(self, repo, policy, ctx, attempt_id, fence):
+        """Before the merge is sent: the branch is where the change was checked, or the change is checked where it is.
+
+        The change was checked on the branch as it was when the attempt took its turn. GitHub merges it into the
+        branch as it is when the merge is sent, and the branch may have moved while CI ran: the owner pushed, or a
+        bot did. Then the change is put on the branch as it is, the way GitHub will, and the project's checks are
+        run on that result. True when the merge may be sent. False when the attempt ended instead, because the
+        change conflicts with what arrived or no longer passes with it. That is not the agent's doing: nothing is
+        charged to it, and the pull request stays open for the owner.
+        """
+        store = self.store
+        tip = repo.fetch(policy["remote"], policy["base"])
+        if tip == ctx["base_sha"]:
+            return True
+        tree, paths = repo.merge(ctx["base_sha"], ctx["tree_sha"], tip)
+        if tree is None:
+            shown = ", ".join(paths[:5]) + (" and more" if len(paths) > 5 else "")
+            store.fail(attempt_id, fence, "%s%s after the pull request was opened: %s" % (CONFLICT, tip[:12], shown),
+                       consume=False, retry=False)
+            return False
+        hidden = store.hidden(ctx["task_id"])
+        clash = self._clash(repo, hidden, tip)
+        if clash:
+            passed, reason = False, "the branch now has %s, where the acceptance tests were to go" % ", ".join(clash[:3])
+        else:
+            passed, reason, output = verify(repo, self.runner, hidden=hidden, base_sha=tip, tree_sha=tree,
+                                            scope=ctx["scope"], policy=policy, timeout=ctx["limits"]["runtime_seconds"],
+                                            scratch=self.home / "verify")
+            store.save_verdict(attempt_id, base_sha=tip, tree_sha=tree, command_hash=command_hash(policy, hidden),
+                               policy_hash=ctx["policy_hash"], passed=passed, reason=reason, output=output)
+        if passed:
+            return True
+        store.fail(attempt_id, fence, "the branch moved to %s after the pull request was opened, and the change no "
+                   "longer passes there: %s" % (tip[:12], reason), consume=False, retry=False)
+        return False
 
     def _send_back(self, attempt_id, fence, ctx, reason):
         """End an attempt whose pull request is open, for a reason found after it was published.

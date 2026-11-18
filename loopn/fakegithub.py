@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 import re
 import subprocess
 import sys
@@ -138,13 +139,35 @@ class FakeGitHub:
             self.checks.setdefault(sha, {})[name] = {"status": status, "conclusion": conclusion}
 
     def merge(self, number):
-        """Fast-forward the base branch to the pull request's head, as an owner merge would."""
+        """Put the pull request on its base branch, as an owner merge would (see `_merge`)."""
         with self._lock:
-            self._merge(self.pulls[number])
+            if not self._merge(self.pulls[number]):
+                raise AssertionError("pull request %d conflicts with its base branch" % number)
 
     def _merge(self, pull):
-        self._git("update-ref", "refs/heads/" + pull["base"], pull["head_sha"])
-        pull.update(state="closed", merged=True, merge_sha=pull["head_sha"])
+        """Merge the pull request into its base branch. True when it was merged, False when it conflicts.
+
+        When nothing arrived on the branch since the change was made, the branch is fast-forwarded to the head. When
+        something did, the change is merged onto the branch as it is now, in one new commit on top of it, as GitHub
+        does; the pushes in between are kept, and a change that conflicts with them is refused.
+        """
+        ref = "refs/heads/" + pull["base"]
+        tip = self._git("rev-parse", ref)
+        made_on = self._git("merge-base", tip, pull["head_sha"])
+        sha = pull["head_sha"]
+        if tip != made_on:
+            merged = subprocess.run(["git", "--git-dir", self.remote, "merge-tree", "--write-tree", "--merge-base=" + made_on,
+                                     tip, sha], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            if merged.returncode != 0:
+                return False
+            who = {"GIT_AUTHOR_NAME": "GitHub", "GIT_AUTHOR_EMAIL": "noreply@github.com",
+                   "GIT_COMMITTER_NAME": "GitHub", "GIT_COMMITTER_EMAIL": "noreply@github.com"}
+            sha = subprocess.run(["git", "--git-dir", self.remote, "commit-tree", merged.stdout.decode().split("\n")[0],
+                                  "-p", tip, "-m", "Merge pull request #%d" % pull["number"]], check=True,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, env={**os.environ, **who}).stdout.decode().strip()
+        self._git("update-ref", ref, sha)
+        pull.update(state="closed", merged=True, merge_sha=sha)
+        return True
 
     def close_pr(self, number):
         with self._lock:
@@ -233,7 +256,8 @@ class FakeGitHub:
                 return 405, {"message": reason, "documentation_url": "https://docs.github.com/rest"}, False
             if body.get("sha") != pull["head_sha"]:
                 return 409, {"message": "Head branch was modified. Review and try the merge again."}, False
-            self._merge(pull)
+            if not self._merge(pull):
+                return 405, {"message": "Pull Request is not mergeable"}, False
             self.merges += 1
             drop = "PUT merge" in self.lose_response
             self.lose_response.discard("PUT merge")
