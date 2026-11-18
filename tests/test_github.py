@@ -9,6 +9,7 @@ import unittest
 import urllib.error
 from pathlib import Path
 
+from loopn import ci
 from loopn.fakegithub import FAULTS, FakeGitHub, flaky
 from loopn.github import RATE_LIMIT_CAP, RATE_LIMIT_WAIT, GitHub, GitHubError, RateLimited
 from support import git, make_remote
@@ -382,6 +383,84 @@ class ARefusedMerge(unittest.TestCase):
                 with self.assertRaises(GitHubError) as caught:
                     github.merge_pr("acme/calc", 1, sha="a" * 40, method="squash")
                 self.assertEqual((caught.exception.status, caught.exception.said()), (405, expected))
+
+
+class CheckRunsInPages(unittest.TestCase):
+    """GitHub sends at most 100 check runs at a time. A required check on a page that was not read would look
+    like one that never came."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="loopn-checks-")
+        self.addCleanup(temp.cleanup)
+        self.fake = FakeGitHub(make_remote(temp.name))
+        self.addCleanup(self.fake.close)
+        self.github = GitHub(self.fake.url, retry_delay=0)
+        self.sha = "a" * 40
+
+    def checks(self, count, **kwargs):
+        for number in range(count):
+            self.fake.set_check(self.sha, "job-%03d" % number, "success", **kwargs)
+
+    def paths(self):
+        return [path for method, path in self.fake.requests if "/check-runs" in path]
+
+    def test_a_commit_with_few_runs_costs_one_request(self):
+        self.checks(7)
+        runs = self.github.check_runs("acme/calc", self.sha)
+        self.assertEqual([run["name"] for run in runs], ["job-%03d" % n for n in range(7)])
+        self.assertEqual(self.paths(), ["/repos/acme/calc/commits/%s/check-runs?per_page=100&page=1" % self.sha])
+
+    def test_exactly_a_hundred_runs_cost_one_request(self):
+        self.checks(100)
+        self.assertEqual(len(self.github.check_runs("acme/calc", self.sha)), 100)
+        self.assertEqual(len(self.paths()), 1)
+
+    def test_a_commit_with_more_than_a_hundred_runs_is_read_in_pages(self):
+        self.checks(250)
+        runs = self.github.check_runs("acme/calc", self.sha)
+        self.assertEqual([run["name"] for run in runs], ["job-%03d" % n for n in range(250)])
+        self.assertEqual([path.rsplit("page=", 1)[1] for path in self.paths()], ["1", "2", "3"])
+
+    def test_the_required_check_on_a_later_page_is_found(self):
+        self.checks(130)
+        self.fake.set_check(self.sha, "tests (3.11)", "success")
+        state, detail = ci.evaluate(self.github.check_runs("acme/calc", self.sha), ["tests (3.11)"])
+        self.assertEqual((state, detail), (ci.SUCCESS, ""))
+
+    def test_a_failed_check_on_a_later_page_is_found_too(self):
+        self.checks(130)
+        self.fake.set_check(self.sha, "tests (3.11)", "failure")
+        state, detail = ci.evaluate(self.github.check_runs("acme/calc", self.sha), ["tests (3.11)"])
+        self.assertEqual(state, ci.FAILURE)
+
+    def test_the_pages_are_limited(self):
+        self.checks(450)
+        runs = self.github.check_runs("acme/calc", self.sha, pages=2)
+        self.assertEqual(len(runs), 200)
+        self.assertEqual(len(self.paths()), 2)
+
+    def test_an_answer_that_does_not_say_how_many_there_are_is_one_page(self):
+        for answer in ({"check_runs": [{"name": "a", "status": "completed", "conclusion": "success"}]},
+                       {"total_count": None, "check_runs": [{"name": "a", "status": "completed", "conclusion": "success"}]},
+                       {"total_count": "9", "check_runs": [{"name": "a", "status": "completed", "conclusion": "success"}]}):
+            with self.subTest(answer=answer):
+                github = GitHub("http://127.0.0.1:1", retry_delay=0)
+                github.opener = Opener(answer, answer)
+                self.assertEqual([run["name"] for run in github.check_runs("acme/calc", self.sha)], ["a"])
+                self.assertEqual(github.opener.calls, 1)
+
+    def test_an_empty_page_ends_the_reading_even_if_the_count_is_larger(self):
+        github = GitHub("http://127.0.0.1:1", retry_delay=0)
+        github.opener = Opener({"total_count": 500, "check_runs": []}, {"total_count": 500, "check_runs": []})
+        self.assertEqual(github.check_runs("acme/calc", self.sha), [])
+        self.assertEqual(github.opener.calls, 1)
+
+    def test_a_failure_on_a_later_page_is_not_hidden(self):
+        self.checks(150)
+        self.fake.limits = lambda method, path: (429, {"Retry-After": "7"}, "slow down") if "page=2" in path else None
+        with self.assertRaises(RateLimited) as caught:
+            self.github.check_runs("acme/calc", self.sha)
+        self.assertEqual(caught.exception.wait, 7)
 
 
 class Address(unittest.TestCase):

@@ -193,10 +193,19 @@ class GitHub:
     def close_pr(self, repository, number):
         self._request("PATCH", "/repos/%s/pulls/%d" % (repository, number), {"state": "closed"})
 
-    def check_runs(self, repository, sha):
-        value = self._request("GET", "/repos/%s/commits/%s/check-runs?per_page=100" % (repository, sha))
-        return [{"name": run["name"], "status": run["status"], "conclusion": run.get("conclusion")}
-                for run in value["check_runs"]]
+    def check_runs(self, repository, sha, pages=10):
+        """The check runs of a commit. GitHub sends 100 at a time and says how many there are in all, so a commit
+        with more is read page by page (up to `pages`). A required check on a page not read would look like one
+        that never came, and the attempt would wait for it until the CI timeout."""
+        rows = []
+        for page in range(1, pages + 1):
+            value = self._request("GET", "/repos/%s/commits/%s/check-runs?per_page=100&page=%d" % (repository, sha, page))
+            batch = value["check_runs"]
+            rows += batch
+            total = value.get("total_count")
+            if not batch or not isinstance(total, int) or len(rows) >= total:
+                break
+        return [{"name": run["name"], "status": run["status"], "conclusion": run.get("conclusion")} for run in rows]
 
     def _pages(self, path, pages=3):
         """Up to `pages` pages of a list, 100 rows each, oldest first."""

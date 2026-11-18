@@ -251,5 +251,7 @@ class FakeGitHub:
         match = re.fullmatch(r"/repos/[^/]+/[^/]+/commits/([0-9a-f]+)/check-runs", path)
         if match and method == "GET":
             runs = [{"name": name, **value} for name, value in self.checks.get(match.group(1), {}).items()]
-            return 200, {"total_count": len(runs), "check_runs": runs}, False
+            size = min(int((query.get("per_page") or ["30"])[0]), 100)   # as GitHub: 30 unless asked, 100 at most
+            page = int((query.get("page") or ["1"])[0])
+            return 200, {"total_count": len(runs), "check_runs": runs[(page - 1) * size:page * size]}, False
         return 404, {"message": "Not Found"}, False
