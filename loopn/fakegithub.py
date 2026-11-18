@@ -2,7 +2,9 @@
 
 It reads branch heads from a local bare repository (the same one Loopn pushes
 to), so a pull request's head SHA is whatever was really pushed. It can drop a
-response after applying the effect, to exercise recovery from a lost reply.
+response after applying the effect, to exercise recovery from a lost reply, and
+it can fail any request the way a bad gateway or a dropped connection does,
+before or after the request took effect (`faults`, `flaky`).
 """
 from __future__ import annotations
 
@@ -22,6 +24,20 @@ class _Server(ThreadingHTTPServer):
             super().handle_error(request, client_address)
 
 
+# How a request can fail. "before": the request had no effect. "after": it took effect and the client was not told.
+FAULTS = ("502 before", "drop before", "502 after", "drop after")
+
+
+def flaky(rng, writes=0.3, reads=0.05):
+    """A `faults` function for FakeGitHub: a read fails with probability `reads`, a write with probability
+    `writes`, in one of the four ways above drawn evenly. `rng` is a random.Random."""
+    def faults(method, path):
+        if rng.random() < (reads if method == "GET" else writes):
+            return rng.choice(FAULTS)
+        return None
+    return faults
+
+
 class FakeGitHub:
     def __init__(self, remote):
         self.remote = str(remote)
@@ -29,6 +45,8 @@ class FakeGitHub:
         self.checks = {}           # sha -> {name: {"status", "conclusion"}}
         self.requests = []         # (method, path)
         self.lose_response = set() # {"POST pulls"} or {"PUT merge"}: apply the effect once, then drop the reply
+        self.faults = None         # (method, path) -> None or one of FAULTS: fail that request in that way
+        self.faulted = []          # (method, path, fault) of every request failed that way
         self.refuse_merge = False  # answer merge requests with 405, as branch protection would
         self.merges = 0            # merges performed through the API
         self.require_token = None  # when set, a request without this bearer token is answered with 401
@@ -54,11 +72,21 @@ class FakeGitHub:
                 length = int(self.headers.get("Content-Length") or 0)
                 body = json.loads(self.rfile.read(length) or b"null") if length else None
                 with fake._lock:
-                    fake.requests.append((method, self.path))
-                    if fake.require_token and self.headers.get("Authorization") != "Bearer " + fake.require_token:
-                        code, value, drop = 401, {"message": "Bad credentials"}, False
+                    fault = fake.faults(method, self.path) if fake.faults else None
+                    if fault:
+                        fake.faulted.append((method, self.path, fault))
+                    if fault and fault.endswith("before"):     # not a request that was served: nothing is recorded
+                        code, value, drop = 502, {"message": "Bad Gateway"}, fault.startswith("drop")
                     else:
-                        code, value, drop = fake._route(method, self.path, body)
+                        fake.requests.append((method, self.path))
+                        if fake.require_token and self.headers.get("Authorization") != "Bearer " + fake.require_token:
+                            code, value, drop = 401, {"message": "Bad credentials"}, False
+                        else:
+                            code, value, drop = fake._route(method, self.path, body)
+                        if fault == "502 after":
+                            code, value = 502, {"message": "Bad Gateway"}
+                        elif fault == "drop after":
+                            drop = True
                 if drop:
                     self.close_connection = True
                     self.connection.close()

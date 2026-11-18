@@ -8,17 +8,21 @@ are after an out-of-memory kill. A new controller starts after every kill, as a 
 start one. Whatever the kills were, a goal of three tasks, two of them at once, must end DONE with
 one branch, one pull request and one merge per task, and nothing left on disk.
 
-Two more kinds of goal send a task back. In one, CI fails on the first pull request of a task: it is
-closed, and the task's second attempt is merged. In the other, two tasks add a function to the same
-file: the one merged second no longer fits, is given back without using up an attempt, and is done
-again alone on the new branch.
+Three more kinds of goal send a task back or make GitHub unreliable. In one, CI fails on the first pull
+request of a task: it is closed, and the task's second attempt is merged. In another, two tasks add a
+function to the same file: the one merged second no longer fits, is given back without using up an
+attempt, and is done again alone on the new branch. In the third, CI fails as in the first, and GitHub
+fails too: a request gets a 502 or no answer at all, before or after it took effect. The controller
+stops on the first such error, as `loopn run --once` does, and a new one starts, so creating, merging
+and closing a pull request each have to be found out again from what GitHub holds.
 
 The timing is real, so two runs do not die at the same places. LOOPN_SOAK_TRIALS (default 2) sets
 how many goals of each kind are run, LOOPN_SOAK_SEED (default 1) the seed of the delays,
 LOOPN_SOAK_PARALLEL (default 2) how many tasks the controller runs at once. A goal that ends with
 fewer than MIN_KILLS kills, or without the task having been sent back, is checked like the others
-but not counted, and another is run, because it proves little. A failure prints the kill log: when
-each kill came, and which stage each running attempt was in.
+but not counted, and another is run, because it proves little (with failing requests: at least one write
+that failed). A failure prints the kill log: when each kill came, and which stage each running
+attempt was in.
 """
 import collections
 import json
@@ -32,6 +36,7 @@ import tempfile
 import time
 import unittest
 
+from loopn.fakegithub import flaky
 from loopn.store import CONFLICT
 from support import CALC, CliCase, REPO_ROOT, git, manifest
 
@@ -44,6 +49,10 @@ KILLS = 10                    # kills per goal; after that the controller is lef
 MIN_KILLS = 3                 # a goal with fewer kills is not counted
 SHORTEST, LONGEST = 0.03, 1.5  # seconds before a kill, drawn evenly on a log scale
 ROUND_LIMIT = 120             # seconds one controller may take when it is not killed
+# How a controller ends when a request that the fake made to fail stopped it: a 502, or no answer at all. Any other
+# status (a 422 for a second pull request, a 405 for a second merge) is Loopn's doing, not the fake's.
+GITHUB_ERRORS = ("loopn.github.GitHubError: GitHub request failed (502)",
+                 "loopn.github.GitHubError: GitHub request failed (network)")
 
 Attempt = collections.namedtuple("Attempt", "task state stage n pr branch commit merge detail exclusive")
 
@@ -81,9 +90,14 @@ class RandomKills(CliCase):
     broken = None               # the task whose first pull request fails CI, if any
     shared = ()                 # the tasks that add to src/calc.py
     sent_back = 0               # tasks a goal must have sent back to count
+    faults = None               # (write rate, read rate): the share of GitHub requests that fail, if any
+    rounds = 150                # controllers one goal may start
 
-    landed = collections.Counter()      # the stage of every running attempt at every kill, over all goals
-    unconfirmed = collections.Counter()  # the external effects recorded as intended but not yet confirmed at a kill
+    @classmethod
+    def setUpClass(cls):
+        cls.landed = collections.Counter()       # the stage of every running attempt at every kill, over all goals
+        cls.unconfirmed = collections.Counter()  # the external effects recorded as intended but not yet confirmed at a kill
+        cls.injected = collections.Counter()     # the GitHub requests that were made to fail, by method and way
 
     def setUp(self):
         super().setUp()
@@ -119,8 +133,10 @@ class RandomKills(CliCase):
 
     def play(self, rng, log):
         """Run the goal to the end, killing the controller at random instants. Returns the number of kills."""
+        if self.faults:
+            self.fake.faults = flaky(random.Random(rng.getrandbits(32)), *self.faults)
         kills = 0
-        for number in range(150):
+        for number in range(self.rounds):
             if self.query("SELECT state FROM goals")[0][0] == "DONE":
                 return kills
             delay = math.exp(rng.uniform(math.log(SHORTEST), math.log(LONGEST))) if kills < KILLS else ROUND_LIMIT
@@ -141,6 +157,11 @@ class RandomKills(CliCase):
             out.seek(0)
             text = out.read().strip()
             out.close()
+            if process.returncode and self.faults and text.splitlines()[-1].startswith(GITHUB_ERRORS):
+                log.append("%d: stopped after %.2fs by GitHub: %s" % (number, time.monotonic() - started,
+                                                                      text.splitlines()[-1][:90]))
+                self.expire_lease()        # a thread of it may have been partway through an attempt
+                continue
             self.assertEqual(process.returncode, 0, text)
             log.append("%d: finished after %.2fs: %s" % (number, time.monotonic() - started, text.splitlines()[-1:]))
             self.pass_ci()
@@ -227,14 +248,20 @@ class RandomKills(CliCase):
                 self.tearDown()
                 self.setUp()
             kills, sent_back = self.goal(SEED + number, [])
+            writes = sum(1 for method, _, _ in self.fake.faulted if method != "GET")
+            self.injected.update((method, way) for method, _, way in self.fake.faulted)
             total += kills
-            counted += kills >= MIN_KILLS and sent_back >= self.sent_back
-        self.assertEqual(counted, TRIALS, "the controller was seldom killed, or no task was sent back: this proves little")
+            counted += kills >= MIN_KILLS and sent_back >= self.sent_back and writes >= bool(self.faults)
+        self.assertEqual(counted, TRIALS, "the controller was seldom killed, no task was sent back, or no write failed: "
+                                          "this proves little")
         if "LOOPN_SOAK_TRIALS" in os.environ:
             sys.stderr.write("\n%s: %d goals, %d kills\n  attempts running at a kill, by stage: %s\n"
                              "  effects recorded but not confirmed at a kill: %s\n"
                              % (type(self).__name__, counted, total, dict(sorted(self.landed.items())),
                                 dict(sorted(self.unconfirmed.items()))))
+            if self.faults:
+                sys.stderr.write("  requests made to fail, by method and way: %s\n"
+                                 % dict(sorted(self.injected.items())))
 
 
 class RandomKillsWithFailedCI(RandomKills):
@@ -244,8 +271,6 @@ class RandomKillsWithFailedCI(RandomKills):
     sent_back = 1
     script = {**RandomKills.script, "bravo": [{"files": {"src/bravo.py": source("bravo")}},
                                               {"files": {"src/bravo.py": source("bravo") + "# second try\n"}}]}
-    landed = collections.Counter()
-    unconfirmed = collections.Counter()
 
     def assert_sent_back(self, tries):
         self.assertEqual({name: len(attempts) for name, attempts in tries.items()},
@@ -267,8 +292,6 @@ class RandomKillsWithConflict(RandomKills):
     script = {**RandomKills.script, "alpha": [{"append": {"src/calc.py": appended("alpha")}}],
               "bravo": [{"append": {"src/calc.py": appended("bravo")}}]}
     hidden = {**RandomKills.hidden, "alpha": written("alpha", "calc"), "bravo": written("bravo", "calc")}
-    landed = collections.Counter()
-    unconfirmed = collections.Counter()
 
     def setUp(self):
         if PARALLEL < 2:
@@ -286,6 +309,17 @@ class RandomKillsWithConflict(RandomKills):
             self.assertTrue(first.detail.startswith(CONFLICT), first.detail)
             self.assertIn("src/calc.py", first.detail)
             self.assertEqual((second.n, second.exclusive), (1, 1), name)    # not charged, so it is the first, and alone
+
+
+class RandomKillsWithFlakyGitHub(RandomKillsWithFailedCI):
+    """The goal where CI fails once, with GitHub failing too.
+
+    Three in ten writes and one in twenty reads fail, in one of four ways: a 502 or no answer, before the
+    request took effect or after. Creating a pull request, merging it and closing it are each sent once, so
+    after an answer that never came the controller has to look at what GitHub holds and carry on from there.
+    """
+    faults = (0.3, 0.05)
+    rounds = 300
 
 
 if __name__ == "__main__":
