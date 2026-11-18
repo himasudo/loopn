@@ -51,7 +51,7 @@ class FakeGitHub:
         self.limits = None         # (method, path) -> None or (status, headers, message): refuse that request for a
                                    # rate limit, as GitHub does, before it has any effect
         self.limited = []          # (method, path) of every request refused that way
-        self.refuse_merge = False  # answer merge requests with 405, as branch protection would
+        self.refuse_merge = False  # answer merge requests with 405, as branch protection would; a string is the reason given
         self.merges = 0            # merges performed through the API
         self.require_token = None  # when set, a request without this bearer token is answered with 401
         self.hidden_repositories = set()   # "owner/name" answered with 404, as for a repository the token cannot see
@@ -229,7 +229,8 @@ class FakeGitHub:
             if pull is None:
                 return 404, {"message": "Not Found"}, False
             if self.refuse_merge or pull["state"] != "open":
-                return 405, {"message": "Pull Request is not mergeable"}, False
+                reason = self.refuse_merge if isinstance(self.refuse_merge, str) else "Pull Request is not mergeable"
+                return 405, {"message": reason, "documentation_url": "https://docs.github.com/rest"}, False
             if body.get("sha") != pull["head_sha"]:
                 return 409, {"message": "Head branch was modified. Review and try the merge again."}, False
             self._merge(pull)

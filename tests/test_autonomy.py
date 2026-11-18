@@ -1,4 +1,5 @@
 """Autonomous mode: a goal goes in, merged pull requests come out, and the owner is asked only at the limits."""
+import json
 import unittest
 
 from loopn.github import GitHubError
@@ -12,6 +13,15 @@ GOAL = "add multiplication and a doubling helper"
 TWO_TASKS = manifest([("mul", []), ("double", ["mul"])], max_attempts=2)
 SCRIPT = {"mul": [{"files": {"src/calc.py": MUL}}],
           "double": [{"files": {"src/double.py": "from calc import mul\n\n\ndef double(a):\n    return mul(a, 2)\n"}}]}
+
+
+class RefusingMerge:
+    """Stands in for the client's merge call: GitHub answers with this status and text."""
+    def __init__(self, status, text):
+        self.status, self.text = status, text
+
+    def merge_pr(self, *args, **kwargs):
+        raise GitHubError(self.status, self.text)
 
 
 class Autonomous(PipelineCase):
@@ -211,8 +221,42 @@ class MergeSafety(PipelineCase):
         self.fake.refuse_merge = True
         self.assertEqual(pipeline.run(), IDLE)
         self.assertEqual(self.task()["state"], "BLOCKED")
-        self.assertIn("refused the merge (405)", self.task()["reason"])
+        self.assertEqual(self.task()["reason"], "GitHub refused the merge (405): Pull Request is not mergeable")
         self.assertEqual(self.goal()["state"], "BLOCKED")
+
+    def test_the_owner_is_told_why_github_refused_the_merge(self):
+        pipeline = self.published()
+        self.fake.refuse_merge = "At least 1 approving review is required by reviewers with write access."
+        self.assertEqual(pipeline.run(), IDLE)
+        self.assertEqual(self.task()["reason"], "GitHub refused the merge (405): "
+                         "At least 1 approving review is required by reviewers with write access.")
+        self.assertEqual(self.fake.merges, 0)
+        self.assertEqual(self.fake.pulls[1]["state"], "open")      # left for the owner
+
+    def test_every_refusal_that_blocks_says_what_github_said(self):
+        for status, text, expected in (
+                (405, json.dumps({"message": "Required status check \"tests\" is expected."}),
+                 "GitHub refused the merge (405): Required status check \"tests\" is expected."),
+                (409, json.dumps({"message": "Base branch was modified. Review and try the merge again."}),
+                 "GitHub refused the merge (409): Base branch was modified. Review and try the merge again."),
+                (422, json.dumps({"message": "Merge method squash is not allowed."}),
+                 "GitHub refused the merge (422): Merge method squash is not allowed."),
+                (405, "", "GitHub refused the merge (405)"),
+                (409, "   ", "GitHub refused the merge (409)")):
+            with self.subTest(status=status, text=text):
+                self.tearDown()
+                self.setUp()
+                pipeline = self.published()
+                pipeline.merge_github = RefusingMerge(status, text)
+                self.assertEqual(pipeline.run(), IDLE)
+                self.assertEqual((self.task()["state"], self.task()["reason"]), ("BLOCKED", expected))
+
+    def test_a_failure_that_is_not_a_refusal_does_not_block_the_task(self):
+        pipeline = self.published()
+        pipeline.merge_github = RefusingMerge(500, json.dumps({"message": "Server Error"}))
+        with self.assertRaises(GitHubError):
+            pipeline.run()
+        self.assertEqual(self.task()["state"], "ACTIVE")
 
     def test_commit_pushed_to_the_branch_after_verification_is_never_merged(self):
         pipeline = self.published()

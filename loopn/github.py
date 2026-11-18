@@ -5,6 +5,7 @@ import http.client
 import ipaddress
 import json
 import math
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -16,11 +17,28 @@ import urllib.request
 RATE_LIMIT_WAIT = 60
 RATE_LIMIT_CAP = 3600
 
+# The first "message" in the text of a JSON answer, which is where GitHub says why it refused. A regular expression
+# and not a parser, because the text kept of an error may have been cut short in the middle of the object.
+_MESSAGE = re.compile(r'"message"\s*:\s*("(?:[^"\\]|\\.)*")')
+
 
 class GitHubError(RuntimeError):
     def __init__(self, status, message=""):
         super().__init__("GitHub request failed (%s) %s" % (status, message))
         self.status = status
+        self.message = message
+
+    def said(self):
+        """GitHub's own words for the refusal, on one line: the `message` of its JSON answer when it can be read,
+        else the text as it came. Empty when GitHub said nothing."""
+        text = self.message if isinstance(self.message, str) else ""
+        found = _MESSAGE.search(text)
+        if found:
+            try:
+                text = json.loads(found.group(1))
+            except ValueError:
+                pass
+        return " ".join(text.split())
 
 
 class RateLimited(GitHubError):

@@ -300,6 +300,90 @@ class RateLimitsOverHttp(unittest.TestCase):
         self.assertEqual(caught.exception.status, 403)
 
 
+class WhatGitHubSaid(unittest.TestCase):
+    """The reason GitHub gives for a refusal, read from the text kept of its answer."""
+
+    def said(self, text, status=405):
+        return GitHubError(status, text).said()
+
+    def test_the_message_of_a_json_answer(self):
+        body = json.dumps({"message": "Pull Request is not mergeable", "documentation_url": "https://docs.github.com/rest",
+                           "status": "405"})
+        self.assertEqual(self.said(body), "Pull Request is not mergeable")
+
+    def test_quotes_and_line_breaks_are_read_as_json_reads_them(self):
+        body = json.dumps({"message": 'Required status check "tests (3.11)" is expected.\nSee   the rules.'})
+        self.assertEqual(self.said(body), 'Required status check "tests (3.11)" is expected. See the rules.')
+
+    def test_an_answer_cut_short_after_the_message_still_gives_it(self):
+        body = json.dumps({"message": "At least 1 approving review is required.",
+                           "documentation_url": "https://docs.github.com/articles/about-protected-branches"})
+        self.assertEqual(self.said(body[:body.index("documentation_url") + 6]), "At least 1 approving review is required.")
+
+    def test_an_answer_cut_inside_the_message_gives_what_there_is(self):
+        text = '{"message": "At least 1 appro'
+        self.assertEqual(self.said(text), text)
+
+    def test_the_first_message_is_the_one_that_counts(self):
+        body = json.dumps({"message": "Validation Failed", "errors": [{"message": "No commits between main and work"}]})
+        self.assertEqual(self.said(body), "Validation Failed")
+
+    def test_an_escape_json_does_not_know_is_shown_as_sent_and_not_lost(self):
+        text = '{"message": "bad \\q escape"}'
+        self.assertEqual(self.said(text), text)
+
+    def test_text_that_is_not_json_is_given_as_it_came_on_one_line(self):
+        self.assertEqual(self.said("Not  Found\n"), "Not Found")
+
+    def test_nothing_is_said_when_nothing_was_kept(self):
+        self.assertEqual(GitHubError(405).said(), "")
+        self.assertEqual(GitHubError(405, None).said(), "")
+        self.assertEqual(self.said("   "), "")
+
+    def test_the_text_of_the_error_is_unchanged(self):
+        self.assertEqual(str(GitHubError(405, "why")), "GitHub request failed (405) why")
+
+
+class ARefusedMerge(unittest.TestCase):
+    """What the client keeps of a refused merge, from a server and from a 200 that says nothing was merged."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="loopn-merge-")
+        self.addCleanup(temp.cleanup)
+        remote = make_remote(temp.name)
+        git(temp.name, "--git-dir", str(remote), "update-ref", "refs/heads/work", "refs/heads/main")
+        self.fake = FakeGitHub(remote)
+        self.addCleanup(self.fake.close)
+        self.github = GitHub(self.fake.url, retry_delay=0)
+
+    def merge(self):
+        pull = self.github.create_pr("acme/calc", base="main", branch="work", title="t", body="b")
+        return self.github.merge_pr("acme/calc", pull["number"], sha=pull["head_sha"], method="squash")
+
+    def test_the_reason_the_server_gave_is_what_the_error_says(self):
+        self.fake.refuse_merge = 'Required status check "tests (3.11)" is expected.'
+        with self.assertRaises(GitHubError) as caught:
+            self.merge()
+        self.assertEqual(caught.exception.status, 405)
+        self.assertEqual(caught.exception.said(), 'Required status check "tests (3.11)" is expected.')
+
+    def test_a_refusal_with_no_reason_of_its_own_still_says_why_in_the_fakes_words(self):
+        self.fake.refuse_merge = True
+        with self.assertRaises(GitHubError) as caught:
+            self.merge()
+        self.assertEqual(caught.exception.said(), "Pull Request is not mergeable")
+
+    def test_a_merge_answered_with_merged_false_gives_the_message_that_came_with_it(self):
+        for answer, expected in (({"merged": False, "message": "Pull Request is not mergeable"}, "Pull Request is not mergeable"),
+                                 ({"merged": False}, "not merged")):
+            with self.subTest(answer=answer):
+                github = GitHub("http://127.0.0.1:1", retry_delay=0)
+                github.opener = Opener(answer)
+                with self.assertRaises(GitHubError) as caught:
+                    github.merge_pr("acme/calc", 1, sha="a" * 40, method="squash")
+                self.assertEqual((caught.exception.status, caught.exception.said()), (405, expected))
+
+
 class Address(unittest.TestCase):
     """The token goes in the Authorization header, so it only goes over https, or to this machine."""
 

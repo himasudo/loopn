@@ -561,7 +561,10 @@ class Pipeline:
                                                    method=ctx["policy"]["autonomy"]["merge_method"])
         except GitHubError as exc:
             if exc.status in (405, 409, 422):
-                raise Conflict("GitHub refused the merge (%s)" % exc.status) from None
+                # GitHub's reason is what the owner needs: a required review, a check that branch protection
+                # expects and `required_checks` does not list, a merge method the repository does not allow.
+                said = exc.said()
+                raise Conflict("GitHub refused the merge (%s)%s" % (exc.status, ": " + said if said else "")) from None
             raise
         crash_point("merge.after_merge")
         self.store.confirm(operation["id"], merge_sha)
