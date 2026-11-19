@@ -98,6 +98,14 @@ every run ended as it should
 
 </details>
 
+`--keep` leaves each run's database behind, and `loopn serve` can show it (`LOOPN_HOME` set to the run's `home` directory). The six segments under a task are the stages an attempt passes: claimed, workspace, frozen, verified, published, CI green. A red one is where the last attempt stopped. Run 2 ends merged, run 3 blocked:
+
+![The status page for run 2: task mul merged as pull request #1 on attempt 2 of 3](docs/status-merged.png)
+
+![The status page for run 3: task mul blocked on attempt 3 of 3, with the reason "verification: protected path: tests/test_calc.py"](docs/status-blocked.png)
+
+The agent in both is the demo's script; no real agent ran. The page is described under Live view.
+
 ## How it fits together
 
 The controller is the only part that holds the GitHub token and the state, and it makes every decision. The agent works inside a sandbox on a plain copy of the code. Loopn reads back the files the agent left, builds the commit itself, checks it with commands the agent did not choose, and only then pushes, opens a pull request and merges. See Sandbox and How one task runs.
