@@ -36,6 +36,14 @@ class Cancelled(Conflict):
     """The owner cancelled the task while the attempt was running."""
 
 
+class ApprovalLost(Conflict):
+    """The plan's approval ran out, or the project's policy changed after it was given. The plan can be approved
+    again (`Store.reapprove`); `phase` and `hash` say which, for whoever tells the owner."""
+    def __init__(self, message, phase, hash):
+        super().__init__(message)
+        self.phase, self.hash = phase, hash
+
+
 class InvalidManifest(ValueError):
     pass
 
@@ -302,6 +310,9 @@ _TABLES = ("projects", "phases", "tasks", "approvals", "attempts", "operations",
            "agent_health", "events")
 GOAL_LIVE = ("QUEUED", "PLANNED", "NEEDS_OWNER", "RUNNING")
 AUTONOMY_PRINCIPAL = "loopn:autonomy"
+# Why the queued tasks of a plan were blocked when the project's policy changed. `Store.reapprove` queues them again.
+POLICY_CHANGED = "policy changed"
+APPROVAL_LIFETIME = 7 * 86400      # seconds a granted approval lets the plan's tasks run
 
 
 def _without_rate_limit_note(detail):
@@ -480,18 +491,30 @@ class Store:
         return ident
 
     def change_policy(self, project_id, policy):
-        """A policy change invalidates every approval made under the old policy."""
+        """Apply a new policy. A policy change invalidates every approval made under the old policy. A plan that was
+        approved is paused and its queued tasks are blocked, until the owner approves it again (`reapprove`). A plan
+        that is still waiting for its first approval has nothing to take back: it goes on waiting, under the new
+        policy, and a request for its approval made under the old one can no longer be decided. The same policy
+        changes nothing and returns None; otherwise the numbers of plans paused, tasks blocked and plans left
+        waiting."""
         policy = validate_policy(policy)
         with self.tx() as cursor:
-            cursor.execute("UPDATE projects SET policy=?,policy_hash=?,policy_version=policy_version+1 WHERE id=?",
-                           (encode(policy), fingerprint(policy), project_id))
-            if cursor.rowcount != 1:
+            row = cursor.execute("SELECT policy_hash FROM projects WHERE id=?", (project_id,)).fetchone()
+            if row is None:
                 raise Conflict("unknown project")
-            cursor.execute("UPDATE phases SET state='PAUSED',version=version+1 WHERE project_id=? AND state IN ('AWAITING_APPROVAL','APPROVED')",
-                           (project_id,))
-            cursor.execute("UPDATE tasks SET state='BLOCKED',reason='policy changed' WHERE state='QUEUED' AND phase_id IN (SELECT id FROM phases WHERE project_id=?)",
-                           (project_id,))
+            wanted = fingerprint(policy)
+            if row["policy_hash"] == wanted:
+                return None
+            cursor.execute("UPDATE projects SET policy=?,policy_hash=?,policy_version=policy_version+1 WHERE id=?",
+                           (encode(policy), wanted, project_id))
+            plans = cursor.execute("UPDATE phases SET state='PAUSED',version=version+1 WHERE project_id=? AND state='APPROVED'",
+                                   (project_id,)).rowcount
+            waiting = cursor.execute("UPDATE phases SET policy_hash=?,version=version+1 WHERE project_id=? AND state='AWAITING_APPROVAL'",
+                                     (wanted, project_id)).rowcount
+            tasks = cursor.execute("UPDATE tasks SET state='BLOCKED',reason=? WHERE state='QUEUED' AND phase_id IN (SELECT id FROM phases WHERE project_id=?)",
+                                   (POLICY_CHANGED, project_id)).rowcount
             self.event(cursor, "project", project_id, "policy_changed", {})
+            return {"plans": plans, "tasks": tasks, "waiting": waiting}
 
     def phase(self, project_id, revision, manifest):
         validate_manifest(manifest)
@@ -574,7 +597,7 @@ class Store:
         cursor.execute("UPDATE approvals SET state=?, decided=? WHERE nonce=?",
                        (intended, self.clock(), nonce))
         cursor.execute("UPDATE phases SET state=?,version=version+1,authorized_until=? WHERE id=?",
-                       ("APPROVED" if grant else "REJECTED", self.clock() + 7 * 86400 if grant else None, phase["id"]))
+                       ("APPROVED" if grant else "REJECTED", self.clock() + APPROVAL_LIFETIME if grant else None, phase["id"]))
         if grant:
             for task in json.loads(phase["manifest"])["tasks"]:
                 cursor.execute("INSERT INTO tasks(id,phase_id,local_id,kind,dependencies,acceptance,state) VALUES(?,?,?,?,?,?,?)",
@@ -693,6 +716,88 @@ class Store:
         if row["authorized_until"] is None or self.clock() >= row["authorized_until"]:
             return "the approval of its plan has run out"
         return None
+
+    def _approval_gone(self, db, phase):
+        """Why a plan that was approved once no longer lets its tasks run, in few words: its approval ran out, or the
+        project's policy changed after it was given. None when it still does, or was never approved."""
+        if phase["authorized_until"] is None or phase["state"] not in ("APPROVED", "PAUSED"):
+            return None
+        current = db.execute("SELECT policy_hash FROM projects WHERE id=?", (phase["project_id"],)).fetchone()["policy_hash"]
+        if phase["state"] == "PAUSED" or phase["policy_hash"] != current:
+            return "the project's policy changed"
+        if self.clock() >= phase["authorized_until"]:
+            return "the approval ran out"
+        return None
+
+    def _cannot_approve_again(self, db, phase):
+        """Why the plan cannot be approved again, in words; None when it can: it was approved once, its approval is
+        gone, no newer plan has taken its place, and a task of it is still to be run."""
+        if phase is None:
+            return "unknown phase"
+        if phase["authorized_until"] is None:
+            return "this plan was not approved before, so it is approved, not approved again"
+        newer = db.execute("SELECT MAX(revision) FROM phases WHERE project_id=?", (phase["project_id"],)).fetchone()[0]
+        if phase["state"] == "SUPERSEDED" or newer != phase["revision"]:
+            return "a newer plan has taken its place"
+        if phase["state"] not in ("APPROVED", "PAUSED"):
+            return "this plan is %s, not approved" % phase["state"].lower().replace("_", " ")
+        if self._approval_gone(db, phase) is None:
+            return "the approval of this plan is still in force"
+        if db.execute("SELECT 1 FROM tasks WHERE phase_id=? AND state IN ('QUEUED','BLOCKED','ACTIVE','STOPPING')",
+                      (phase["id"],)).fetchone() is None:
+            return "no task of this plan is left to run"
+        return None
+
+    def lost_approvals(self):
+        """The plans whose approval is gone and that can be approved again, as [{id, hash, why}]: the owner is told
+        which, and with what, in `loopn status`."""
+        found = []
+        for phase in self.db.execute("""SELECT * FROM phases WHERE authorized_until IS NOT NULL
+                AND state IN ('APPROVED','PAUSED') ORDER BY revision""").fetchall():
+            why = self._approval_gone(self.db, phase)
+            if why and self._cannot_approve_again(self.db, phase) is None:
+                found.append({"id": phase["id"], "hash": phase["hash"], "why": why})
+        return found
+
+    def reapprove(self, phase_id, principal):
+        """Approve a plan again after its approval was lost: it ran out, or the project's policy changed after it was
+        given. The same manifest, the same hash, is approved under the project's current policy, and that is recorded
+        as an approval of its own, granted at once in one transaction. The tasks that were blocked only because the
+        policy changed are queued again; any other blocked task is left for `retry`.
+
+        Returns what was done, for the caller to say: the plan, its hash, how long the approval lasts, which tasks were
+        queued again, which are still blocked and why, and the goal text if the plan's goal goes on.
+        """
+        if not isinstance(principal, str) or not principal.strip():
+            raise ValueError("invalid approval request")
+        with self.tx() as cursor:
+            phase = cursor.execute("SELECT * FROM phases WHERE id=?", (phase_id,)).fetchone()
+            why_not = self._cannot_approve_again(cursor, phase)
+            if why_not:
+                raise Conflict(why_not)
+            current = cursor.execute("SELECT policy_hash FROM projects WHERE id=?", (phase["project_id"],)).fetchone()["policy_hash"]
+            nonce, now = secrets.token_hex(16), self.clock()
+            until = now + APPROVAL_LIFETIME
+            cursor.execute("INSERT INTO approvals VALUES(?,?,?,?,?,?,?,?,?)",
+                           (nonce, phase_id, principal, phase["hash"], current, phase["version"], now, "GRANTED", now))
+            cursor.execute("UPDATE phases SET state='APPROVED',policy_hash=?,version=version+1,authorized_until=? WHERE id=?",
+                           (current, until, phase_id))
+            queued = [row["local_id"] for row in cursor.execute(
+                "SELECT local_id FROM tasks WHERE phase_id=? AND state='BLOCKED' AND reason=? ORDER BY rowid",
+                (phase_id, POLICY_CHANGED))]
+            cursor.execute("UPDATE tasks SET state='QUEUED',reason=NULL WHERE phase_id=? AND state='BLOCKED' AND reason=?",
+                           (phase_id, POLICY_CHANGED))
+            blocked = [(row["local_id"], row["reason"]) for row in cursor.execute(
+                "SELECT local_id, reason FROM tasks WHERE phase_id=? AND state='BLOCKED' ORDER BY rowid", (phase_id,))]
+            goal = cursor.execute("SELECT id, state, text FROM goals WHERE phase_id=?", (phase_id,)).fetchone()
+            goes_on = goal is not None and goal["state"] == "BLOCKED" and not blocked
+            if goes_on:
+                cursor.execute("UPDATE goals SET state='RUNNING',reason=NULL WHERE id=?", (goal["id"],))
+                self.event(cursor, "goal", goal["id"], "state", {"state": "RUNNING", "reason": None})
+            self.event(cursor, "approval", nonce, "granted", {"phase_id": phase_id, "again": True})
+            self.event(cursor, "phase", phase_id, "approved_again", {"policy_hash": current})
+            return {"phase": phase_id, "hash": phase["hash"], "until": until, "queued": queued, "blocked": blocked,
+                    "goal": goal["text"] if goes_on else None}
 
     def _repair(self, cursor, task_id):
         """True when the task's last attempt did not fit the branch it was meant for (see CONFLICT)."""
@@ -908,7 +1013,11 @@ class Store:
                 raise Conflict("task %s is %s, not blocked" % (task["local_id"], task["state"].lower()))
             why_not = self._not_authorized(cursor, task_id)
             if why_not:
-                raise Conflict("task %s cannot go on: %s" % (task["local_id"], why_not))
+                phase = cursor.execute("SELECT * FROM phases WHERE id=?", (task["phase_id"],)).fetchone()
+                message = "task %s cannot go on: %s" % (task["local_id"], why_not)
+                if self._approval_gone(cursor, phase) and self._cannot_approve_again(cursor, phase) is None:
+                    raise ApprovalLost(message, phase["id"], phase["hash"])
+                raise Conflict(message)
             last = cursor.execute("SELECT * FROM attempts WHERE task_id=? ORDER BY rowid DESC LIMIT 1", (task_id,)).fetchone()
             open_pr = None            # the attempt whose pull request is still there, if there is one
             if (last is not None and last["state"] == "FAILED" and last["pr_number"] is not None

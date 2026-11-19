@@ -376,7 +376,7 @@ Every stage change is one SQLite transaction, and a push, a pull request, a clos
 | Stage | What Loopn does |
 | --- | --- |
 | Plan | A planner turns the goal into a task manifest. Tasks can also be proposed by hand. |
-| Approve | The exact hash of the manifest is approved, by Loopn inside the autonomy limits or by the owner. A changed manifest or policy invalidates the approval. |
+| Approve | The exact hash of the manifest is approved, by Loopn inside the autonomy limits or by the owner. A changed manifest or policy invalidates the approval, and the owner approves the same plan again (see Approving a plan again). |
 | Claim | An attempt is held by a lease with a fence number; a repository has one at a time unless `parallel` says more (see Parallel tasks). A dead controller's lease expires, the next one takes over with a higher fence, and the old fence can no longer write. |
 | Tests | If the policy asks for acceptance tests and the task has none, a second agent writes them now. See Acceptance tests. |
 | Workspace | A plain export of the base commit. No `.git` directory. |
@@ -406,7 +406,24 @@ A blocked task stays blocked until the owner says otherwise. `loopn retry TASK` 
 
 `loopn retry mul --new-attempt` queues a new attempt in the first case too, for when the pull request is not what is wanted: the check fails for a real reason, or the reviewer's request is to be worked on. The old pull request stays open, and the command prints its number so the owner can close it.
 
-Only a blocked task can be retried; for any other state the command says what the state is and changes nothing. It is refused when the task's plan can no longer authorize work (a plan is approved for seven days, and a change to the project's policy ends the approval) and, for an attempt that goes on, while another task of the project is in its turn to merge. The goal the task blocked goes on, and the command names it. The command works while `loopn run` is running: the controller takes the task up on its next pass, and so does one started later. The change is one SQLite transaction, and a resumed attempt gets a new fence, so a controller that held it before can no longer write. `tests/test_retry.py`, `tests/test_store.py`.
+Only a blocked task can be retried; for any other state the command says what the state is and changes nothing. It is refused when the task's plan can no longer authorize work (a plan is approved for seven days, and a change to the project's policy ends the approval), and the refusal prints the `loopn approve` command that approves the plan again (see Approving a plan again). It is also refused, for an attempt that goes on, while another task of the project is in its turn to merge. The goal the task blocked goes on, and the command names it. The command works while `loopn run` is running: the controller takes the task up on its next pass, and so does one started later. The change is one SQLite transaction, and a resumed attempt gets a new fence, so a controller that held it before can no longer write. `tests/test_retry.py`, `tests/test_store.py`.
+
+## Approving a plan again
+
+An approval does not last for ever. A plan is approved for seven days, and a change to the project's policy ends every approval given under the old policy, because the owner approved the plan against the old rules. Until the plan is approved again, a queued task of it is not claimed, and an attempt of it whose lease ran out is not taken over: the attempt ends and its task is blocked with the reason `authorization lost`. A plan Loopn approved itself under the autonomy limits lapses the same way.
+
+`loopn status` lists such a plan with the reason and the command that fixes it:
+
+```
+plan  approved before, but the approval ran out: loopn approve <phase> <hash>
+plan  approved before, but the project's policy changed: loopn approve <phase> <hash>
+```
+
+`loopn approve <phase> <hash>` then approves the same manifest, the same hash, under the policy the project has now, for another seven days. The approval is recorded as one of its own (who gave it, the manifest hash, the policy hash) and is made in the same transaction as its effects: the tasks that were blocked only because the policy changed are queued again, and a goal they blocked goes on. A task blocked for another reason stays blocked, and the command names it and `loopn retry`. Loopn does not approve a plan again by itself, in `autonomous` mode either, so the owner decides again after the rules changed.
+
+The command refuses a plan that was never approved (that is approved the ordinary way), one whose approval is still in force, one a newer plan has taken the place of, one with no task left to run, and a hash that does not match the manifest. `--reject` is not a way to approve again.
+
+A policy is changed by editing `[policy]` in the configuration and running `loopn project add` again. The project runs with the policy it was registered with, so editing the file changes nothing by itself, and `loopn run` says so on stderr while the file's policy is not the one in use. `project add` prints the project's id, then either `already registered; the policy is the one in use` or what the change did to the plans and tasks. A plan that is still waiting for its first approval has nothing to take back: it goes on waiting under the new policy, a request for its approval made under the old policy can no longer be decided, and the autonomy limits of the new policy are what a goal's plan is checked against before Loopn approves it. `tests/test_reapprove.py`.
 
 ## Parallel tasks
 
@@ -590,6 +607,8 @@ The result is checked by the rules `loopn project add` applies, and the file is 
 - `required_checks` is what a merge waits for. Empty means a pull request is merged as soon as it is opened. A name that no workflow reports means every pull request waits for it until the CI timeout gives up (see How one task runs). `init` leaves out a job whose name it cannot tell from the file (an expression, a condition, a reusable workflow) and says why, because a guess would be wrong in that second way. A workflow that runs only for some paths keeps its checks in the list and is flagged, because a pull request that changes none of those paths never gets them. `loopn doctor` compares the names with what the base commit reports.
 
 The configuration is not a secret (the token is read from the environment), but its home directory, `.loopn/` next to it, holds the database and work directories, so it belongs in `.gitignore`.
+
+`loopn project add` can be run again after the file is edited: it applies a changed `[policy]` to the registered project, and the plans approved under the old one have to be approved again (see Approving a plan again).
 
 ## Check a machine first
 

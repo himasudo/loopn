@@ -25,7 +25,8 @@ from .gitio import Repo
 from .pipeline import MAX_PARALLEL, Pipeline
 from .planner import MockPlanner
 from .sandbox import BwrapRunner, PlainRunner, SandboxUnavailable
-from .store import RATE_LIMIT_NOTE, Conflict, Store, acceptance_settings, fingerprint
+from .store import (RATE_LIMIT_NOTE, ApprovalLost, Conflict, InvalidPolicy, Store, acceptance_settings, fingerprint,
+                    validate_policy)
 from .tester import MockTester
 
 
@@ -181,7 +182,39 @@ def _project_id(store, config):
 
 
 def cmd_project_add(store, config, args):
-    print(store.project(config["project"]["name"], config["project"]["repository"], config["policy"]))
+    """Register the project, or, when it is registered already, apply the [policy] of the configuration to it. The
+    project's id comes first either way."""
+    name, repository, policy = config["project"]["name"], config["project"]["repository"], config["policy"]
+    known = next((row for row in store.read("projects") if row["repository"] == repository), None)
+    if known is None:
+        print(store.project(name, repository, policy))
+        return
+    print(known["id"])
+    changed = store.change_policy(known["id"], policy)
+    if changed is None:
+        print("already registered; the policy is the one in use")
+        return
+    said = []
+    if changed["plans"]:
+        said.append("plans paused: %d, queued tasks blocked: %d. `loopn status` shows how to approve each plan again"
+                    % (changed["plans"], changed["tasks"]))
+    if changed["waiting"]:
+        said.append("plans waiting for approval: %d, still waiting, now under the new policy" % changed["waiting"])
+    print("policy changed; " + (". ".join(said) if said else "no plan was approved or waiting for approval"))
+
+
+def _policy_note(store, config):
+    """A line for when the [policy] of the configuration is not the policy the project runs with. The project runs
+    with the policy it was registered with, so editing the file changes nothing until `project add` applies it."""
+    known = next((row for row in store.read("projects") if row["repository"] == config["project"]["repository"]), None)
+    try:
+        wanted = fingerprint(validate_policy(config["policy"]))
+    except InvalidPolicy:
+        return None                       # said where the policy is used
+    if known is None or known["policy_hash"] == wanted:
+        return None
+    return ("warning: the [policy] in the configuration is not the policy this project runs with; `loopn project add` "
+            "applies it, and the plans approved under the old one are paused until they are approved again")
 
 
 def cmd_propose(store, config, args):
@@ -199,7 +232,25 @@ def cmd_approve(store, config, args):
     if phase["hash"] != args.hash:
         raise SystemExit("hash does not match the proposed manifest; nothing approved")
     user = getpass.getuser()
+    if phase["authorized_until"] is not None and phase["state"] in ("APPROVED", "PAUSED") and not args.reject:
+        _approved_again(phase, store.reapprove(args.phase, user))       # approved before, and the approval is gone
+        return
     print(store.decide(store.request_approval(args.phase, user), user, grant=not args.reject))
+
+
+def _approved_again(phase, done):
+    manifest = json.loads(phase["manifest"])
+    print("GRANTED")
+    print("tasks %s; may change %s; up to %d attempts each" % (
+        ", ".join(_plain(task["id"]) for task in manifest["tasks"]),
+        ", ".join(_plain(path) for path in manifest["scope"]["paths"]), manifest["limits"]["max_attempts"]))
+    print("approved again under the project's current policy, until %s UTC" % time.strftime("%Y-%m-%d %H:%M", time.gmtime(done["until"])))
+    for local_id in done["queued"]:
+        print("%s: queued again" % local_id)
+    for local_id, reason in done["blocked"]:
+        print("%s: still blocked (%s); `loopn retry %s` takes it up" % (local_id, _line(reason, 120) or "no reason recorded", local_id))
+    if done["goal"]:
+        print("goal: %s" % _line(done["goal"], 60))
 
 
 def _progress(store):
@@ -237,6 +288,9 @@ def _beat(path, owner, stop):
 
 
 def cmd_run(store, config, args):
+    note = _policy_note(store, config)
+    if note:
+        print(note, file=sys.stderr, flush=True)
     pipeline = build_pipeline(store, config, parallel=_parallel(config, args))
     stop = threading.Event()
     beat = threading.Thread(target=_beat, args=(store.path, pipeline.owner, stop), daemon=True)
@@ -349,6 +403,8 @@ def cmd_status(store, config, args):
     for phase in store.read("phases"):
         if phase["state"] == "AWAITING_APPROVAL":
             print("plan  awaiting your approval: loopn approve %s %s" % (phase["id"], phase["hash"]))
+    for lost in store.lost_approvals():
+        print("plan  approved before, but %s: loopn approve %s %s" % (lost["why"], lost["id"], lost["hash"]))
     attempts = {}
     for row in store.read("attempts"):
         attempts.setdefault(row["task_id"], []).append(row)
@@ -652,7 +708,10 @@ def cmd_retry(store, config, args):
     if not tasks:
         raise SystemExit("no task with that id")
     blocked = [task for task in tasks if task["state"] == "BLOCKED"]
-    done = store.retry((blocked or tasks)[-1]["id"], new_attempt=args.new_attempt)     # the newest, if several have the id
+    try:
+        done = store.retry((blocked or tasks)[-1]["id"], new_attempt=args.new_attempt)     # the newest, if several have the id
+    except ApprovalLost as exc:
+        raise SystemExit("error: %s.\nApprove the plan again: loopn approve %s %s" % (exc, exc.phase, exc.hash)) from None
     if done["how"] == "resumed":
         print("%s: attempt %d of %d goes on from %s (pull request #%s)" % (args.task, done["n"], done["of"], done["stage"], done["pr"]))
     else:
