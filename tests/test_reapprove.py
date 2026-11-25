@@ -218,6 +218,17 @@ class AfterThePolicyChanged(Plans):
         self.assertEqual(self.run_with_ci(pipeline), IDLE)
         self.assertEqual((self.task()["state"], self.fake.merges), ("COMPLETED", 1))
 
+    def test_a_policy_stored_without_a_later_setting_is_the_same_policy(self):
+        self.approve()
+        old = {key: value for key, value in self.store.read("projects")[0]["policy"].items() if key != "acceptance"} \
+            if isinstance(self.store.read("projects")[0]["policy"], dict) else json.loads(self.store.read("projects")[0]["policy"])
+        old.pop("acceptance", None)
+        with self.store.tx() as cursor:                   # a project registered before the setting existed
+            cursor.execute("UPDATE projects SET policy=?,policy_hash=?", (json.dumps(old, sort_keys=True), "0" * 64))
+        before = (self.phase(), self.task())
+        self.assertIsNone(self.store.change_policy(self.project, self.policy))
+        self.assertEqual((self.phase(), self.task()), before)
+
     def test_the_same_policy_changes_nothing(self):
         self.approve()
         before = (self.phase(), self.task(), self.policy_hash(), len(self.store.read("events")))

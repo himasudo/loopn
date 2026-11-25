@@ -60,6 +60,15 @@ def fingerprint(obj):
     return hashlib.sha256(encode(obj).encode("utf-8")).hexdigest()
 
 
+def same_policy(stored, policy):
+    """Whether a policy stored as text is the policy given, once both have their defaults. A project registered
+    before a setting existed stores a policy without it; that is not a change to the policy."""
+    try:
+        return fingerprint(validate_policy(json.loads(stored))) == fingerprint(validate_policy(policy))
+    except (InvalidPolicy, ValueError):
+        return False
+
+
 def validate_manifest(manifest):
     """Reject unknown fields, invalid dependencies, cycles and unbounded jobs."""
     if not isinstance(manifest, dict) or set(manifest) != {"tasks", "scope", "limits"}:
@@ -499,11 +508,11 @@ class Store:
         waiting."""
         policy = validate_policy(policy)
         with self.tx() as cursor:
-            row = cursor.execute("SELECT policy_hash FROM projects WHERE id=?", (project_id,)).fetchone()
+            row = cursor.execute("SELECT policy,policy_hash FROM projects WHERE id=?", (project_id,)).fetchone()
             if row is None:
                 raise Conflict("unknown project")
             wanted = fingerprint(policy)
-            if row["policy_hash"] == wanted:
+            if row["policy_hash"] == wanted or same_policy(row["policy"], policy):
                 return None
             cursor.execute("UPDATE projects SET policy=?,policy_hash=?,policy_version=policy_version+1 WHERE id=?",
                            (encode(policy), wanted, project_id))
