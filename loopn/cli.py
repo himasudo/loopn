@@ -25,7 +25,7 @@ from .gitio import Repo
 from .pipeline import MAX_PARALLEL, Pipeline
 from .planner import MockPlanner
 from .sandbox import BwrapRunner, PlainRunner, SandboxUnavailable
-from .store import (RATE_LIMIT_NOTE, ApprovalLost, Conflict, InvalidPolicy, Store, acceptance_settings, fingerprint,
+from .store import (RATE_LIMIT_NOTE, ApprovalLost, Conflict, InvalidPolicy, Store, acceptance_settings, fingerprint, same_policy,
                     validate_policy)
 from .tester import MockTester
 
@@ -211,7 +211,7 @@ def _policy_note(store, config):
         wanted = fingerprint(validate_policy(config["policy"]))
     except InvalidPolicy:
         return None                       # said where the policy is used
-    if known is None or known["policy_hash"] == wanted:
+    if known is None or known["policy_hash"] == wanted or same_policy(known["policy"], config["policy"]):
         return None
     return ("warning: the [policy] in the configuration is not the policy this project runs with; `loopn project add` "
             "applies it, and the plans approved under the old one are paused until they are approved again")
@@ -266,10 +266,12 @@ def _progress(store):
 
 
 def _pending(store):
-    """(work is left, some of it is waiting on GitHub or on an agent)."""
+    """(work is left, some of it is waiting on GitHub, on an agent, or on a lease). An attempt still running after the
+    run has settled is held by a lease that has not run out; it is taken over then, so the answer is "waiting",
+    never "idle"."""
     attempts = [a for a in store.read("attempts") if a["state"] == "RUNNING"]
     goals = [g for g in store.read("goals") if g["state"] in ("QUEUED", "PLANNED", "RUNNING")]
-    waiting = any(a["stage"] in ("PUBLISHED", "CI_GREEN") or (a["detail"] or "").startswith("waiting") for a in attempts)
+    waiting = bool(attempts)
     return bool(attempts or goals), waiting or (bool(store.agents_down()) and any(g["state"] == "QUEUED" for g in goals))
 
 

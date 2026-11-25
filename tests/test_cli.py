@@ -29,6 +29,14 @@ class CommandLine(CliCase):
         self.assertEqual(self.loopn("run", "--once").stdout.strip(), "idle")
         self.assertIn("COMPLETED", self.loopn("status").stdout)
 
+    def test_an_attempt_held_by_a_lease_is_waiting_not_idle(self):
+        """Another run's attempt, its lease not yet out: this run cannot take it, but the work is not done."""
+        self.approve()
+        self.assertEqual(self.loopn("run", "--once").stdout.strip(), "waiting")
+        with sqlite3.connect(self.home / "loopn.sqlite") as db:
+            db.execute("UPDATE attempts SET stage='VERIFIED',lease_until=?", (time.time() + 3600,))
+        self.assertEqual(self.loopn("run", "--once").stdout.strip(), "waiting")
+
     def test_approval_needs_the_exact_manifest_hash(self):
         self.assertEqual(self.loopn("project", "add").returncode, 0)
         phase = self.loopn("propose", str(self.root / "manifest.json")).stdout.split()[1]
