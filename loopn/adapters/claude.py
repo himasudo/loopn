@@ -78,13 +78,14 @@ def classify(code, output):
     result = parse_result(output)
     if code == 0 and result is not None and not result.get("is_error"):
         return Result(OK, str(result.get("result") or "")[:500])
-    text = (str(result.get("result") or result.get("subtype") or "") if result else "") + "\n" + output[-2000:]
+    said = str(result.get("result") or result.get("subtype") or "").strip() if result else ""
+    text = said + "\n" + output[-2000:]          # what is searched; what is reported is `said`, not the raw output
     if _QUOTA.search(text):
-        return Result(QUOTA_EXHAUSTED, text.strip()[:300])
+        return Result(QUOTA_EXHAUSTED, (said or text.strip())[:300])
     if _AUTH.search(text):
-        return Result(AUTH_EXPIRED, text.strip()[:300])
+        return Result(AUTH_EXPIRED, (said or text.strip())[:300])
     if result is not None:
-        return Result(FAILED, text.strip()[:300])
+        return Result(FAILED, (said or text.strip())[:300])
     return Result(CRASHED, "exit %s: %s" % (code, output.strip()[-300:]))
 
 

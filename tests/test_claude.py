@@ -128,6 +128,12 @@ class Classification(unittest.TestCase):
         self.assertEqual(classify(1, CLAUDE_NOT_LOGGED_IN).status, "auth_expired")
         self.assertEqual(classify(0, CLAUDE_NOT_LOGGED_IN).status, "auth_expired")      # even if the exit code were 0
 
+    def test_the_reason_is_the_cli_message_not_its_raw_output(self):
+        for code in (0, 1):
+            detail = classify(code, CLAUDE_NOT_LOGGED_IN).detail
+            self.assertNotIn("{", detail)
+            self.assertIn("login", detail.lower())
+
     def test_error_without_a_result_object(self):
         self.assertEqual(classify(1, "Error: 401 Unauthorized").status, "auth_expired")
         self.assertEqual(classify(1, "API Error: 429 rate limit").status, "quota_exhausted")
