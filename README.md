@@ -101,3 +101,9 @@ Experimental, single-controller software. Codex, parallel execution and several 
 ## Documentation
 
 [Technical reference](docs/technical-reference.md) — configuration, sandbox boundaries, architecture details, execution stages, recovery, evaluation, known limitations and CLI usage.
+
+## License
+
+Loopn is licensed under the [MIT License](LICENSE).
+
+Copyright © 2026 Himanshu Kandpal.
