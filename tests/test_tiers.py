@@ -19,6 +19,7 @@ import tomllib
 import unittest
 
 from loopn import Store
+from loopn.store import Conflict
 from loopn.adapters.base import AUTH_EXPIRED, QUOTA_EXHAUSTED, AdapterUnavailable
 from loopn.adapters.claude import ClaudeAdapter, check_effort
 from loopn.adapters.codex import CodexAdapter
@@ -168,6 +169,65 @@ class Pausing(PipelineCase):
         self.assertEqual([e["action"] for e in self.store.read("events") if e["entity"] == "controller"], ["paused", "resumed"])
 
 
+class GoalRetry(PipelineCase):
+    """A goal whose planner failed (a model the login cannot use, say) is planned again once the cause is fixed."""
+    autonomy = {"level": "autonomous", "paths": ["src/**"], "max_tasks": 3, "max_attempts": 2}
+
+    def setUp(self):
+        super().setUp()
+        self.plans = {}
+
+    def test_a_goal_the_planner_failed_on_is_planned_again(self):
+        goal = self.store.add_goal(self.project, "add multiplication")
+        pipeline = self.pipeline({})
+        pipeline.tick()
+        self.assertEqual(self.goal()["state"], "BLOCKED")
+        self.assertIn("planner did not produce a usable plan", self.goal()["reason"])
+        self.now[0] += 60
+        self.assertEqual(self.store.retry_goal(goal, "owner"), "add multiplication")
+        self.assertEqual((self.goal()["state"], self.goal()["reason"]), ("QUEUED", None))
+        retried = [e for e in self.store.read("events") if e["entity"] == "goal" and e["action"] == "retried"]
+        self.assertEqual(len(retried), 1)
+        self.plans["add multiplication"] = manifest()
+        pipeline.tick()                          # planned
+        pipeline.tick()                          # approved inside the limits
+        self.assertEqual(self.goal()["state"], "RUNNING")
+        self.assertEqual(self.planner.calls, ["add multiplication"] * 2)
+
+    def test_it_goes_to_the_back_of_the_queue_behind_the_goal_being_worked_on(self):
+        failed = self.store.add_goal(self.project, "something the planner cannot do")
+        pipeline = self.pipeline({})
+        pipeline.tick()
+        self.now[0] += 1
+        working = self.store.add_goal(self.project, "add multiplication")
+        self.plans["add multiplication"] = manifest()
+        pipeline.tick()
+        pipeline.tick()
+        self.assertEqual(self.goal("add multiplication")["state"], "RUNNING")
+        self.now[0] += 1
+        self.store.retry_goal(failed, "owner")
+        self.assertEqual([g["id"] for g in self.store.live_goals()], [working])
+
+    def test_a_rejected_plan_can_be_planned_again_and_an_approved_one_cannot(self):
+        rejected = self.store.add_goal(self.project, "rejected")
+        phase = self.store.plan_goal(rejected, manifest())
+        self.store.decide(self.store.request_approval(phase, "owner"), "owner", grant=False)
+        self.store.set_goal(rejected, "BLOCKED", "plan was rejected")
+        self.store.retry_goal(rejected, "owner")
+        self.assertEqual((self.goal("rejected")["state"], self.goal("rejected")["phase_id"]), ("QUEUED", None))
+        with self.assertRaisesRegex(Conflict, "not blocked"):
+            self.store.retry_goal(rejected, "owner")
+        approved = self.store.add_goal(self.project, "approved")
+        self.store.set_goal(rejected, "DONE")
+        phase = self.store.plan_goal(approved, manifest())
+        self.store.decide(self.store.request_approval(phase, "owner"), "owner", grant=True)
+        self.store.set_goal(approved, "BLOCKED", "task mul: verification failed")
+        with self.assertRaisesRegex(Conflict, "retry its blocked task"):
+            self.store.retry_goal(approved, "owner")
+        with self.assertRaisesRegex(Conflict, "unknown goal"):
+            self.store.retry_goal("0" * 32, "owner")
+
+
 class Effort(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="loopn-effort-")
@@ -279,7 +339,8 @@ class Configuration(unittest.TestCase):
     def test_init_tiered_writes_a_planner_and_a_worker_per_cli(self):
         findings = scaffold.Findings(Path("."), "o/x", "https://github.com/o/x.git", "origin", "main", "", ["true"], "",
                                      [".github/**"], ["ci"], "")
-        config = tomllib.loads(scaffold.render(scaffold.build(findings, agents=["codex", "claude"], tiered=True)))
+        config = tomllib.loads(scaffold.render(scaffold.build(findings, agents=["codex", "claude"], tiered=True,
+                                                              codex_offered=["gpt-6.1-sol", "gpt-6-astra", "gpt-6-luna"])))
         self.assertEqual(list(config["agents"]), ["codex-plan", "codex-work", "claude-plan", "claude-work"])
         self.assertEqual(config["planner"]["agents"], ["codex-plan", "claude-plan"])
         self.assertEqual(config["routing"]["order"], ["codex-work", "claude-work"])
@@ -288,6 +349,39 @@ class Configuration(unittest.TestCase):
         self.assertEqual(config["agents"]["codex-plan"]["effort"], "high")
         self.assertEqual(agent_account("claude-plan", config["agents"]["claude-plan"]),
                          agent_account("claude-work", config["agents"]["claude-work"]))
+
+    def test_codex_tiers_use_the_models_this_login_offers(self):
+        plus = ["gpt-reserve", "gpt-6-luna", "gpt-5.6-terra", "gpt-5.6-luna"]        # what a Plus login listed
+        self.assertEqual(scaffold.codex_tiers(plus), ({"effort": "high", "model": "gpt-5.6-terra"},
+                                                      {"effort": "medium", "model": "gpt-6-luna"}))
+        self.assertEqual(scaffold.codex_tiers(["gpt-6-astra", "gpt-6.1-sol"]),
+                         ({"effort": "high", "model": "gpt-6-astra"}, {"effort": "medium", "model": "gpt-6.1-sol"}))
+        self.assertEqual(scaffold.codex_tiers([]), ({"effort": "high"}, {"effort": "medium"}))     # the CLI's default
+
+    def test_doctor_warns_about_a_model_codex_does_not_list_for_the_login(self):
+        from loopn.adapters.codex import offered_models
+        from loopn.doctor import WARN, OK, check_agent
+        with tempfile.TemporaryDirectory() as home:
+            self.assertEqual(offered_models(home), [])
+            Path(home, "models_cache.json").write_text(json.dumps({"models": [{"slug": "gpt-6-luna"}, {"slug": "gpt-5.6-terra"}]}))
+            self.assertEqual(offered_models(home), ["gpt-6-luna", "gpt-5.6-terra"])
+
+            class Probed:
+                def __init__(self, model):
+                    self.adapter = CodexAdapter(PlainRunner(), binary=sys.executable, config_dir=home, model=model,
+                                                allow_unsandboxed=True)
+
+                def probe(self):
+                    return True, "codex-cli 1"
+
+                def model_warning(self):
+                    return self.adapter.model_warning()
+
+            status, _, detail = check_agent("codex-plan", Probed("gpt-6-astra"))
+            self.assertEqual(status, WARN)
+            self.assertIn("gpt-6-astra is not among those Codex lists for this login (gpt-6-luna, gpt-5.6-terra)", detail)
+            self.assertEqual(check_agent("codex-work", Probed("gpt-6-luna"))[0], OK)
+            self.assertEqual(check_agent("codex-work", Probed(None))[0], OK)
 
     def test_init_without_tiers_is_unchanged(self):
         findings = scaffold.Findings(Path("."), "o/x", "https://github.com/o/x.git", "origin", "main", "", ["true"], "",
@@ -308,6 +402,17 @@ class Commands(CliCase):
         self.assertEqual(self.loopn("resume").stdout.strip(), "resumed")
         self.assertEqual(self.loopn("run", "--once").stdout.strip(), "waiting")
         self.assertEqual(len(self.fake.pulls), 1)
+
+    def test_plan_a_blocked_goal_again_from_the_command_line(self):
+        self.loopn("project", "add")
+        self.assertIn("no goal is blocked", self.loopn("goal", "retry").stderr)
+        goal = self.loopn("goal", "add", "a goal").stdout.strip()
+        self.query_write("UPDATE goals SET state='BLOCKED', reason='planner did not produce a usable plan' WHERE id='%s'" % goal)
+        self.assertRegex(self.loopn("status").stdout, r"goal  BLOCKED\s+%s  a goal" % goal[:8])
+        result = self.loopn("goal", "retry", goal[:6])
+        self.assertEqual((result.returncode, result.stdout), (0, "goal %s is queued to be planned again: a goal\n" % goal[:8]))
+        self.assertIn("not blocked", self.loopn("goal", "retry", goal[:6]).stderr)
+        self.assertIn("no goal with that id", self.loopn("goal", "retry", "ffffffff").stderr)
 
     def test_clear_a_cooldown_from_the_command_line(self):
         self.loopn("project", "add")

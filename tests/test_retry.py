@@ -446,14 +446,14 @@ class RetryOfAGoalFromTheCommandLine(CliCase):
         self.fake.refuse_merge = REFUSAL
         self.assertEqual(self.loopn("run", "--once").stdout.strip(), "idle")
         self.assertRegex(self.loopn("status").stdout,
-                         r"goal  BLOCKED\s+add multiplication to the calculator  \[task mul: GitHub refused the merge \(405\)")
+                         r"goal  BLOCKED\s+[0-9a-f]{8}  add multiplication to the calculator  \[task mul: GitHub refused the merge \(405\)")
         self.fake.refuse_merge = False
         result = self.loopn("retry", "mul")
         self.assertEqual((result.returncode, result.stdout, result.stderr), (
             0, "mul: attempt 1 of 1 goes on from CI_GREEN (pull request #1)\ngoal: add multiplication to the calculator\n", ""))
-        self.assertRegex(self.loopn("status").stdout, r"goal  RUNNING\s+add multiplication to the calculator")
+        self.assertRegex(self.loopn("status").stdout, r"goal  RUNNING\s+[0-9a-f]{8}  add multiplication to the calculator")
         self.assertEqual(self.loopn("run", "--once").stdout.strip(), "idle")
-        self.assertRegex(self.loopn("status").stdout, r"goal  DONE\s+add multiplication to the calculator")
+        self.assertRegex(self.loopn("status").stdout, r"goal  DONE\s+[0-9a-f]{8}  add multiplication to the calculator")
         self.assertEqual((self.fake.merges, self.fake.created()), (1, 1))
 
 

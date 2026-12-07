@@ -28,6 +28,7 @@ export function describe(e: LoopnEvent, n: Names): { text: string; tone: Tone } 
   switch (`${e.entity}.${e.action}`) {
     case "goal.added": return { text: `Goal added: ${short(goal || "")}`, tone: "info" };
     case "goal.planned": return { text: `Plan written for “${short(goal || "a goal")}”`, tone: "info" };
+    case "goal.retried": return { text: `Goal sent back to the planner: ${short(goal || "")}`, tone: "info" };
     case "goal.state": {
       const state = String(d.state || "");
       const tone: Tone = state === "DONE" ? "ok" : state === "BLOCKED" ? "bad" : state === "NEEDS_OWNER" ? "warn" : "info";

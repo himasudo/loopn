@@ -19,6 +19,7 @@ import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .adapters.codex import offered_models
 from .store import InvalidPolicy, validate_policy
 
 
@@ -478,8 +479,24 @@ LEVELS = ("autonomous", "assisted", "supervised")
 # (`/model` in either CLI lists them).
 TIERS = {
     "claude": ({"model": "opus", "effort": "high"}, {"model": "sonnet"}),
-    "codex": ({"model": "gpt-6-astra", "effort": "high"}, {"model": "gpt-6.1-sol", "effort": "medium"}),
+    "codex": ({"effort": "high"}, {"effort": "medium"}),
 }
+# Which Codex models suit each tier, strongest first. A ChatGPT plan offers only some of them (Plus has no
+# gpt-6-astra or gpt-6.1-sol), so the first one Codex lists for this login is chosen; with no list, the CLI's default.
+CODEX_MODELS = {
+    "plan": ("gpt-6-astra", "gpt-6.1-sol", "gpt-6-sol", "gpt-5.6-terra", "gpt-6-luna", "gpt-5.6-luna"),
+    "work": ("gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-terra", "gpt-5.6-luna"),
+}
+
+
+def codex_tiers(offered):
+    """The plan and work tables for Codex, with the best model of each tier that `offered` holds."""
+    plan, work = ({**table} for table in TIERS["codex"])
+    for table, job in ((plan, "plan"), (work, "work")):
+        model = next((name for name in CODEX_MODELS[job] if name in offered), None)
+        if model:
+            table["model"] = model
+    return plan, work
 
 
 @dataclass
@@ -548,8 +565,12 @@ def _without_credentials(url):
     return re.sub(r"//[^/@]*@", "//", url)[:120]
 
 
-def build(findings, agents=("claude",), autonomy="autonomous", hidden_tests=True, parallel=1, author=None, tiered=False):
-    """The configuration as a dict, checked by the same rules `loopn project add` applies to the policy."""
+def build(findings, agents=("claude",), autonomy="autonomous", hidden_tests=True, parallel=1, author=None, tiered=False,
+          codex_offered=None):
+    """The configuration as a dict, checked by the same rules `loopn project add` applies to the policy.
+
+    `codex_offered` is the list of models Codex has for this login; None reads it from ~/.codex.
+    """
     if not agents or any(agent not in AGENTS for agent in agents) or len(set(agents)) != len(agents):
         raise Problem("--agent must be claude or codex, each at most once")
     if autonomy not in LEVELS:
@@ -577,7 +598,11 @@ def build(findings, agents=("claude",), autonomy="autonomous", hidden_tests=True
             planners.append(agent)
             workers.append(agent)
             continue
-        plan, work = TIERS[agent]
+        if agent == "codex":
+            plan, work = codex_tiers(offered_models(os.environ.get("CODEX_HOME") or "~/.codex")
+                                     if codex_offered is None else codex_offered)
+        else:
+            plan, work = TIERS[agent]
         tables[agent + "-plan"] = {"kind": agent, **plan, **binary}
         tables[agent + "-work"] = {"kind": agent, **work, **binary}
         planners.append(agent + "-plan")

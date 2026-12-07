@@ -132,7 +132,7 @@ function GoalCard({ goal, kinds, watch, expanded, toggle, openTasks, toggleTask,
       </div>
       {expanded && (
         <div className="goal-body">
-          {goal.state === "BLOCKED" && goal.reason && <div style={{ padding: "12px 16px 0" }}><div className="callout bad">{goal.reason}</div></div>}
+          {goal.state === "BLOCKED" && (goal.reason || goal.replannable) && <Blocked goal={goal} />}
           {goal.phase?.state === "AWAITING_APPROVAL" && goal.phase.planned && <PlanReview goal={goal} />}
           {tasks.length > 0 && (
             <div>
@@ -149,6 +149,23 @@ function GoalCard({ goal, kinds, watch, expanded, toggle, openTasks, toggleTask,
         </div>
       )}
     </section>
+  );
+}
+
+function Blocked({ goal }: { goal: Goal }) {
+  const [busy, run] = useAction();
+  return (
+    <div style={{ padding: "12px 16px 0" }}>
+      <div className="callout bad row" style={{ alignItems: "flex-start" }}>
+        <span className="grow">{goal.reason || "Blocked."}</span>
+        {goal.replannable && goal.id && (
+          <button className="btn sm" disabled={busy} title="Plan this goal again; it goes to the end of the queue"
+                  onClick={() => run(() => api.replan(goal.id!), "Goal queued to be planned again")}>
+            <RotateCcw size={13} /> Plan again
+          </button>
+        )}
+      </div>
+    </div>
   );
 }
 

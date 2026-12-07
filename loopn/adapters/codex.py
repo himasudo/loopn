@@ -34,6 +34,19 @@ _UNSUPPORTED = ("minItems", "maxItems", "minLength", "maxLength", "pattern", "fo
                 "uniqueItems", "default")
 
 
+def offered_models(config_dir):
+    """The models Codex was told this login can use, from the list it keeps in its config directory; [] if none.
+
+    A ChatGPT plan offers only some models (Plus has fewer than Pro), and Codex refreshes the list when it starts.
+    """
+    try:
+        data = json.loads((Path(config_dir).expanduser() / "models_cache.json").read_text(encoding="utf-8"))
+        return [model["slug"] for model in data.get("models", [])
+                if isinstance(model, dict) and isinstance(model.get("slug"), str)]
+    except (OSError, ValueError, AttributeError):
+        return []
+
+
 def strict_schema(schema):
     """A copy of the schema without keywords the API's strict mode may reject."""
     if isinstance(schema, dict):
@@ -193,12 +206,23 @@ class CodexAdapter:
                 return value
         raise ValueError("the agent gave no JSON object")
 
+    def model_warning(self):
+        """Why the configured model may be refused, or None: Codex did not list it for this login."""
+        offered = offered_models(self.config_dir)
+        if self.model and offered and self.model not in offered:
+            return "model %s is not among those Codex lists for this login (%s)" % (self.model, ", ".join(offered))
+        return None
+
     def probe(self):
         """(ok, detail): can the CLI start inside the sandbox? Costs no model call."""
         with tempfile.TemporaryDirectory(prefix="loopn-probe-") as scratch:
+            # An empty CODEX_HOME: the version needs no login, and without one Codex warns that the path is missing.
+            home = Path(scratch, "codex-home")
+            home.mkdir()
+            env = {**self._env(), "CODEX_HOME": HOME + "/.codex" if self.runner.isolated else str(home)}
             try:
                 code, output = self.runner.run([self.binary, "--version"], cwd=scratch, timeout=30, capture=2000,
-                                               ro=[self.root], env=self._env(), writable=False)
+                                               ro=[self.root], rw=[(home, HOME + "/.codex")], env=env, writable=False)
             except OSError as exc:
                 return False, str(exc)
         return code == 0, output.strip()[-200:]

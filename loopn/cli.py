@@ -411,6 +411,24 @@ def cmd_goal_add(store, config, args):
     print(store.add_goal(_project_id(store, config), args.text))
 
 
+def cmd_goal_retry(store, config, args):
+    blocked = [goal for goal in store.read("goals") if goal["state"] == "BLOCKED"]
+    if args.goal:
+        found = [goal for goal in store.read("goals") if goal["id"].startswith(args.goal.lower())]
+        if len(found) != 1:
+            raise SystemExit("no goal with that id" if not found else "%d goals start with %s; give more of the id" % (
+                len(found), args.goal))
+    else:
+        found = blocked[-1:]
+        if not found:
+            raise SystemExit("no goal is blocked")
+    try:
+        text = store.retry_goal(found[0]["id"], _user())
+    except Conflict as exc:
+        raise SystemExit("error: %s" % exc) from None
+    print("goal %s is queued to be planned again: %s" % (found[0]["id"][:8], _line(text, 60)))
+
+
 def _cooldown(store, info):
     return "%s, back in %d min" % (info["status"], max(1, round((info["until"] - store.clock()) / 60)))
 
@@ -461,7 +479,7 @@ def cmd_status(store, config, args):
             name, record["merged"], record["judged"], " (the latest %d)" % window if record["judged"] == window else ""))
     for goal in store.read("goals"):
         reason = _line(goal["reason"], 200)
-        print("goal  %-12s %s%s" % (goal["state"], goal["text"][:60], "  [%s]" % reason if reason else ""))
+        print("goal  %-12s %s  %s%s" % (goal["state"], goal["id"][:8], goal["text"][:60], "  [%s]" % reason if reason else ""))
     for phase in store.read("phases"):
         if phase["state"] == "AWAITING_APPROVAL":
             print("plan  awaiting your approval: loopn approve %s %s" % (phase["id"], phase["hash"]))
@@ -860,6 +878,9 @@ def main(argv=None):
     goal_add = goal.add_parser("add")
     goal_add.add_argument("text")
     goal_add.set_defaults(func=cmd_goal_add)
+    goal_retry = goal.add_parser("retry", help="plan a blocked goal again (its planner failed or its plan was rejected)")
+    goal_retry.add_argument("goal", nargs="?", help="the goal's id or the start of it (default: the newest blocked goal)")
+    goal_retry.set_defaults(func=cmd_goal_retry)
     propose = sub.add_parser("propose", help="propose a phase manifest (JSON) for approval")
     propose.add_argument("manifest")
     propose.set_defaults(func=cmd_propose)

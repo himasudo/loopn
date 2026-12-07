@@ -73,6 +73,8 @@ export function attention(state: State) {
   for (const g of state.goals) {
     if (g.phase?.state === "AWAITING_APPROVAL")
       items.push({ tone: "info", icon: <Inbox size={16} />, title: "A plan is waiting for your approval", detail: g.text, view: "goals" });
+    if (g.replannable)
+      items.push({ tone: "bad", icon: <AlertTriangle size={16} />, title: "A goal could not be planned", detail: g.reason || g.text, view: "goals" });
     for (const t of g.phase?.tasks || [])
       if (t.state === "BLOCKED") items.push({ tone: "bad", icon: <AlertTriangle size={16} />, title: `Task ${t.name} is blocked`, detail: t.reason || "", view: "goals" });
   }

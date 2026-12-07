@@ -641,6 +641,23 @@ class Controls(ServerCase):
         self.assertEqual(self.post("/api/tasks/%s/retry" % ("0" * 32))[0], 404)
         self.assertEqual(self.post("/api/tasks/%s/retry" % task["id"], {"new_attempt": "yes"})[0], 400)
 
+    def test_plan_a_blocked_goal_again_from_the_page(self):
+        task = self.blocked()                    # a goal whose plan ran; it is taken up through its task instead
+        goal = self.store.add_goal(self.project_id, "a goal the planner could not plan")
+        self.store.set_goal(goal, "BLOCKED", "planner did not produce a usable plan: model not found")
+        page = next(g for g in self.state()["goals"] if g["id"] == goal)
+        self.assertTrue(page["replannable"])
+        status, body, _ = self.post("/api/goals/%s/retry" % goal)
+        self.assertEqual((status, body), (200, {"state": "QUEUED"}))
+        self.assertEqual(next(g for g in self.store.read("goals") if g["id"] == goal)["state"], "QUEUED")
+        self.assertEqual(self.post("/api/goals/%s/retry" % goal)[0], 409)               # it is not blocked any more
+        self.assertEqual(self.post("/api/goals/%s/retry" % ("0" * 32))[0], 404)
+        self.assertEqual(self.post("/api/goals/%s/retry" % goal, token=None)[0], 401)
+        held = next(g for g in self.store.read("goals") if g["phase_id"] == task["phase_id"])
+        self.store.set_goal(held["id"], "BLOCKED", "task t: tests failed")
+        self.assertFalse(next(g for g in self.state()["goals"] if g["id"] == held["id"])["replannable"])
+        self.assertEqual(self.post("/api/goals/%s/retry" % held["id"])[0], 409)
+
     def test_mark_an_account_ready_from_the_page(self):
         self.store.agent_down("claude-work", "quota_exhausted", 1000 + 600, "limit")
         status, body, _ = self.post("/api/agents/claude-plan/ready")

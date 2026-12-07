@@ -165,9 +165,12 @@ class Dashboard:
 
         plans = [{"id": g["id"], "text": _clip(g["text"], 1500), "state": g["state"], "reason": _clip(g["reason"], 600),
                   "created": g["created"], "plan_live": "plan-%s.jsonl" % g["id"] in files,
+                  "replannable": g["state"] == "BLOCKED" and (
+                      not g["phase_id"] or phases[g["phase_id"]]["state"] in ("REJECTED", "SUPERSEDED")),
                   "phase": phase(phases[g["phase_id"]]) if g["phase_id"] else None} for g in goals]
         plans += [{"id": None, "text": "Plan %d, proposed by hand" % phases[row["id"]]["revision"], "state": "MANUAL",
-                   "reason": "", "created": None, "plan_live": False, "phase": phase(phases[row["id"]])} for row in manual]
+                   "reason": "", "created": None, "plan_live": False, "replannable": False,
+                   "phase": phase(phases[row["id"]])} for row in manual]
         project = next((p for p in projects.values() if p["repository"] == self.repository), None)
         policy = json.loads(project["policy"]) if project else {}
         running = bool(controller and now - controller["at"] <= CONTROLLER_FRESH)
@@ -254,6 +257,17 @@ class Dashboard:
             except ApprovalLost as exc:
                 raise HttpError(409, "%s; approve the plan again first" % exc) from None
             return {"how": done["how"], "n": done["n"], "of": done["of"]}
+
+    def retry_goal(self, goal_id):
+        """Plan a blocked goal again, as `loopn goal retry` does."""
+        with self.lock:
+            if self.store.db.execute("SELECT 1 FROM goals WHERE id=?", (goal_id,)).fetchone() is None:
+                raise HttpError(404, "no such goal")
+            try:
+                self.store.retry_goal(goal_id, _principal())
+            except Conflict as exc:
+                raise HttpError(409, str(exc)) from None
+            return {"state": "QUEUED"}
 
     def set_paused(self, paused):
         with self.lock:
@@ -374,6 +388,10 @@ class Handler(BaseHTTPRequestHandler):
             if match:
                 self._body()
                 return self._send_json(200, app.cancel(match.group(1)))
+            match = re.fullmatch(r"/api/goals/(%s)/retry" % HEX, path)
+            if match:
+                self._body()
+                return self._send_json(200, app.retry_goal(match.group(1)))
             match = re.fullmatch(r"/api/tasks/(%s)/retry" % HEX, path)
             if match:
                 new_attempt = self._body().get("new_attempt", False)

@@ -1006,6 +1006,26 @@ class Store:
             self.event(cursor, "task", task_id, "cancel_requested", {"state": new_state})
             return new_state
 
+    def retry_goal(self, goal_id, by):
+        """The owner has a goal planned again whose plan never ran: the planner failed, or the plan was rejected.
+
+        The goal goes back to the end of the queue, so a goal being worked on is not displaced (planning it would
+        supersede that goal's plan). A goal blocked by one of its tasks is taken up by retrying that task instead.
+        """
+        with self.tx() as cursor:
+            goal = cursor.execute("""SELECT g.*, ph.state AS phase_state FROM goals g
+                LEFT JOIN phases ph ON ph.id=g.phase_id WHERE g.id=?""", (goal_id,)).fetchone()
+            if goal is None:
+                raise Conflict("unknown goal")
+            if goal["state"] != "BLOCKED":
+                raise Conflict("the goal is %s, not blocked" % goal["state"].lower().replace("_", " "))
+            if goal["phase_id"] is not None and goal["phase_state"] not in ("REJECTED", "SUPERSEDED"):
+                raise Conflict("the goal's plan was approved; retry its blocked task instead")
+            cursor.execute("UPDATE goals SET state='QUEUED',reason=NULL,phase_id=NULL,created=? WHERE id=?",
+                           (self.clock(), goal_id))
+            self.event(cursor, "goal", goal_id, "retried", {"by": by, "was": goal["reason"]})
+            return goal["text"]
+
     def retry(self, task_id, *, new_attempt=False):
         """The owner takes up a blocked task again. Returns what was done, for the caller to say.
 

@@ -291,12 +291,12 @@ model = "sonnet"
 
 [agents.codex-plan]
 kind = "codex"
-model = "gpt-6-astra"
+model = "gpt-5.6-terra"         # on ChatGPT Plus; gpt-6-astra on a plan that offers it
 effort = "high"
 
 [agents.codex-work]
 kind = "codex"
-model = "gpt-6.1-sol"
+model = "gpt-6-luna"            # on ChatGPT Plus; gpt-6.1-sol on a plan that offers it
 effort = "medium"
 
 [routing]
@@ -314,13 +314,17 @@ agents = ["claude-work", "codex-work"]      # hidden tests, by an agent other th
 | `model` | `--model` | `-m` |
 | `effort` | `--effort` | `-c model_reasoning_effort="..."` |
 
-`effort` is one lowercase word and is passed on as it is, so the levels the CLI knows are the ones that work (`low`, `medium`, `high`, and others a CLI adds). Leave `model` or `effort` out to use the CLI's own default. Change the model names when the providers change theirs: nothing in Loopn knows them.
+`effort` is one lowercase word and is passed on as it is, so the levels the CLI knows are the ones that work (`low`, `medium`, `high`, and others a CLI adds). Leave `model` or `effort` out to use the CLI's own default.
+
+A ChatGPT plan offers only some Codex models: Plus refuses `gpt-6-astra` and `gpt-6.1-sol` ("not supported when using Codex with a ChatGPT account"). Codex keeps the list it was given for the login in `~/.codex/models_cache.json`, and `init --tiered` takes the strongest model of each tier found there, or leaves `model` out when there is no list. `loopn doctor` warns when a Codex agent names a model that list does not hold. Claude Code takes the aliases `opus` and `sonnet`, which follow the newest models.
 
 **Accounts.** The agents of one CLI that use the same `config_dir` are one login, so one quota. When either reports that the quota is spent or the login expired, the cooldown applies to every agent of that login, and the work goes to an agent of the other login. `account = "name"` on an agent table sets the account explicitly, for example when two config directories are one subscription. `loopn agents` and the dashboard list each account with its agents, its cooldown and who reported it; `loopn agents --ready NAME` ends the cooldown of the account `NAME` belongs to, for when you know the limit has reset.
 
 **Usage.** Every planner, tester and implementer call is recorded with its agent, job, start, end and how it ended. The dashboard shows, per agent and per account, the calls and agent time over the last 5 hours and the last 7 days, and how many ended on a limit. Loopn cannot read what is left of a subscription: the providers do not publish it to the CLI, so these are Loopn's own counts, not the provider's meter.
 
-Limits, stated on purpose: the default model names are the ones the CLIs accepted when this was written. A plan uses only one call per goal, so the expensive tier costs little; the hidden tests and every attempt use the efficient one.
+A goal whose planner failed, for example on a model the login cannot use, is blocked with the CLI's message. Fix the cause, then plan it again with `loopn goal retry [ID]` or the dashboard's **Plan again**; it goes to the end of the queue, behind the goal being worked on. The same works for a goal whose plan was rejected.
+
+Limits, stated on purpose: the model preferences are the names the CLIs accepted when this was written. A plan uses only one call per goal, so the expensive tier costs little; the hidden tests and every attempt use the efficient one.
 
 `tests/test_tiers.py`.
 
