@@ -12,6 +12,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 from loopn import Store
 from loopn.server import Dashboard, allowed_host, make_server
@@ -144,8 +145,10 @@ class Access(ServerCase):
         self.assertNotRegex(page, r"""\son[a-z]+=["']""")               # so are inline event handlers
         self.assertNotRegex(page, r"""<(script|link|img|iframe)[^>]+(src|href)=""")   # everything is in the page itself
         self.assertNotRegex(page, r"""@import|url\(\s*['"]?https?:""")       # no stylesheet or font from elsewhere
-        # The only addresses in the page are XML namespaces and the address React's error messages point to.
-        self.assertEqual(set(re.findall(r"https?://[^\s\"'`/]+", page)) - {"http://www.w3.org", "https://react.dev"}, set())
+        # The only addresses in the page are XML namespaces, the address React's error messages point to, and the public
+        # ntfy server the settings page suggests for phone notices (text it shows and saves; the controller posts there).
+        self.assertEqual(set(re.findall(r"https?://[^\s\"'`/]+", page))
+                         - {"http://www.w3.org", "https://react.dev", "https://ntfy.sh"}, set())
 
     def test_the_dashboard_builds_no_markup_from_data(self):
         """React escapes what it renders; the page's own code never hands it markup or evaluates text."""
@@ -163,7 +166,8 @@ class Access(ServerCase):
         if not source.is_dir():
             self.skipTest("the dashboard source is not in this checkout")
         text = page.read_text()
-        for marker in ("Model routing", "Subscriptions", "Needs attention", "Mark ready", "/api/control"):
+        for marker in ("Model routing", "Subscriptions", "Needs attention", "Mark ready", "/api/control", "Let it merge",
+                       "/api/settings", "/api/limits/refresh", "Random topic"):
             self.assertIn(marker, text, "rebuild the dashboard: cd web && npm run build")
 
     def test_the_api_needs_the_token(self):
@@ -233,7 +237,8 @@ class State(ServerCase):
         state = self.state()
         self.assertEqual((state["project"], state["goals"], state["events"]), (None, [], []))
         self.assertEqual([a["name"] for a in state["agents"]], ["claude", "codex"])
-        self.assertEqual(state["controller"], {"running": False, "last_seen": None, "paused": None})
+        self.assertEqual(state["controller"], {"running": False, "last_seen": None, "paused": None, "restart": None,
+                                               "limits_requested": None})
 
     def test_goals_come_newest_first_with_their_plan_and_tasks(self):
         self.project()
@@ -372,14 +377,17 @@ class State(ServerCase):
     def test_the_page_can_tell_whether_a_controller_is_running(self):
         self.assertFalse(self.state()["controller"]["running"])
         self.store.note_controller("controller-1")
-        self.assertEqual(self.state()["controller"], {"running": True, "paused": None})
+        self.assertEqual(self.state()["controller"], {"running": True, "paused": None, "restart": None,
+                                                      "limits_requested": None})
         self.now[0] += 9
         self.assertTrue(self.state()["controller"]["running"])
         self.now[0] += 2
-        self.assertEqual(self.state()["controller"], {"running": False, "last_seen": 1000.0, "paused": None})
+        self.assertEqual(self.state()["controller"], {"running": False, "last_seen": 1000.0, "paused": None,
+                                                      "restart": None, "limits_requested": None})
         self.store.note_controller("controller-1")
         self.store.controller_stopped()
-        self.assertEqual(self.state()["controller"], {"running": False, "last_seen": None, "paused": None})
+        self.assertEqual(self.state()["controller"], {"running": False, "last_seen": None, "paused": None,
+                                                      "restart": None, "limits_requested": None})
 
     def test_only_the_newest_goals_and_events_are_sent(self):
         self.project()
@@ -678,6 +686,204 @@ class Controls(ServerCase):
         self.assertEqual(self.post("/api/agents/..%2F/ready")[0], 404)
         self.assertEqual(self.post("/api/agents/claude-plan/ready", token=None)[0], 401)
 
+
+
+def _git(cwd, *args, env=None):
+    return subprocess.run(["git", *args], cwd=cwd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          text=True, env={**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+                                          "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t", **(env or {})}).stdout.strip()
+
+
+class Changes(ServerCase):
+    """What an attempt changed, and letting a supervised pull request merge."""
+
+    def attempt_with_change(self, stage="WORKSPACE"):
+        """An attempt whose change is in the controller's copy of the repository, at `stage`."""
+        self.project()
+        phase = self.plan("add mul")[1]
+        self.approve(phase)
+        work = Path(self.temp.name) / "work"
+        work.mkdir()
+        _git(work, "init", "-q", "-b", "main")
+        (work / "src").mkdir()
+        (work / "src" / "calc.py").write_text("def add(a, b):\n    return a + b\n")
+        (work / "old.txt").write_text("gone soon\n")
+        _git(work, "add", "-A")
+        _git(work, "commit", "-q", "-m", "base")
+        base = _git(work, "rev-parse", "HEAD")
+        (work / "src" / "calc.py").write_text("def add(a, b):\n    return a + b\n\n\ndef mul(a, b):\n    return a * b\n")
+        (work / "old.txt").unlink()
+        (work / "logo.bin").write_bytes(b"\x00\x01\x02binary")
+        _git(work, "add", "-A")
+        _git(work, "commit", "-q", "-m", "mul")
+        head = _git(work, "rev-parse", "HEAD")
+        tree = _git(work, "rev-parse", "HEAD^{tree}")
+        repos = self.home / "repos"
+        repos.mkdir(parents=True, exist_ok=True)
+        _git(Path(self.temp.name), "clone", "-q", "--bare", str(work), str(repos / (self.project_id + ".git")))
+        attempt = self.store.claim("controller")
+        self.store.advance(attempt["id"], attempt["fence"], "WORKSPACE", adapter="claude", base_sha=base)
+        if stage != "WORKSPACE":
+            self.store.advance(attempt["id"], attempt["fence"], "FROZEN", tree_sha=tree)
+        if stage in ("PUBLISHED", "CI_GREEN"):
+            self.store.advance(attempt["id"], attempt["fence"], "VERIFIED")
+            self.store.advance(attempt["id"], attempt["fence"], "PUBLISHED", commit_sha=head, branch="loopn/mul", pr_number=7)
+        if stage == "CI_GREEN":
+            self.store.advance(attempt["id"], attempt["fence"], "CI_GREEN")
+        return attempt["id"], base, head, tree
+
+    def test_the_change_is_shown_file_by_file(self):
+        attempt, base, head, tree = self.attempt_with_change("FROZEN")
+        shown = self.state()["goals"][0]["phase"]["tasks"][0]["attempts"][0]
+        self.assertTrue(shown["changed"])
+        status, diff, _ = self.get("/api/attempts/%s/diff" % attempt)
+        self.assertEqual(status, 200, diff)
+        self.assertEqual((diff["base"], diff["head"], diff["pr"], diff["cut"]), (base, tree, False, False))
+        files = {f["path"]: f for f in diff["files"]}
+        self.assertEqual((files["src/calc.py"]["added"], files["src/calc.py"]["removed"]), (4, 0))
+        self.assertEqual((files["old.txt"]["added"], files["old.txt"]["removed"]), (0, 1))
+        self.assertTrue(files["logo.bin"]["binary"])
+        self.assertIn("+def mul(a, b):", diff["diff"])
+        self.assertIn("-gone soon", diff["diff"])
+
+    def test_once_published_the_pull_requests_commit_is_shown(self):
+        attempt, base, head, tree = self.attempt_with_change("PUBLISHED")
+        status, diff, _ = self.get("/api/attempts/%s/diff" % attempt)
+        self.assertEqual((status, diff["head"], diff["pr"]), (200, head, True))
+
+    def test_no_change_yet_or_no_such_attempt(self):
+        attempt = self.attempt_with_change("WORKSPACE")[0]
+        self.assertFalse(self.state()["goals"][0]["phase"]["tasks"][0]["attempts"][0]["changed"])
+        self.assertEqual(self.get("/api/attempts/%s/diff" % attempt)[0], 409)
+        self.assertEqual(self.get("/api/attempts/%s/diff" % ("0" * 32))[0], 404)
+        self.assertEqual(self.get("/api/attempts/%s/diff" % attempt, token=None)[0], 401)
+
+    def test_a_waiting_pull_request_can_be_let_merge_at_the_commit_the_owner_saw(self):
+        attempt, base, head, tree = self.attempt_with_change("CI_GREEN")
+        shown = self.state()["goals"][0]["phase"]["tasks"][0]["attempts"][0]
+        self.assertEqual((shown["stage"], shown["commit"], shown["merge_approved"]), ("CI_GREEN", head, False))
+        self.assertEqual(self.post("/api/attempts/%s/merge" % attempt, {"sha": "a" * 40})[0], 409)
+        self.assertEqual(self.post("/api/attempts/%s/merge" % attempt, {"sha": "not a sha"})[0], 400)
+        self.assertEqual(self.post("/api/attempts/%s/merge" % attempt, {})[0], 400)
+        self.assertEqual(self.post("/api/attempts/%s/merge" % ("0" * 32), {"sha": head})[0], 404)
+        self.assertEqual(self.post("/api/attempts/%s/merge" % attempt, {"sha": head}, token=None)[0], 401)
+        self.assertFalse(self.store.merge_approved(attempt, head))
+        status, body, _ = self.post("/api/attempts/%s/merge" % attempt, {"sha": head})
+        self.assertEqual((status, body), (200, {"approved": True}))
+        self.assertTrue(self.store.merge_approved(attempt, head))
+        self.assertTrue(self.state()["goals"][0]["phase"]["tasks"][0]["attempts"][0]["merge_approved"])
+
+    def test_only_a_pull_request_that_passed_its_checks_can_be_let_merge(self):
+        attempt, base, head, tree = self.attempt_with_change("PUBLISHED")
+        status, body, _ = self.post("/api/attempts/%s/merge" % attempt, {"sha": head})
+        self.assertEqual(status, 409)
+        self.assertIn("not waiting for a merge", body["error"])
+
+
+SETTINGS_FILE = """\
+[project]
+name = "Calc"
+repository = "acme/calc"
+
+[agents.claude]
+kind = "claude"
+model = "sonnet"
+
+[agents.codex]
+kind = "codex"
+
+[routing]
+order = ["claude", "codex"]
+
+[policy]
+remote = "/nowhere/calc.git"
+base = "main"
+test_command = ["true"]
+required_checks = ["ci"]
+
+[policy.autonomy]
+level = "supervised"
+"""
+
+
+class Settings(ServerCase):
+    """The settings page: reading and changing loopn.toml, subscriptions, and a test notice."""
+
+    def setUp(self):
+        super().setUp()
+        self.file = Path(self.temp.name) / "loopn.toml"
+        self.file.write_text(SETTINGS_FILE)
+        self.server.app.config_path = self.file
+        self.server.app.config_stamp = None
+
+    def test_the_settings_and_their_choices(self):
+        status, shown, _ = self.get("/api/settings")
+        self.assertEqual(status, 200, shown)
+        agents = {agent["name"]: agent for agent in shown["agents"]}
+        self.assertEqual((agents["claude"]["model"], agents["claude"]["kind"]), ("sonnet", "claude"))
+        self.assertIn("opus", agents["claude"]["models"])
+        self.assertEqual(shown["routing"]["order"], ["claude", "codex"])
+        self.assertEqual(shown["autonomy"], "supervised")
+        self.assertEqual(self.get("/api/settings", token=None)[0], 401)
+
+    def test_a_change_is_written_to_the_file_and_shown(self):
+        status, body, _ = self.post("/api/settings", {"changes": [{"path": ["agents", "claude", "model"], "value": "opus"},
+                                                                 {"path": ["routing", "order"], "value": ["codex", "claude"]}]})
+        self.assertEqual((status, body), (200, {"saved": True}))
+        text = self.file.read_text()
+        self.assertIn('model = "opus"', text)
+        self.assertIn('order = ["codex", "claude"]', text)
+        agents = {agent["name"]: agent for agent in self.state()["agents"]}
+        self.assertEqual(agents["claude"]["model"], "opus")               # the page follows the file
+
+    def test_a_refused_change_writes_nothing(self):
+        for changes in ([{"path": ["agents", "claude", "binary"], "value": "/tmp/x"}],
+                        [{"path": ["agents", "claude", "model"], "value": "opus"},
+                         {"path": ["notify", "ntfy"], "value": "http://plain.example/x"}]):
+            status, body, _ = self.post("/api/settings", {"changes": changes})
+            self.assertEqual(status, 400, changes)
+            self.assertEqual(self.file.read_text(), SETTINGS_FILE)
+        for bad in ({}, {"changes": []}, {"changes": "x"}, {"changes": [{"path": "agents.claude.model"}]},
+                    {"changes": [{"path": [1, 2]}]}):
+            self.assertEqual(self.post("/api/settings", bad)[0], 400, bad)
+        self.assertEqual(self.post("/api/settings", {"changes": [{"path": ["agents", "claude", "model"], "value": "x"}]},
+                                   token=None)[0], 401)
+
+    def test_changing_the_autonomy_level_applies_it_to_the_project(self):
+        self.project()
+        goal, phase = self.plan("add mul")
+        self.approve(phase)
+        status, body, _ = self.post("/api/settings", {"changes": [{"path": ["policy", "autonomy", "level"],
+                                                                   "value": "autonomous"}]})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["policy"], {"plans": 1, "tasks": 1, "waiting": 0})   # approved under the old level
+        self.assertEqual(self.state()["project"]["autonomy"], "autonomous")
+        self.assertIn('level = "autonomous"', self.file.read_text())
+
+    def test_without_a_configuration_file_there_are_no_settings(self):
+        self.server.app.config_path = None
+        self.assertEqual(self.get("/api/settings")[0], 404)
+
+    def test_a_reading_of_the_limits_can_be_asked_for_and_is_shown(self):
+        self.store.set_limits("claude", {"plan": "pro", "windows": [
+            {"name": "5h", "used": 12.0, "resets_at": 5000.0, "status": "allowed"}]}, source="check")
+        state = self.state()
+        self.assertIsNone(state["controller"]["limits_requested"])
+        accounts = {account["name"]: account for account in state["accounts"]}
+        self.assertEqual(accounts["claude"]["limits"]["plan"], "pro")
+        self.assertEqual(accounts["claude"]["limits"]["windows"][0]["used"], 12.0)
+        self.assertEqual(self.post("/api/limits/refresh")[1], {"requested": True})
+        self.assertEqual(self.state()["controller"]["limits_requested"], 1000.0)      # when it was asked
+
+    def test_a_test_notice_goes_where_the_settings_say(self):
+        with mock.patch("loopn.server.notify.deliver", return_value={"ntfy": True}) as deliver:
+            status, body, _ = self.post("/api/notify/test")
+        self.assertEqual((status, body), (200, {"delivered": {"ntfy": True}}))
+        self.assertEqual(deliver.call_args[0][1], "approval")
+        with mock.patch("loopn.server.notify.deliver", return_value={}):
+            status, body, _ = self.post("/api/notify/test")
+        self.assertEqual(status, 409)
+        self.assertIn("no way to send a notice", body["error"])
 
 class Concurrency(ServerCase):
     def test_many_readers_while_the_controller_writes(self):

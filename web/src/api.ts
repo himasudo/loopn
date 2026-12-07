@@ -21,6 +21,11 @@ export interface Agent {
   usage: Record<Window, Usage>;
 }
 
+/** One of a subscription's limits, as its CLI reports it: `used` is a percentage. */
+export interface LimitWindow { name: string; used: number | null; resets_at: number | null; status: string | null }
+/** The latest reading of a login's limits: from a run's own output ("run") or a check that costs nothing ("check"). */
+export interface Limits { plan: string | null; windows: LimitWindow[]; source: string; at: number }
+
 export interface Account {
   name: string;
   kind: string;
@@ -30,11 +35,18 @@ export interface Account {
   reason: string;
   reported_by: string | null;
   usage: Record<Window, Usage>;
+  limits: Limits | null;
 }
 
 export interface Attempt {
   id: string; n: number; state: string; stage: string; agent: string | null;
   pr: number | null; pr_url: string | null; branch: string | null; merging: boolean;
+  /** It has a change to show (GET /api/attempts/<id>/diff). */
+  changed: boolean;
+  /** The pull request's head commit, once published. */
+  commit: string | null;
+  /** The owner let this pull request merge at `commit` (supervised projects). */
+  merge_approved: boolean;
   detail: string | null; started: number; ended: number | null; live: boolean;
 }
 
@@ -62,7 +74,13 @@ export interface Run { agent: string; job: string; started: number; ended: numbe
 export interface State {
   now: number;
   project: { name: string; repository: string; base: string | null; autonomy: string | null; url: string | null } | null;
-  controller: { running: boolean; last_seen?: number | null; paused: { by: string; at: number | null } | null };
+  controller: {
+    running: boolean; last_seen?: number | null; paused: { by: string; at: number | null } | null;
+    /** What changed in loopn.toml that the running controller could not apply, as one line. */
+    restart: string[] | null;
+    /** When the owner last asked for the limits to be read again. */
+    limits_requested: number | null;
+  };
   agents: Agent[];
   accounts: Account[];
   counts: { tasks: Record<string, number>; goals: Record<string, number>; attempts: number; merged: number; prs: number };
@@ -70,6 +88,21 @@ export interface State {
   goals: Goal[];
   events: LoopnEvent[];
 }
+
+export interface DiffFile { path: string; added: number | null; removed: number | null; binary: boolean }
+export interface Diff { base: string; head: string; pr: boolean; files: DiffFile[]; diff: string; cut: boolean }
+
+export interface SettingsAgent {
+  name: string; kind: string; model: string | null; effort: string | null; account: string; models: string[]; efforts: string[];
+}
+export interface Settings {
+  file: string;
+  agents: SettingsAgent[];
+  routing: { order: string[]; planners: string[] | null; testers: string[] | null };
+  autonomy: "autonomous" | "assisted" | "supervised";
+  notify: { desktop: boolean; ntfy: string; desktop_available: boolean };
+}
+export interface Change { path: string[]; value: unknown }
 
 export interface LiveEvent { at: number | null; k: string; x: string }
 export interface LiveChunk { events: LiveEvent[]; next: number; age: number | null; reset: boolean; more: boolean }
@@ -138,4 +171,11 @@ export const api = {
   replan: (goal: string) => post<{ state: string }>(`/api/goals/${goal}/retry`),
   pause: (paused: boolean) => post<{ changed: boolean }>("/api/control", { paused }),
   ready: (agent: string) => post<{ cleared: string[]; agents: string[] }>(`/api/agents/${encodeURIComponent(agent)}/ready`),
+  diff: (attempt: string) => call<Diff>(`/api/attempts/${attempt}/diff`),
+  merge: (attempt: string, sha: string) => post<{ approved: boolean }>(`/api/attempts/${attempt}/merge`, { sha }),
+  settings: () => call<Settings>("/api/settings"),
+  saveSettings: (changes: Change[]) =>
+    post<{ saved: boolean; policy?: { plans: number; tasks: number; waiting: number } | null }>("/api/settings", { changes }),
+  refreshLimits: () => post<{ requested: boolean }>("/api/limits/refresh"),
+  testNotice: () => post<{ delivered: Record<string, boolean> }>("/api/notify/test"),
 };

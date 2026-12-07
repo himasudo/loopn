@@ -145,6 +145,7 @@ flowchart LR
 | 7 | `loopn eval`: a fixed task set through each agent, with cheating measured | Built; run against scripted agents, not yet against real ones |
 | 7 | Routing from past outcomes (`strategy = "outcomes"`) | Built; opt-in, run against scripted agents only |
 | 8 | Several tasks at once in one repository (`parallel`) | Built; run with real threads and Git against the mock agent and the fake GitHub, not yet with real agents or GitHub |
+| 9 | Each login's real limits and exact cooldowns; the diff view and merge approval for supervised projects; the settings page; desktop, phone (ntfy) and browser notices; `loopn service` | Built; limits read from the real Claude Code and Codex CLIs, the rest tested against stand-in CLIs, a fake GitHub and a real browser |
 
 With acceptance tests on, every cheat in the suite is stopped. One kind the suite cannot stop is described under Cheat suite. They are off unless the project's policy turns them on (see Acceptance tests), so unattended merging on a real repository needs that setting.
 
@@ -181,6 +182,8 @@ Loopn stops and waits for the owner when:
 - GitHub refuses the merge (the task's reason is GitHub's own message, such as a review or a check that branch protection requires), the pull request was closed by someone else, or its head is no longer the commit Loopn verified.
 
 The owner takes a blocked task up again with `loopn retry` (see Taking up a blocked task).
+
+**Letting a pull request merge (supervised).** In a supervised project a pull request whose checks passed waits for the owner. The dashboard's **Review & merge** opens the change, file by file, and **Let it merge** approves it; `loopn merge TASK` does the same from the terminal. The approval names the pull request's head commit as it was shown, so if anything is pushed to the branch afterwards the approval does not apply (and the attempt ends, as it would for any pull request whose head moved). Loopn then merges it itself, with the verified commit SHA, on its next pass, and records the merge as its own. Merging it on GitHub by hand still works too.
 
 A planner's output is untrusted input. It passes the same validation as a manifest written by hand and is approved through the same recorded approval, under the principal `loopn:autonomy`. Protected paths stay protected whatever a plan says. A merge is sent only with the verified commit SHA, so GitHub rejects it if anything was pushed to the branch afterwards. Merging can use its own token (`merge_token_env`), so the token that pushes branches need not be able to merge. The token is sent only over https (`github.api_url` may use http only for localhost, and Loopn refuses to start otherwise), and a response that GitHub cuts short is a network error: a read is repeated, a write never is.
 
@@ -320,7 +323,29 @@ A ChatGPT plan offers only some Codex models: Plus refuses `gpt-6-astra` and `gp
 
 **Accounts.** The agents of one CLI that use the same `config_dir` are one login, so one quota. When either reports that the quota is spent or the login expired, the cooldown applies to every agent of that login, and the work goes to an agent of the other login. `account = "name"` on an agent table sets the account explicitly, for example when two config directories are one subscription. `loopn agents` and the dashboard list each account with its agents, its cooldown and who reported it; `loopn agents --ready NAME` ends the cooldown of the account `NAME` belongs to, for when you know the limit has reset.
 
-**Usage.** Every planner, tester and implementer call is recorded with its agent, job, start, end and how it ended. The dashboard shows, per agent and per account, the calls and agent time over the last 5 hours and the last 7 days, and how many ended on a limit. Loopn cannot read what is left of a subscription: the providers do not publish it to the CLI, so these are Loopn's own counts, not the provider's meter.
+**Usage.** Every planner, tester and implementer call is recorded with its agent, job, start, end and how it ended. The dashboard shows, per agent and per account, the calls and agent time over the last 5 hours and the last 7 days, and how many ended on a limit.
+
+**Limits.** Both CLIs can say where a login stands against its plan's limits without using any of them, and Loopn keeps the latest reading of each account:
+
+| | Claude Code | Codex |
+| --- | --- | --- |
+| After every run | the `rate_limit_event` in its stream-json output: each window's share used, its reset time, and whether it refused | — |
+| On request, no model called | `claude -p` given `/usage` (and `claude auth status` for the plan) | `account/rateLimits/read` on `codex app-server` |
+| Windows | 5 hours and 7 days (and a weekly one per model on some plans) | 5 hours and a week on Plus; one 30-day window on a free plan |
+
+```bash
+loopn limits
+# claude (pro): 5h 12% used, resets 16:00; 7d 57% used, resets Mon 09:00
+# codex (free): 30d 8% used, resets 28 Dec
+```
+
+While `loopn up` or `loopn run --watch` runs, each login is read when the controller starts, about two minutes after a run, when the dashboard's **Refresh** asks, and every `[limits] refresh_minutes` (10 by default; 0 turns the timed reading off). What a reading changes:
+
+- A login that hits its limit cools down until the window that ran out resets (and 30 seconds more), not for a fixed time. The fixed `quota_cooldown_seconds` is used only when the login does not say.
+- A login whose window is used up is set aside before it is given work, and the work goes to the next agent in the list; once a reading shows room again, its cooldown ends without waiting for the guess.
+- The dashboard shows each window's share and reset time, the plan's name, and lists a window at 90% or more under **Needs attention**.
+
+A reading is what the CLI says. A reset time more than 31 days away is not believed, and an account with no reading falls back to the counts above and the fixed cooldown. `tests/test_limits.py`.
 
 A goal whose planner failed, for example on a model the login cannot use, is blocked with the CLI's message. Fix the cause, then plan it again with `loopn goal retry [ID]` or the dashboard's **Plan again**; it goes to the end of the queue, behind the goal being worked on. The same works for a goal whose plan was rejected.
 
@@ -365,6 +390,60 @@ How it is kept closed:
 | Agent output and goal text are put on the page as text, never as markup | An agent that prints `<script>` is shown it, not run. |
 
 `[serve]` in `loopn.toml` sets `host`, `port`, `token_env` and `allow_hosts`.
+
+The page can also:
+
+| The page can | Notes |
+| --- | --- |
+| Show what an attempt changed | **Changes** on a task opens its diff, file by file, from the controller's own copy of the repository: the pull request's commit once there is one, else what the agent left. Long diffs are cut at 400,000 characters; the file list is always whole. |
+| Let a supervised pull request merge | **Review & merge** on a task whose checks passed; see Autonomy. |
+| Show each login's limits, and read them again | See Subscriptions and model tiers. |
+| Change settings | See Settings from the dashboard. |
+| Send browser notices | While the tab is in the background, if turned on in Settings. See Notifications. |
+
+## Settings from the dashboard
+
+The Settings page edits a short list of things in `loopn.toml`: each agent's `model` and `effort`, the order of the implementers (`[routing] order`), the planners and testers (`[planner] agents`, `[tester] agents`), the autonomy level, and `[notify] desktop` and `ntfy`. Nothing on that list can make Loopn run a program it was not already running or reach a host the owner did not choose; the binaries, login directories, test command and the rest of the policy are changed in the file.
+
+An edit rewrites only the lines it changes, so comments and layout stay. The new text is read back before it is written, and it is written only if it holds what was asked and nothing else changed; a setting written in a form the page cannot change safely (an inline table, a dotted key) is refused with a message to edit the file by hand. The old file is kept as `loopn.toml.bak`.
+
+A running controller notices the change within a few seconds and applies models, efforts and the three lists at once, for the next call. Anything else it finds changed in the file waits for a restart, and the page and the terminal say what. Changing the autonomy level is a policy change, applied at once as `loopn project add` would: plans approved under the old level wait to be approved again (see Approving a plan again). `tests/test_settings.py`.
+
+## Notifications
+
+```toml
+[notify]
+desktop = true                                   # notify-send on the machine running Loopn (the default)
+ntfy = "https://ntfy.sh/loopn-x7hq2c9wmd4kt1z"     # a phone, through the ntfy app; off when not set
+ntfy_token_env = "NTFY_TOKEN"                     # for an ntfy server that asks for a token
+command = ["/home/me/bin/page-me"]               # any program: gets the title and text as its last two arguments
+events = ["approval", "blocked", "login", "limit", "done"]
+```
+
+| Event | When |
+| --- | --- |
+| `approval` | A plan waits for approval, or a supervised pull request passed its checks and waits to be let merge |
+| `blocked` | A goal or a task is blocked |
+| `login` | An agent's login expired |
+| `limit` | A login's limit is used up (work goes to the other agents meanwhile) |
+| `done` | A goal is done |
+
+The controller sends them, so they arrive whether or not the dashboard is open. A restart neither repeats a notice nor sends the ones from before it started, and a login or limit notice for one account is sent at most once in 30 minutes. A notice that cannot be sent never stops the work. The Settings page sets `desktop` and `ntfy`, generates a random topic and sends a test notice.
+
+An ntfy topic can be read by anyone who knows its name, and a notice carries the goal's words, so use a long random topic (the page's **Random topic** makes one), or an ntfy server of your own with a token. The browser notices are separate: turned on per browser in Settings, shown by the open dashboard tab while it is in the background. `tests/test_notify.py`.
+
+## Running as a service
+
+```bash
+loopn service install            # write the unit, then enable and start it
+loopn service status             # running or not, the dashboard's address, where the logs are
+journalctl --user -u loopn-<project> -f
+loopn service uninstall
+```
+
+`install` writes a systemd user unit (`~/.config/systemd/user/loopn-<project>.service`) that runs `loopn up` from the project's directory with the `PATH` you had when installing, so it finds the same `claude`, `codex` and `git`, and starts it again 30 seconds after it stops with an error. It starts when you log in; `loginctl enable-linger $USER` starts it at boot and keeps it running after you log out.
+
+Two things stay out of the unit file. The dashboard's access token is made at install and kept in `~/.config/loopn/loopn-<project>.env` (readable by you only), so the dashboard's address stays the same across restarts. The GitHub token is asked of the GitHub CLI (`gh auth token`) each time the service starts, so it is written nowhere new; on a machine without `gh`, `--save-token` writes the token in your environment into that same file instead. `install` refuses while another controller is running on the same home. `--port` and `--no-start` do what they say. `tests/test_service.py`.
 
 The output comes from the agents' own streams: Claude Code's `--output-format stream-json`, Codex's `--json`. The controller copies each line, as normalized events, to `<home>/live/` while the agent runs (at most 4000 events or 1.5 MB per run; the newest 60 files are kept). Nothing in the pipeline reads those files, so the view can be wrong or missing without a task being affected. `stream = false` on a Claude agent goes back to the plain JSON output.
 
@@ -465,13 +544,13 @@ Every stage change is one SQLite transaction, and a push, a pull request, a clos
 | Verify | Loopn builds a tree from the files (ignoring any `.git` the agent created), diffs it against the base, and refuses changes outside the task's scope, changes to protected paths (in any letter case), symlinks, oversized files and likely secrets. Tests run on a fresh export with the command from project policy, then the acceptance tests and the canary. |
 | Publish | With several attempts at once, the attempt first takes its turn and is put on the branch as it is now (see Parallel tasks). Loopn creates the commit itself, pushes one branch and opens one pull request whose body is a report of what Loopn checked, not what the agent claims. It refuses any tree without a passing verdict for that exact base, tree, test command and policy. |
 | CI | Only check runs on the pushed commit count, all of them: GitHub sends 100 at a time and Loopn reads on until it has them all (up to 1000). A skipped required check is a failure, and a failure sends the work back with the CI result. A check that has not reported after the CI timeout blocks the task (below). A request from a listed reviewer does the same as a failure (see Review comments). While no check has passed, Loopn also reads the pull request at each poll (below). |
-| Merge | Loopn looks at the branch (below) and merges with the verified SHA, or the owner merges on GitHub in `supervised` mode. Dependent tasks then start from the merged result. |
+| Merge | Loopn looks at the branch (below) and merges with the verified SHA, in `supervised` mode once the owner lets it (or the owner merges it on GitHub). Dependent tasks then start from the merged result. |
 
 The wait for CI has a limit, counted from the push: `ci_timeout_minutes` in `[policy]`, a whole number of minutes from 1 to 1440, 120 when it is not set. A required check that no workflow reports, or a runner that never starts, would otherwise hold the attempt, and with it the project's turn to merge, for ever. When no result has come by then the attempt ends, the task is blocked for the owner with the reason, and the pull request stays open. Nothing is charged to the agent: its attempt count and its record are untouched, and the task is not tried again, because the next attempt would wait for the same check. `loopn retry` goes on with the same pull request and counts the limit again from the retry. A check that fails is sent back at once, and one that passes late still passes, so the limit only ever ends a wait that has no result.
 
 While a check has not passed, whether it has not reported, is still running or has failed, Loopn also reads the pull request at each poll, because a check says nothing about what the owner does on GitHub. A pull request the owner merged ends the task as done, with that merge, even when its check never reported or failed after the merge: it is not sent back, and the wait does not run to the limit. One closed by someone else, or one someone pushed to, blocks the task with that reason and is not closed by Loopn; `loopn retry` is the way on (see Taking up a blocked task). A pull request that Loopn closed itself, to send the work back, is not mistaken for either.
 
-The branch can move while CI runs: the owner pushed, or a bot did. GitHub merges the pull request into the branch as it is when the merge is sent, so before sending it Loopn fetches the branch. Where the change was checked, it merges. Anywhere else it puts the change on the branch as it is now, the way GitHub will (a three-way merge of trees, nothing checked out), and runs the project's tests, the acceptance tests and the canary on that result; the merge is sent only if they pass. If the change conflicts with what arrived, the task is blocked with `conflict with <commit> after the pull request was opened: <files>`. If it no longer passes there, it is blocked with `the branch moved to <commit> after the pull request was opened, and the change no longer passes there: <why>`, and the verdict is on record. Nothing is merged or closed, the pull request stays open for the owner, and nothing is charged to the agent: its work was right on the branch it was made for. In `supervised` mode the owner merges, so Loopn does not look. A push in the seconds between this look and GitHub's merge is not noticed; GitHub's branch protection setting that requires a branch to be up to date before merging closes that, by refusing the merge. `tests/test_moved_base.py`.
+The branch can move while CI runs: the owner pushed, or a bot did. GitHub merges the pull request into the branch as it is when the merge is sent, so before sending it Loopn fetches the branch. Where the change was checked, it merges. Anywhere else it puts the change on the branch as it is now, the way GitHub will (a three-way merge of trees, nothing checked out), and runs the project's tests, the acceptance tests and the canary on that result; the merge is sent only if they pass. If the change conflicts with what arrived, the task is blocked with `conflict with <commit> after the pull request was opened: <files>`. If it no longer passes there, it is blocked with `the branch moved to <commit> after the pull request was opened, and the change no longer passes there: <why>`, and the verdict is on record. Nothing is merged or closed, the pull request stays open for the owner, and nothing is charged to the agent: its work was right on the branch it was made for. In `supervised` mode Loopn looks the same way once the owner has let the pull request merge; one the owner merges on GitHub by hand is not looked at. A push in the seconds between this look and GitHub's merge is not noticed; GitHub's branch protection setting that requires a branch to be up to date before merging closes that, by refusing the merge. `tests/test_moved_base.py`.
 
 Loopn never deletes a branch. A rejected attempt's pull request is closed and its branch, `loopn/<task>-<id>-<attempt>`, stays on the remote, so the owner can read what was tried and what the checks said about it. They can be deleted on GitHub whenever they are of no use.
 
@@ -528,7 +607,7 @@ History stays linear, and every merged commit was verified on top of the commit 
 Limits, stated on purpose:
 
 - Two changes that each pass alone and fail together are stopped at the second check. The one that merges second is charged as a failed attempt (`verification`) and counts in its agent's record.
-- An attempt that waits for its turn, for CI or for the owner keeps one of the project's seats, and the turn is held through CI and the merge. Agent work and checks overlap; CI and merging are one at a time per project. With `supervised`, the turn is held until the owner merges.
+- An attempt that waits for its turn, for CI or for the owner keeps one of the project's seats, and the turn is held through CI and the merge. Agent work and checks overlap; CI and merging are one at a time per project. With `supervised`, the turn is held until the owner merges or lets it merge.
 - A push to the branch by someone else after an attempt's pull request was opened is noticed when the merge is about to be sent, and the change is checked on the branch as it is then (see CI). One in the seconds between that look and GitHub's merge is not.
 - All of it is threads in one controller process. N agents running at once use their quota N times as fast.
 - Tested with real threads and real Git against the mock agent and the fake GitHub. Not yet run with real agents or on GitHub.
@@ -567,7 +646,7 @@ Loopn looks once CI is green, each time it checks the pull request, in every aut
 Limits, stated on purpose:
 
 - At most 30 comments, 1500 characters each and 8000 in all go to the agent. A count says how many were left out. Loopn reads up to 300 reviews, 300 line comments and 300 pull request comments per look, oldest first.
-- In `autonomous` and `assisted` Loopn merges in the same pass in which it sees CI green, so a request has to be on the pull request by then; `supervised` leaves the merge to you and keeps looking until you do it. A request written after Loopn's last look is too late: the merge it then sends is bound to the verified commit and cannot merge anything else.
+- In `autonomous` and `assisted` Loopn merges in the same pass in which it sees CI green, so a request has to be on the pull request by then; `supervised` waits for you to merge it or let it merge, and keeps looking until then. A request written after Loopn's last look is too late: the merge it then sends is bound to the verified commit and cannot merge anything else.
 - The reviewers' words are shown to an agent that has the repository: list only people whose instructions you would give it yourself.
 - Run against the fake GitHub, not yet against GitHub. Whether the token's pull request permission covers all three lists has not been checked there.
 
@@ -798,6 +877,10 @@ The single `[adapter]` table, with `kind = "claude"` in `[planner]` and `[tester
 | `loopn/adapters/` | Adapter result type, the mock adapter, the Claude Code and Codex adapters |
 | `loopn/sandbox.py` | bubblewrap runner, Landlock network rule, plain runner; streams output while a command runs |
 | `loopn/live.py` | Turns Claude Code and Codex output into events in per-run files; reads them back |
+| `loopn/limits.py` | Each login's limits: read from a run's output, from `claude -p /usage`, and from `codex app-server`; the watch that reads them while the controller runs |
+| `loopn/settings.py` | What the Settings page may change in `loopn.toml`, the line-preserving edit, and applying a change to a running controller |
+| `loopn/notify.py` | Which events become notices, and sending them to the desktop, ntfy and a command |
+| `loopn/service.py` | `loopn service`: the systemd user unit and its env file |
 | `loopn/server.py`, `loopn/web/index.html` | `loopn serve` and `loopn up`: the API and the dashboard, built from `web/` |
 | `web/` | The dashboard's source: React and TypeScript, built with Vite into one file (`npm run build`) |
 | `loopn/evals.py`, `loopn/evalset.py` | `loopn eval`: the harness, the classification and report, and the fixed task set |

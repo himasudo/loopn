@@ -21,6 +21,27 @@ if args == ["login", "status"]:             # a `logged-out` file in CODEX_HOME 
     print("Logged in using ChatGPT")
     sys.exit(0)
 
+if args == ["app-server"]:                  # answers the requests it gets, one JSON object per line, until stdin ends
+    home = os.environ.get("CODEX_HOME", "")
+    full = bool(home) and os.path.exists(os.path.join(home, "OUT_OF_QUOTA"))
+    resets = int(time.time()) + 5400
+    print(json.dumps({"method": "remoteControl/status/changed", "params": {"status": "disabled"}}), flush=True)
+    for line in sys.stdin:
+        request = json.loads(line)
+        if request.get("id") == 1:
+            print(json.dumps({"id": 1, "result": {"userAgent": "fake", "codexHome": home}}), flush=True)
+        elif request.get("method") == "account/rateLimits/read":
+            if os.path.exists(os.path.join(home, "NO_LIMITS")):
+                print(json.dumps({"id": request["id"], "error": {"code": -32600, "message": "not signed in"}}), flush=True)
+                continue
+            primary = {"usedPercent": 100 if full else 8, "windowDurationMins": 300, "resetsAt": resets}
+            secondary = {"usedPercent": 41, "windowDurationMins": 10080, "resetsAt": resets + 86400}
+            print(json.dumps({"id": request["id"], "result": {
+                "ordinaryUsageAllowed": not full, "rateLimits": {
+                    "limitId": "codex", "primary": primary, "secondary": secondary, "planType": "plus",
+                    "rateLimitReachedType": "primary" if full else None}}}), flush=True)
+    sys.exit(0)
+
 REQUIRED = {"exec", "--json", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config",
             "--dangerously-bypass-approvals-and-sandbox"}
 if not REQUIRED <= set(args) or args[-1] != "-":

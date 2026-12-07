@@ -46,6 +46,7 @@ export function describe(e: LoopnEvent, n: Names): { text: string; tone: Tone } 
       return { text: `${attempt}: ${label}${d.pr_number ? ` (PR #${d.pr_number})` : ""}${d.adapter ? ` · ${d.adapter}` : ""}`, tone: i === 5 || i === 3 ? "ok" : "neutral" };
     }
     case "attempt.verdict": return { text: `${attempt}: verdict recorded`, tone: "neutral" };
+    case "attempt.merge_approved": return { text: `${attempt}: ${d.by ? `${d.by} let it merge` : "let merge"}`, tone: "ok" };
     case "attempt.integrating": return { text: `${attempt}: merging`, tone: "info" };
     case "attempt.resumed": return { text: `${attempt} resumed at ${STEPS[STAGES.indexOf(String(d.stage))] || d.stage}`, tone: "info" };
     case "attempt.ended": {

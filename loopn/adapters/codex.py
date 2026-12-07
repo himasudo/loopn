@@ -15,8 +15,10 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import sys
 import tempfile
 
+from .. import limits
 from ..sandbox import HOME
 from .base import (ADAPTER_UNAVAILABLE, AUTH_EXPIRED, CRASHED, FAILED, OK, QUOTA_EXHAUSTED, TIMEOUT,
                    AdapterUnavailable, Result)
@@ -205,6 +207,21 @@ class CodexAdapter:
             if isinstance(value, dict):
                 return value
         raise ValueError("the agent gave no JSON object")
+
+    def read_limits(self):
+        """The login's plan and the windows of its limits, from `codex app-server`; None when it does not say.
+
+        It calls no model, so reading costs nothing of the subscription."""
+        python = getattr(self.runner, "python", None) or sys.executable
+        with tempfile.TemporaryDirectory(prefix="loopn-limits-") as scratch:
+            try:
+                code, output = self.runner.run([python, "-I", "-c", limits.CODEX_DRIVER, self.binary, "20"], cwd=scratch,
+                                               timeout=40, network="https", ro=[self.root],
+                                               rw=[(self.config_dir, HOME + "/.codex")], env=self._env(),
+                                               capture=40_000, writable=False)
+            except OSError:
+                return None
+        return limits.from_codex(limits.codex_answer(output))
 
     def model_warning(self):
         """Why the configured model may be refused, or None: Codex did not list it for this login."""

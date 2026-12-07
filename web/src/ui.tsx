@@ -65,10 +65,10 @@ export function Steps({ steps, labels }: { steps: Step[]; labels?: boolean }) {
   );
 }
 
-export function Meter({ value, max, kind }: { value: number; max: number; kind?: string }) {
+export function Meter({ value, max, kind, tone }: { value: number; max: number; kind?: string; tone?: Tone }) {
   const share = max > 0 ? Math.min(1, value / max) : 0;
   return (
-    <div className={`meter ${kind || ""}`}>
+    <div className={`meter ${kind || ""} ${tone ? `tone-${tone}` : ""}`} role="meter" aria-valuenow={Math.round(value)} aria-valuemin={0} aria-valuemax={max}>
       <i style={{ width: `${Math.round(share * 100)}%` }} />
     </div>
   );

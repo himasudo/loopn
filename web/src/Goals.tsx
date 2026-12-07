@@ -1,19 +1,23 @@
 import { useMemo, useState } from "react";
-import { Ban, Check, ChevronDown, ChevronRight, ExternalLink, Eye, FlaskConical, Inbox, RotateCcw, Send, Sparkles, X } from "lucide-react";
+import { Ban, Check, ChevronDown, ChevronRight, ExternalLink, Eye, FileDiff, FlaskConical, GitMerge, Inbox, RotateCcw, Send, Sparkles, X } from "lucide-react";
 import { api, type Goal, type State, type Task } from "./api";
-import { GOAL, TASK, ago, plural, progress, safeUrl } from "./format";
+import type { DiffTarget } from "./Diff";
+import { GOAL, TASK, ago, awaitsMerge, plural, progress, safeUrl } from "./format";
 import type { LiveTarget } from "./Live";
 import { Badge, Card, ConfirmButton, Empty, Meter, Steps, Vendor, useAction } from "./ui";
 
 type Filter = "all" | "active" | "attention" | "done";
 const ACTIVE = new Set(["QUEUED", "PLANNED", "NEEDS_OWNER", "RUNNING", "MANUAL"]);
 
-export function Goals({ state, watch, open, setOpen }: {
-  state: State; watch: (t: LiveTarget) => void; open: Set<string>; setOpen: (fn: (s: Set<string>) => Set<string>) => void;
+export function Goals({ state, watch, review, open, setOpen }: {
+  state: State; watch: (t: LiveTarget) => void; review: (t: DiffTarget) => void; open: Set<string>;
+  setOpen: (fn: (s: Set<string>) => Set<string>) => void;
 }) {
+  const supervised = state.project?.autonomy === "supervised";
   const [filter, setFilter] = useState<Filter>("all");
   const kinds = useMemo(() => new Map(state.agents.map((a) => [a.name, a.kind])), [state.agents]);
-  const needs = (g: Goal) => g.phase?.state === "AWAITING_APPROVAL" || g.state === "BLOCKED" || !!g.phase?.tasks.some((t) => t.state === "BLOCKED");
+  const needs = (g: Goal) => g.phase?.state === "AWAITING_APPROVAL" || g.state === "BLOCKED"
+    || !!g.phase?.tasks.some((t) => t.state === "BLOCKED" || t.attempts.some((a) => awaitsMerge(a, supervised)));
   // Loopn works on the oldest unfinished goal of a project; the others wait their turn in order of age.
   const queue = useMemo(() => state.goals.filter((g) => ACTIVE.has(g.state) && g.id).sort((a, b) => (a.created || 0) - (b.created || 0)),
                         [state.goals]);
@@ -58,8 +62,8 @@ export function Goals({ state, watch, open, setOpen }: {
           next.add(expanded ? "closed:" + key : "open:" + key);
           return next;
         });
-        return <GoalCard key={key} goal={g} kinds={kinds} watch={watch} expanded={expanded} toggle={flip} openTasks={open}
-                         toggleTask={toggle} position={position(g)} />;
+        return <GoalCard key={key} goal={g} kinds={kinds} watch={watch} review={review} expanded={expanded} toggle={flip} openTasks={open}
+                         toggleTask={toggle} position={position(g)} supervised={supervised} />;
       })}
     </div>
   );
@@ -96,9 +100,9 @@ function Composer({ disabled }: { disabled: boolean }) {
   );
 }
 
-function GoalCard({ goal, kinds, watch, expanded, toggle, openTasks, toggleTask, position }: {
-  goal: Goal; kinds: Map<string, string>; watch: (t: LiveTarget) => void; expanded: boolean; toggle: () => void;
-  openTasks: Set<string>; toggleTask: (key: string) => void; position: number;
+function GoalCard({ goal, kinds, watch, review, expanded, toggle, openTasks, toggleTask, position, supervised }: {
+  goal: Goal; kinds: Map<string, string>; watch: (t: LiveTarget) => void; review: (t: DiffTarget) => void; expanded: boolean;
+  toggle: () => void; openTasks: Set<string>; toggleTask: (key: string) => void; position: number; supervised: boolean;
 }) {
   const [label, tone] = GOAL[goal.state] || [goal.state, "neutral"];
   const tasks = goal.phase?.tasks || [];
@@ -137,7 +141,8 @@ function GoalCard({ goal, kinds, watch, expanded, toggle, openTasks, toggleTask,
           {tasks.length > 0 && (
             <div>
               {tasks.map((t) => (
-                <TaskRow key={t.id} task={t} siblings={tasks} kinds={kinds} watch={watch} open={openTasks.has(t.id)} toggle={() => toggleTask(t.id)} />
+                <TaskRow key={t.id} task={t} siblings={tasks} kinds={kinds} watch={watch} review={review} open={openTasks.has(t.id)}
+                         toggle={() => toggleTask(t.id)} supervised={supervised} />
               ))}
             </div>
           )}
@@ -207,10 +212,11 @@ function PlanReview({ goal }: { goal: Goal }) {
   );
 }
 
-function TaskRow({ task, siblings, kinds, watch, open, toggle }: {
-  task: Task; siblings: Task[]; kinds: Map<string, string>; watch: (t: LiveTarget) => void; open: boolean; toggle: () => void;
+function TaskRow({ task, siblings, kinds, watch, review, open, toggle, supervised }: {
+  task: Task; siblings: Task[]; kinds: Map<string, string>; watch: (t: LiveTarget) => void; review: (t: DiffTarget) => void;
+  open: boolean; toggle: () => void; supervised: boolean;
 }) {
-  const p = progress(task, siblings);
+  const p = progress(task, siblings, supervised);
   const [label, tone] = TASK[task.state] || [task.state, "neutral"];
   const shown = p.running || p.last;
   const [busy, run] = useAction();
@@ -222,6 +228,8 @@ function TaskRow({ task, siblings, kinds, watch, open, toggle }: {
         ? { kind: "attempt", id: shown.id, title: `${shown.agent || "agent"} · ${task.name} · attempt ${shown.n}`, running: false }
         : null;
   const pr = safeUrl(shown?.pr_url);
+  const changes = (a: { id: string; n: number; agent: string | null }) =>
+    review({ attempt: a.id, title: `${task.name} · attempt ${a.n}${a.agent ? ` · ${a.agent}` : ""}` });
   return (
     <div className="task">
       <div className="task-row" onClick={toggle}>
@@ -237,6 +245,13 @@ function TaskRow({ task, siblings, kinds, watch, open, toggle }: {
           {shown?.pr && (pr ? (
             <a className="btn sm ghost" href={pr} target="_blank" rel="noopener noreferrer"><ExternalLink size={13} /> #{shown.pr}</a>
           ) : <span className="small faint">#{shown.pr}</span>)}
+          {awaitsMerge(shown, supervised) ? (
+            <button className="btn sm ok" title="Look at the change, then let it merge" onClick={() => changes(shown!)}>
+              <GitMerge size={13} /> Review & merge
+            </button>
+          ) : shown?.changed && (
+            <button className="btn sm ghost" title="What this attempt changed" onClick={() => changes(shown)}><FileDiff size={13} /> Changes</button>
+          )}
           {target && <button className="btn sm" onClick={() => watch(target)}><Eye size={13} /> {target.running ? "Watch" : "Log"}</button>}
           {task.state === "BLOCKED" && task.tests > 0 && (
             <button className="btn sm ghost" disabled={busy} title="The acceptance tests, not the work, were wrong: have them written again, then retry"
@@ -278,6 +293,7 @@ function TaskRow({ task, siblings, kinds, watch, open, toggle }: {
                     <Badge tone={a.state === "DONE" ? "ok" : a.state === "FAILED" ? "bad" : a.state === "RUNNING" ? "info" : "neutral"}>
                       {a.state === "DONE" ? "merged" : a.state.toLowerCase()}
                     </Badge>
+                    {a.changed && <button className="btn sm ghost icon" title="Show the change" onClick={() => changes(a)}><FileDiff size={13} /></button>}
                     {a.live && <button className="btn sm ghost icon" title="Show log"
                       onClick={() => watch({ kind: "attempt", id: a.id, title: `${a.agent || "agent"} · ${task.name} · attempt ${a.n}`, running: a.state === "RUNNING" })}><Eye size={13} /></button>}
                   </div>

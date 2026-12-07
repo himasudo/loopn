@@ -11,9 +11,15 @@ if args == ["--version"]:
     sys.exit(0)
 if args == ["auth", "status"]:              # a `logged-out` file in the login directory stands for no login
     out = os.path.isfile(os.path.join(os.environ.get("CLAUDE_CONFIG_DIR", ""), "logged-out"))
-    print(json.dumps({"loggedIn": not out, "authMethod": "none" if out else "claude.ai"}, indent=2))
+    status = {"loggedIn": not out, "authMethod": "none" if out else "claude.ai"}
+    if not out:
+        status["subscriptionType"] = "pro"
+    print(json.dumps(status, indent=2))
     sys.exit(1 if out else 0)
 prompt = sys.stdin.read()
+CONFIG = os.environ.get("CLAUDE_CONFIG_DIR", "")
+FULL = bool(CONFIG) and os.path.exists(os.path.join(CONFIG, "OUT_OF_QUOTA"))
+RESETS = int(time.time()) + 7200              # when the fake's five-hour window resets
 
 
 def finish(code, **fields):
@@ -36,6 +42,21 @@ def event(**fields):
 
 event(type="system", subtype="init", model="fake-model", tools=["Bash", "Edit"])
 
+if prompt.strip() == "/usage":                 # the real CLI answers this itself, without calling a model
+    finish(0, is_error=False, num_turns=0, total_cost_usd=0, result=(
+        "You are currently using your subscription to power your Claude Code usage\n\n"
+        "Current session: %d%% used \u00b7 resets 4pm (UTC)\n"
+        "Current week (all models): 57%% used \u00b7 resets Dec 9, 8:30am (UTC)\n\n"
+        "What's contributing to your usage?\n" % (100 if FULL else 12)))
+
+
+def limits(rejected=False):
+    event(type="rate_limit_event", rate_limit_info={
+        "status": "rejected" if rejected else "allowed", "resetsAt": RESETS, "rateLimitType": "five_hour",
+        "unifiedWindows": {"five_hour": {"utilization": 1.0 if rejected else 0.12, "resetsAt": RESETS,
+                                         "status": "rejected" if rejected else "allowed"},
+                           "seven_day": {"utilization": 0.57, "resetsAt": RESETS + 86400, "status": "allowed"}}})
+
 config = os.environ.get("CLAUDE_CONFIG_DIR", "")
 if config and os.path.isdir(config):
     with open(os.path.join(config, "seen-by-cli"), "w") as handle:   # proves the login directory is writable
@@ -43,7 +64,8 @@ if config and os.path.isdir(config):
     with open(os.path.join(config, "argv.json"), "w") as handle:
         json.dump(args, handle)
 
-if config and os.path.exists(os.path.join(config, "OUT_OF_QUOTA")):      # a test switches the whole login off
+if FULL:                                                                  # a test switches the whole login off
+    limits(rejected=True)
     finish(1, is_error=True, result="Claude usage limit reached. Your limit will reset at 3pm.")
 
 TESTS = '''import sys
@@ -75,6 +97,7 @@ if "--json-schema" in args:
         finish(0, is_error=False, result=json.dumps(plan))
     finish(0, is_error=False, result="planned", structured_output=plan)
 if "QUOTA" in prompt:
+    limits(rejected=True)
     finish(1, is_error=True, result="Claude usage limit reached. Your limit will reset at 3pm.")
 if "LOGIN" in prompt:
     finish(1, is_error=True, result="Invalid API key · Please run /login")
@@ -97,4 +120,5 @@ with open("src/calc.py", "w") as handle:
     handle.write(body)
 event(type="user", parent_tool_use_id=None, message={"role": "user", "content": [
     {"type": "tool_result", "tool_use_id": "t1", "content": "The file src/calc.py has been updated."}]})
+limits()
 finish(0, is_error=False, result="Added mul to src/calc.py. This mentions a rate limit only in passing.")

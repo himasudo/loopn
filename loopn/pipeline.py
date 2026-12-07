@@ -12,7 +12,9 @@ reconcile with GitHub before sending anything.
 
 What happens without the owner depends on the project's autonomy level:
 `autonomous` approves plans that are inside the project limits and merges pull
-requests; `assisted` only merges; `supervised` waits for the owner for both.
+requests; `assisted` only merges; `supervised` waits for the owner for both. The
+owner lets a supervised pull request merge from the dashboard or `loopn merge`,
+or merges it on GitHub.
 
 With `parallel` above 1, that many threads each take an attempt, so tasks of one
 project are worked on side by side. They share the checks and the merge: an
@@ -401,7 +403,7 @@ class Pipeline:
                 if result.status in ADAPTER_UNAVAILABLE:
                     # Not the task's fault: mark the agent down and route the same attempt again.
                     store.agent_unavailable(attempt_id, fence, ctx["adapter"], result.status,
-                                            self.fleet.until(result.status), result.detail)
+                                            self.fleet.until(result.status, ctx["adapter"]), result.detail)
                     self._cleanup(attempt_id)
                     continue
                 if result.status != OK:
@@ -496,8 +498,8 @@ class Pipeline:
                 if asked:
                     self._send_back(attempt_id, fence, ctx, "review: " + asked)
                     return PROGRESS
-                if not merges:
-                    store.release(attempt_id, fence, retry_in=self.poll)
+                if not merges and not store.merge_approved(attempt_id, ctx["commit_sha"]):
+                    store.release(attempt_id, fence, retry_in=self.poll)     # supervised: the owner lets it merge
                     return WAITING
                 if not self._still_fits(repo, policy, ctx, attempt_id, fence):
                     return PROGRESS
@@ -520,7 +522,8 @@ class Pipeline:
             return True
         if pull["merged"]:
             merge_sha = pull["merge_sha"] or ctx["commit_sha"]
-            if policy["autonomy"]["level"] in ("autonomous", "assisted"):
+            if (policy["autonomy"]["level"] in ("autonomous", "assisted")
+                    or store.merge_approved(attempt_id, ctx["commit_sha"])):
                 self._record_merge(attempt_id, fence, ctx, merge_sha)
             crash_point("before_complete")
             store.complete(attempt_id, fence, merge_sha)
