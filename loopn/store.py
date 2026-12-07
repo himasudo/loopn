@@ -288,6 +288,9 @@ CREATE TABLE IF NOT EXISTS hidden(
  behaviors TEXT NOT NULL, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS agent_health(
  name TEXT PRIMARY KEY, status TEXT NOT NULL, until REAL NOT NULL, reason TEXT NOT NULL, since REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS agent_runs(
+ seq INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT NOT NULL, job TEXT NOT NULL,
+ started REAL NOT NULL, ended REAL NOT NULL, status TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS events(
  seq INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, entity TEXT NOT NULL,
  entity_id TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL);
@@ -298,6 +301,7 @@ INDEXES = """
 CREATE UNIQUE INDEX IF NOT EXISTS one_integrating_attempt_per_project
  ON attempts(project_id) WHERE state='RUNNING' AND integrating=1;
 CREATE INDEX IF NOT EXISTS events_of_one_entity ON events(entity, entity_id);
+CREATE INDEX IF NOT EXISTS agent_runs_by_time ON agent_runs(started);
 """
 
 STAGES = ("CLAIMED", "WORKSPACE", "FROZEN", "VERIFIED", "PUBLISHED", "CI_GREEN")
@@ -316,7 +320,7 @@ PR_MOVED = "pull request head changed after verification"
 RATE_LIMIT_NOTE = "waiting: GitHub rate limit"
 NOTE_END = " | "
 _TABLES = ("projects", "phases", "tasks", "approvals", "attempts", "operations", "verdicts", "goals", "hidden",
-           "agent_health", "events")
+           "agent_health", "agent_runs", "events")
 GOAL_LIVE = ("QUEUED", "PLANNED", "NEEDS_OWNER", "RUNNING")
 AUTONOMY_PRINCIPAL = "loopn:autonomy"
 # Why the queued tasks of a plan were blocked when the project's policy changed. `Store.reapprove` queues them again.
@@ -1002,8 +1006,31 @@ class Store:
             self.event(cursor, "task", task_id, "cancel_requested", {"state": new_state})
             return new_state
 
-    def retry(self, task_id, *, new_attempt=False):
+    def retry_goal(self, goal_id, by):
+        """The owner has a goal planned again whose plan never ran: the planner failed, or the plan was rejected.
+
+        The goal goes back to the end of the queue, so a goal being worked on is not displaced (planning it would
+        supersede that goal's plan). A goal blocked by one of its tasks is taken up by retrying that task instead.
+        """
+        with self.tx() as cursor:
+            goal = cursor.execute("""SELECT g.*, ph.state AS phase_state FROM goals g
+                LEFT JOIN phases ph ON ph.id=g.phase_id WHERE g.id=?""", (goal_id,)).fetchone()
+            if goal is None:
+                raise Conflict("unknown goal")
+            if goal["state"] != "BLOCKED":
+                raise Conflict("the goal is %s, not blocked" % goal["state"].lower().replace("_", " "))
+            if goal["phase_id"] is not None and goal["phase_state"] not in ("REJECTED", "SUPERSEDED"):
+                raise Conflict("the goal's plan was approved; retry its blocked task instead")
+            cursor.execute("UPDATE goals SET state='QUEUED',reason=NULL,phase_id=NULL,created=? WHERE id=?",
+                           (self.clock(), goal_id))
+            self.event(cursor, "goal", goal_id, "retried", {"by": by, "was": goal["reason"]})
+            return goal["text"]
+
+    def retry(self, task_id, *, new_attempt=False, new_tests=False):
         """The owner takes up a blocked task again. Returns what was done, for the caller to say.
+
+        `new_tests` forgets the task's acceptance tests, for when the owner judges them wrong rather than the
+        work: a new attempt is queued and a tester writes them again before it starts.
 
         An attempt whose pull request is still there is carried on from where it stopped (`how` is "resumed"): it
         was waiting for something outside Loopn, such as a CI result, a review GitHub requires, or a check run again
@@ -1034,7 +1061,11 @@ class Store:
                     and not (last["detail"] or "").startswith(PR_CLOSED)
                     and cursor.execute("SELECT 1 FROM operations WHERE idem_key=?", (last["id"] + ":close",)).fetchone() is None):
                 open_pr = last
-            if open_pr is not None and not new_attempt and not (open_pr["detail"] or "").startswith(PR_MOVED):
+            if new_tests:
+                cursor.execute("DELETE FROM hidden WHERE task_id=?", (task_id,))
+                self.event(cursor, "task", task_id, "hidden_tests_dropped", {"by": "owner"})
+            if (open_pr is not None and not new_attempt and not new_tests
+                    and not (open_pr["detail"] or "").startswith(PR_MOVED)):
                 done = self._resume(cursor, task, open_pr)
             else:
                 done = self._queue(cursor, task, open_pr)
@@ -1107,6 +1138,71 @@ class Store:
         """{name: {status, until, reason}} for the agents whose cooldown has not ended."""
         rows = self.db.execute("SELECT * FROM agent_health WHERE until>?", (self.clock(),)).fetchall()
         return {row["name"]: {"status": row["status"], "until": row["until"], "reason": row["reason"]} for row in rows}
+
+    def agents_ready(self, names, by):
+        """Forget the cooldowns of `names`: their owner says they can be used again (a quota that has reset, a
+        login renewed). Returns the names that were cooling down. The next run that finds otherwise marks them again."""
+        with self.tx() as cursor:
+            cleared = []
+            for name in names:
+                row = cursor.execute("SELECT 1 FROM agent_health WHERE name=? AND until>?", (name, self.clock())).fetchone()
+                cursor.execute("DELETE FROM agent_health WHERE name=?", (name,))
+                if row is not None:
+                    cleared.append(name)
+                    self.event(cursor, "agent", name, "ready", {"by": by})
+            return cleared
+
+    def agent_run(self, agent, job, started, ended, status):
+        """Note one run of an agent's CLI (job: plan, implement or test), for the usage the dashboard shows.
+
+        It is a record only: nothing decides anything from it. Subscription plans meter use in windows of
+        hours, so the owner can see how much of each window the runs took."""
+        with self.tx() as cursor:
+            cursor.execute("INSERT INTO agent_runs(agent,job,started,ended,status) VALUES(?,?,?,?,?)",
+                           (str(agent), str(job), float(started), float(ended), str(status)[:40]))
+
+    def agent_usage(self, since):
+        """{agent: {"runs": n, "seconds": s, "jobs": {job: n}, "limited": n}} for the runs that started after `since`."""
+        usage = {}
+        for row in self.db.execute("SELECT agent, job, ended-started AS took, status FROM agent_runs WHERE started>?",
+                                   (since,)):
+            entry = usage.setdefault(row["agent"], {"runs": 0, "seconds": 0.0, "jobs": {}, "limited": 0})
+            entry["runs"] += 1
+            entry["seconds"] += max(0.0, row["took"] or 0.0)
+            entry["jobs"][row["job"]] = entry["jobs"].get(row["job"], 0) + 1
+            entry["limited"] += row["status"] in ("quota_exhausted", "auth_expired")
+        return usage
+
+    # ---- pausing: the controller starts nothing new while paused ------------------------------
+
+    def paused(self):
+        """None while running, else {"by": who, "at": when}. Read on every tick, so a pause from another
+        process (the dashboard, `loopn pause`) takes effect without a restart."""
+        row = self.db.execute("SELECT v FROM settings WHERE k='paused'").fetchone()
+        if row is None:
+            return None
+        try:
+            value = json.loads(row["v"])
+        except ValueError:
+            return {"by": "unknown", "at": None}
+        return value if isinstance(value, dict) else {"by": "unknown", "at": None}
+
+    def set_paused(self, paused, by):
+        """Pause or resume the controller. Returns whether anything changed.
+
+        While paused the controller plans no goal and starts or takes up no attempt. Work it is partway through
+        goes on to the next point where it would wait (an agent's run, a check on GitHub), and then waits there.
+        """
+        with self.tx() as cursor:
+            was = cursor.execute("SELECT 1 FROM settings WHERE k='paused'").fetchone() is not None
+            if paused == was:
+                return False
+            if paused:
+                cursor.execute("INSERT INTO settings VALUES ('paused', ?)", (encode({"by": by, "at": self.clock()}),))
+            else:
+                cursor.execute("DELETE FROM settings WHERE k='paused'")
+            self.event(cursor, "controller", "loopn", "paused" if paused else "resumed", {"by": by})
+            return True
 
     def agent_unavailable(self, attempt_id, fence, name, status, until, reason=""):
         """The agent running this attempt is out of quota or logged out.

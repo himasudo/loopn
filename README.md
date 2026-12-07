@@ -9,12 +9,13 @@ The focus is not on generating more code. It is on making agent-generated change
 ## Features
 
 - **Agent orchestration** — dependency-aware planning, Claude Code and Codex adapters, routing, retries and repair feedback.
+- **Two subscriptions, two tiers** — run on a Claude Pro and a ChatGPT Plus login together: a stronger model at high effort plans, an efficient one implements, and a quota hit on one login moves the work to the other.
 - **Independent verification** — protected paths, scope checks, secret scanning, project tests, optional hidden acceptance tests and mutation canaries.
 - **Crash recovery** — durable SQLite state, leases, fencing and reconciliation of GitHub operations after interruption.
 - **Parallel execution** — isolated task workspaces, serialized merges and re-verification when the base branch changes.
 - **Sandboxing** — Linux bubblewrap and Landlock; agents do not receive the controller's GitHub token or repository history.
 - **GitHub delivery** — pull requests, required CI checks, verified commit SHAs and configurable approval policies.
-- **Live dashboard** — inspect task progress, agent output and approval requests in a browser.
+- **Dashboard** — follow goals, plans, tasks and agent output live; approve plans, retry or cancel tasks, pause the controller and see how much of each subscription Loopn has used.
 
 ## Architecture
 
@@ -54,16 +55,18 @@ The demo requires no agent subscription, GitHub token or network access at runti
 
 ### Use with a GitHub repository
 
-Run these commands from a checkout of a test repository:
+Sign in to each CLI once on its own first (`claude`, then `/login`; `codex login`): Loopn uses those logins, and the desktop apps' logins are not shared with the CLIs. Then run these commands from a checkout of a test repository:
 
 ```bash
 export GITHUB_TOKEN=...  # fine-grained token scoped to the target repository
-loopn init
+loopn init --agent claude --agent codex --tiered
 loopn doctor
 loopn project add
 loopn goal add "Describe the change you want"
-loopn run
+loopn up                 # the controller and the dashboard; `loopn run` is the controller alone
 ```
+
+`--tiered` writes two agents per CLI that share one login: `claude-plan` (Opus, high effort) and `codex-plan` (high effort) plan, `claude-work` (Sonnet) and `codex-work` (medium effort) write the code and the hidden tests. Leave out `--tiered` for one agent per CLI, or `--agent codex` for one subscription. Model names and efforts are plain settings in `loopn.toml`; see [Subscriptions and model tiers](docs/technical-reference.md#subscriptions-and-model-tiers).
 
 Before running, review the generated `loopn.toml`: restrict allowed paths, enable hidden acceptance tests and configure required CI checks. Use supervised mode for initial trials. An empty required-check list does not gate merging on CI.
 
@@ -76,13 +79,15 @@ Before running, review the generated `loopn.toml`: restrict allowed paths, enabl
 ### Monitor execution
 
 ```bash
-loopn status
-loopn serve
+loopn up        # prints http://127.0.0.1:8470/#token=... ; open it
+loopn status    # the same picture in the terminal
+loopn pause     # start nothing new; `loopn resume` goes on
+loopn agents    # versions, cooldowns, `--ready NAME` ends one early
 ```
 
-![Loopn task status dashboard showing a merged pull request after a retry](docs/status-merged.png)
+`loopn serve` runs the dashboard alone, beside a `loopn run` started elsewhere.
 
-*Dashboard from the scripted local demo.*
+![The Loopn dashboard: goals awaiting approval, agents and their subscriptions, and recent activity](docs/dashboard.png)
 
 ## Testing and validation
 

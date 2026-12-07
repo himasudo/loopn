@@ -1,8 +1,9 @@
 """`loopn serve`: goals, tasks, agents and what each agent is doing, in a browser.
 
 The server reads the SQLite file the controller writes (the store allows that: every change is one
-transaction) and tails the live files the controller keeps (live.py). It changes state in three ways,
-each through the store call the command line uses: add a goal, cancel a task, approve or reject a plan.
+transaction) and tails the live files the controller keeps (live.py). It changes state only through the
+store calls the command line uses: add a goal, cancel or retry a task, approve or reject a plan, pause or
+resume the controller, and clear an account's cooldown.
 
 Every request to /api needs the access token as a bearer token. The page itself carries no data, so it
 is served without one; it asks for the token and keeps it in the tab. The server is meant to be reached
@@ -29,13 +30,17 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 from . import live
-from .store import Conflict
+from .agents import shared_down
+from .store import ApprovalLost, Conflict
 
 GOALS, MANUAL_PHASES, EVENTS = 30, 10, 40
 CONTROLLER_FRESH = 10          # seconds: a controller that has not been heard from for longer is not running
 MAX_BODY = 64 * 1024
 MIN_TOKEN = 16
-PAGE = (Path(__file__).with_name("page.html")).read_text(encoding="utf-8")
+PAGE = (Path(__file__).parent / "web" / "index.html").read_text(encoding="utf-8")
+WINDOWS = {"5h": 5 * 3600, "7d": 7 * 86400}   # subscription plans meter use in windows like these
+RUNS = 400                                     # agent runs of the last day sent for the activity chart
+NAME = re.compile(r"[\w.-]{1,64}")
 CSP = ("default-src 'none'; script-src 'nonce-{n}'; style-src 'nonce-{n}'; connect-src 'self'; img-src data:; "
        "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 HEX = r"[0-9a-f]{8,64}"
@@ -78,6 +83,7 @@ class Dashboard:
         self.live_dir = Path(home) / "live"
         self.repository = repository
         self.agents = [dict(agent) for agent in agents]
+        self.accounts = {agent["name"]: agent.get("account") or agent["name"] for agent in self.agents}
         self.web_url = web_url.rstrip("/") if web_url else None
         self.lock = threading.Lock()
 
@@ -112,8 +118,17 @@ class Dashboard:
             db, "SELECT h.task_id, h.tests FROM hidden h JOIN tasks t ON t.id=h.task_id WHERE t.phase_id IN %s", wanted)}
         events = db.execute("SELECT * FROM events ORDER BY seq DESC LIMIT ?", (EVENTS,)).fetchall()
         controller = store.controller()
-        down = {row["name"]: row for row in db.execute("SELECT * FROM agent_health WHERE until>?", (now,))}
+        down = shared_down({row["name"]: {"status": row["status"], "until": row["until"], "reason": row["reason"]}
+                            for row in db.execute("SELECT * FROM agent_health WHERE until>?", (now,))}, self.accounts)
         record = store.agent_outcomes(self.window)
+        usage = {window: store.agent_usage(now - seconds) for window, seconds in WINDOWS.items()}
+        runs = db.execute("SELECT agent, job, started, ended, status FROM agent_runs WHERE started>? "
+                          "ORDER BY started DESC LIMIT ?", (now - 86400, RUNS)).fetchall()
+        counts = {"tasks": {row[0]: row[1] for row in db.execute("SELECT state, COUNT(*) FROM tasks GROUP BY state")},
+                  "goals": {row[0]: row[1] for row in db.execute("SELECT state, COUNT(*) FROM goals GROUP BY state")},
+                  "attempts": db.execute("SELECT COUNT(*) FROM attempts").fetchone()[0],
+                  "merged": db.execute("SELECT COUNT(*) FROM attempts WHERE merge_sha IS NOT NULL").fetchone()[0],
+                  "prs": db.execute("SELECT COUNT(*) FROM attempts WHERE pr_number IS NOT NULL").fetchone()[0]}
         try:
             files = set(os.listdir(self.live_dir))
         except OSError:
@@ -150,25 +165,56 @@ class Dashboard:
 
         plans = [{"id": g["id"], "text": _clip(g["text"], 1500), "state": g["state"], "reason": _clip(g["reason"], 600),
                   "created": g["created"], "plan_live": "plan-%s.jsonl" % g["id"] in files,
+                  "replannable": g["state"] == "BLOCKED" and (
+                      not g["phase_id"] or phases[g["phase_id"]]["state"] in ("REJECTED", "SUPERSEDED")),
                   "phase": phase(phases[g["phase_id"]]) if g["phase_id"] else None} for g in goals]
         plans += [{"id": None, "text": "Plan %d, proposed by hand" % phases[row["id"]]["revision"], "state": "MANUAL",
-                   "reason": "", "created": None, "plan_live": False, "phase": phase(phases[row["id"]])} for row in manual]
+                   "reason": "", "created": None, "plan_live": False, "replannable": False,
+                   "phase": phase(phases[row["id"]])} for row in manual]
         project = next((p for p in projects.values() if p["repository"] == self.repository), None)
         policy = json.loads(project["policy"]) if project else {}
         running = bool(controller and now - controller["at"] <= CONTROLLER_FRESH)
+        paused = store.paused()
+
+        def used(name, window):
+            entry = usage[window].get(name, {"runs": 0, "seconds": 0.0, "jobs": {}, "limited": 0})
+            return {**entry, "seconds": round(entry["seconds"], 1)}
+
+        def health(name):
+            if name not in down:
+                return {"status": "ready", "until": None, "reason": "", "reported_by": None}
+            info = down[name]
+            return {"status": info["status"], "until": info["until"], "reason": _clip(info["reason"], 300),
+                    "reported_by": info.get("agent")}
+
+        agents = [{**agent, **health(agent["name"]),
+                   "judged": record.get(agent["name"], {}).get("judged", 0),
+                   "merged": record.get(agent["name"], {}).get("merged", 0),
+                   "usage": {window: used(agent["name"], window) for window in WINDOWS}}
+                  for agent in self.agents]
+        accounts = []
+        for name in dict.fromkeys(self.accounts.values()):
+            members = [agent for agent in agents if self.accounts[agent["name"]] == name]
+            accounts.append({"name": name, "kind": members[0].get("kind"), "agents": [m["name"] for m in members],
+                             **{key: members[0][key] for key in ("status", "until", "reason", "reported_by")},
+                             "usage": {window: {"runs": sum(m["usage"][window]["runs"] for m in members),
+                                                "seconds": round(sum(m["usage"][window]["seconds"] for m in members), 1),
+                                                "limited": sum(m["usage"][window]["limited"] for m in members)}
+                                       for window in WINDOWS}})
         return {
             "now": now,
             "project": {"name": project["name"], "repository": project["repository"], "base": policy.get("base"),
                         "autonomy": policy.get("autonomy", {}).get("level"),
                         "url": ("%s/%s" % (self.web_url, project["repository"])
                                 if self.web_url and REPOSITORY.fullmatch(project["repository"]) else None)} if project else None,
-            "controller": {"running": True} if running else {"running": False, "last_seen": controller and controller["at"]},
-            "agents": [{**agent, "judged": record.get(agent["name"], {}).get("judged", 0),
-                        "merged": record.get(agent["name"], {}).get("merged", 0),
-                        "status": down[agent["name"]]["status"] if agent["name"] in down else "ready",
-                        "until": down[agent["name"]]["until"] if agent["name"] in down else None,
-                        "reason": _clip(down[agent["name"]]["reason"], 300) if agent["name"] in down else ""}
-                       for agent in self.agents],
+            "controller": {**({"running": True} if running else {"running": False,
+                                                                  "last_seen": controller and controller["at"]}),
+                           "paused": paused},
+            "agents": agents,
+            "accounts": accounts,
+            "counts": counts,
+            "runs": [{"agent": row["agent"], "job": row["job"], "started": row["started"], "ended": row["ended"],
+                      "status": row["status"]} for row in runs],
             "goals": plans,
             "events": [{"seq": row["seq"], "at": row["at"], "entity": row["entity"], "id": row["entity_id"],
                         "action": row["action"], "detail": _small(row["detail"])} for row in events],
@@ -180,7 +226,7 @@ class Dashboard:
             raise HttpError(404, "no such live view")
         return live.read(self.live_dir / name, offset)
 
-    # ---- the three things that can be changed ------------------------------------------------
+    # ---- what can be changed ----------------------------------------------------------------
 
     def add_goal(self, text):
         with self.lock:
@@ -198,6 +244,43 @@ class Dashboard:
                 raise HttpError(404, "no such task")
             return {"state": self.store.cancel(task_id)}
 
+    def retry(self, task_id, new_attempt=False, new_tests=False):
+        """Take a blocked task up again, as `loopn retry` does."""
+        with self.lock:
+            row = self.store.db.execute("SELECT state FROM tasks WHERE id=?", (task_id,)).fetchone()
+            if row is None:
+                raise HttpError(404, "no such task")
+            if row["state"] != "BLOCKED":
+                raise HttpError(409, "only a blocked task can be retried; this one is %s" % row["state"].lower())
+            try:
+                done = self.store.retry(task_id, new_attempt=new_attempt, new_tests=new_tests)
+            except ApprovalLost as exc:
+                raise HttpError(409, "%s; approve the plan again first" % exc) from None
+            return {"how": done["how"], "n": done["n"], "of": done["of"]}
+
+    def retry_goal(self, goal_id):
+        """Plan a blocked goal again, as `loopn goal retry` does."""
+        with self.lock:
+            if self.store.db.execute("SELECT 1 FROM goals WHERE id=?", (goal_id,)).fetchone() is None:
+                raise HttpError(404, "no such goal")
+            try:
+                self.store.retry_goal(goal_id, _principal())
+            except Conflict as exc:
+                raise HttpError(409, str(exc)) from None
+            return {"state": "QUEUED"}
+
+    def set_paused(self, paused):
+        with self.lock:
+            return {"changed": self.store.set_paused(paused, _principal()), "paused": self.store.paused()}
+
+    def agent_ready(self, name):
+        """Clear the cooldown of an agent and of every agent on its account: its owner says the quota has reset."""
+        with self.lock:
+            if name not in self.accounts:
+                raise HttpError(404, "no such agent")
+            names = [other for other, account in self.accounts.items() if account == self.accounts[name]]
+            return {"cleared": self.store.agents_ready(names, _principal()), "agents": names}
+
     def decide(self, phase_id, digest, approve):
         """Approve or reject a plan, bound to the manifest hash the owner was looking at."""
         with self.lock:
@@ -206,11 +289,15 @@ class Dashboard:
                 raise HttpError(404, "no such plan")
             if phase["hash"] != digest:
                 raise HttpError(409, "that is not the plan's hash; reload and look again")
-            try:
-                principal = "web:" + getpass.getuser()
-            except Exception:                  # no user name in this environment
-                principal = "web:owner"
+            principal = _principal()
             return {"result": self.store.decide(self.store.request_approval(phase_id, principal), principal, grant=approve)}
+
+
+def _principal():
+    try:
+        return "web:" + getpass.getuser()
+    except Exception:                  # no user name in this environment
+        return "web:owner"
 
 
 def allowed_host(header, names):
@@ -301,6 +388,28 @@ class Handler(BaseHTTPRequestHandler):
             if match:
                 self._body()
                 return self._send_json(200, app.cancel(match.group(1)))
+            match = re.fullmatch(r"/api/goals/(%s)/retry" % HEX, path)
+            if match:
+                self._body()
+                return self._send_json(200, app.retry_goal(match.group(1)))
+            match = re.fullmatch(r"/api/tasks/(%s)/retry" % HEX, path)
+            if match:
+                body = self._body()
+                new_attempt, new_tests = body.get("new_attempt", False), body.get("new_tests", False)
+                if not isinstance(new_attempt, bool) or not isinstance(new_tests, bool):
+                    raise HttpError(400, "new_attempt and new_tests must be true or false")
+                return self._send_json(200, app.retry(match.group(1), new_attempt, new_tests))
+            if path == "/api/control":
+                paused = self._body().get("paused")
+                if not isinstance(paused, bool):
+                    raise HttpError(400, "paused must be true or false")
+                return self._send_json(200, app.set_paused(paused))
+            match = re.fullmatch(r"/api/agents/([^/]+)/ready", path)
+            if match:
+                self._body()
+                if not NAME.fullmatch(match.group(1)):
+                    raise HttpError(404, "no such agent")
+                return self._send_json(200, app.agent_ready(match.group(1)))
             match = re.fullmatch(r"/api/phases/(%s)/decision" % HEX, path)
             if match:
                 body = self._body()

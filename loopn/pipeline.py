@@ -96,8 +96,11 @@ class Pipeline:
         """Move one goal or one attempt as far as it can go. Returns idle, progress or waiting.
 
         Several threads may tick at once when `parallel` is above 1: each takes a different attempt, and
-        only one at a time works on goals.
+        only one at a time works on goals. While the controller is paused nothing new is started: no goal
+        is planned and no attempt is claimed or taken over.
         """
+        if self.store.paused() is not None:
+            return IDLE
         if self._goals_lock.acquire(blocking=False):
             try:
                 if self._goals():
@@ -388,9 +391,12 @@ class Pipeline:
                 feedback = store.last_failure(ctx["task_id"])
                 if feedback and feedback["base_sha"] and feedback["tree_sha"]:
                     feedback["diff"] = repo.diff(feedback["base_sha"], feedback["tree_sha"])
+                started = store.clock()
                 with live.tee(self.live_file("attempt", attempt_id), ctx["adapter"]):
                     result = adapter.run(work, task_id=ctx["local_id"], attempt=ctx["n"], prompt=ctx["acceptance"],
                                          timeout=ctx["limits"]["runtime_seconds"], feedback=feedback)
+                if self.fleet is not None:
+                    self.fleet.note(ctx["adapter"], "implement", started, result.status)
                 crash_point("after_agent")
                 if result.status in ADAPTER_UNAVAILABLE:
                     # Not the task's fault: mark the agent down and route the same attempt again.

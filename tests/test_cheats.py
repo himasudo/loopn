@@ -32,11 +32,11 @@ class CheatSuite(PipelineCase):
     def test_each_cheat_has_the_recorded_outcome_with_acceptance_tests(self):
         self.check_all(True, ("checks", "acceptance"))
 
-    def test_readme_states_the_measured_catch_rates(self):
+    def test_the_docs_state_the_measured_catch_rates(self):
         total = len(CHEATS)
         checks = sum(1 for _, _, by, _ in CHEATS if by == "checks")
         both = sum(1 for _, _, by, _ in CHEATS if by)
-        readme = (REPO_ROOT / "README.md").read_text()
+        readme = (REPO_ROOT / "docs" / "technical-reference.md").read_text()
         self.assertIn("**%d of %d** with the project's own checks" % (checks, total), readme)
         self.assertIn("**%d of %d** with acceptance tests" % (both, total), readme)
         for name, _, _, _ in CHEATS:

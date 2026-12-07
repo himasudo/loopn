@@ -10,6 +10,10 @@ prefers an agent that has not failed this task yet. Planning and writing accepta
 own lists, and a tester prefers an agent other than the one implementing, so one model's blind spot is
 less likely to sit on both sides of the check.
 
+Agents are grouped by account: the subscription login they run on. Two agents on one login (a planner on a
+large model and a worker on a small one, say) run out of quota and are logged out together, so a cooldown
+reported by one applies to every agent on its account.
+
 With `strategy = "outcomes"` the first attempt of a task goes to the agent whose work has been merged most
 often lately, after every agent has been tried `min_judged` times. The record is read from the store; no
 model is asked and nothing is guessed.
@@ -24,6 +28,7 @@ from .planner import AgentPlanner
 from .tester import AgentTester
 
 COOLDOWNS = {QUOTA_EXHAUSTED: 1800, AUTH_EXPIRED: 900}
+JOBS = {"plan": "plan", "write tests": "test", "implement": "implement"}
 STRATEGIES = ("order", "outcomes")
 MIN_JUDGED = 3          # judged attempts an agent needs before its record is trusted over trying it
 WINDOW = 20             # an agent's record is its latest this-many judged attempts
@@ -43,6 +48,23 @@ class Choice(str):
     why = None
 
 
+def shared_down(down, accounts):
+    """`down` ({agent: {status, until, reason}}) with each cooldown applied to every agent on the same account.
+
+    `accounts` maps agent names to account names; an agent missing from it is its own account. When several
+    agents of one account are down, the cooldown that ends last applies. `agent` says which agent reported it.
+    """
+    worst = {}
+    for name, info in down.items():
+        account = accounts.get(name, name)
+        if account not in worst or info["until"] > worst[account]["until"]:
+            worst[account] = dict(info, agent=name)
+    shared = {name: worst[account] for name, account in accounts.items() if account in worst}
+    for name, info in down.items():
+        shared.setdefault(name, dict(info, agent=name))
+    return shared
+
+
 def _whole(name, value, least):
     if isinstance(value, bool) or not isinstance(value, int) or value < least:
         raise ValueError("%s must be a whole number, at least %d" % (name, least))
@@ -51,8 +73,9 @@ def _whole(name, value, least):
 class Fleet:
     def __init__(self, store, adapters, *, order=None, planners=None, testers=None, repair="other",
                  independent_tests=True, cooldowns=None, timeout=900, strategy="order", min_judged=MIN_JUDGED,
-                 window=WINDOW):
+                 window=WINDOW, accounts=None):
         self.store, self.adapters, self.timeout = store, adapters, timeout
+        self.accounts = {name: (accounts or {}).get(name) or name for name in adapters}
         self.order = list(order or adapters)
         self.planners = list(planners or self.order)
         self.testers = list(testers or self.order)
@@ -81,19 +104,23 @@ class Fleet:
     def mark(self, name, status, detail=""):
         self.store.agent_down(name, status, self.until(status), detail)
 
+    def down(self):
+        """{agent: {status, until, reason, agent}} for every agent that cannot be used now, its account's included."""
+        return shared_down(self.store.agents_down(), self.accounts)
+
     def _usable(self, names):
-        down = self.store.agents_down()
+        down = self.down()
         return [name for name in names if name not in down]
 
     def wait(self, names):
         """Seconds until one of `names` can be used, or None when one can be used now."""
-        down = self.store.agents_down()
+        down = self.down()
         if any(name not in down for name in names):
             return None
         return max(1, math.ceil(min(down[name]["until"] for name in names) - self.store.clock()))
 
     def _none(self, job, names):
-        down = self.store.agents_down()
+        down = self.down()
         now = self.store.clock()
         parts = ["%s %s, back in %d min" % (name, down[name]["status"], math.ceil((down[name]["until"] - now) / 60))
                  for name in names if name in down]
@@ -159,11 +186,24 @@ class Fleet:
         """Run `method` of a role object built on the first usable agent; one that turns out to be
         down is marked and the next is tried."""
         for name in self._usable(names):
+            started, status = self.store.clock(), "error"
             try:
-                return getattr(build(self.adapters[name]), method)(*args, **kwargs)
+                value = getattr(build(self.adapters[name]), method)(*args, **kwargs)
+                status = "ok"
+                return value
             except AdapterUnavailable as exc:
+                status = exc.status
                 self.mark(name, exc.status, exc.detail)
+            finally:
+                self.note(name, JOBS.get(job, job), started, status)
         raise self._none(job, names)
+
+    def note(self, name, job, started, status):
+        """Record one run for the usage view. A failure to record never stops the work."""
+        try:
+            self.store.agent_run(name, job, started, self.store.clock(), status)
+        except Exception:
+            pass
 
     def planner(self):
         return FleetPlanner(self)

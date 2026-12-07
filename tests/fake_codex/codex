@@ -14,6 +14,12 @@ args = sys.argv[1:]
 if args == ["--version"]:
     print("codex-cli 0.0.0-test")
     sys.exit(0)
+if args == ["login", "status"]:             # a `logged-out` file in CODEX_HOME stands for no login
+    if os.path.isfile(os.path.join(os.environ.get("CODEX_HOME", ""), "logged-out")):
+        print("Not logged in")
+        sys.exit(1)
+    print("Logged in using ChatGPT")
+    sys.exit(0)
 
 REQUIRED = {"exec", "--json", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config",
             "--dangerously-bypass-approvals-and-sandbox"}

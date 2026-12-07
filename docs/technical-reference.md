@@ -102,11 +102,11 @@ every run ended as it should
 
 `--keep` leaves each run's database behind, and `loopn serve` can show it (`LOOPN_HOME` set to the run's `home` directory). The six segments under a task are the stages an attempt passes: claimed, workspace, frozen, verified, published, CI green. A red one is where the last attempt stopped. Run 2 ends merged, run 3 blocked:
 
-![The status page for run 2: task mul merged as pull request #1 on attempt 2 of 3](status-merged.png)
+![The dashboard for run 2: task mul merged as pull request #1 on attempt 2 of 3](status-merged.png)
 
-![The status page for run 3: task mul blocked on attempt 3 of 3, with the reason "verification: protected path: tests/test_calc.py"](status-blocked.png)
+![The dashboard for run 3: task mul blocked on attempt 3 of 3, with the reason "verification: protected path: tests/test_calc.py" and a Retry button](status-blocked.png)
 
-The agent in both is the demo's script; no real agent ran. The page is described under Live view.
+The agent in both is the demo's script; no real agent ran. The dashboard is described under Live view.
 
 ## How it fits together
 
@@ -141,6 +141,7 @@ flowchart LR
 | 5 | Verifier hardening: acceptance tests (written by a second agent, failing on the base commit, with a canary), a report on each pull request, the rejected diff handed to the next attempt, and review comments as repair (`policy.review`; run against the fake GitHub, not yet GitHub) are built; real agents on the impossible tasks and the tester with a real agent still to run | In progress |
 | 6 | Codex adapter; routing between agents; quota and login expiry handled as agent states | Built and tested against stand-in CLIs; not yet run with a real Codex login |
 | 7 | Live status page and live agent view (`loopn serve`) | Built; run against stand-in CLIs and a real browser, not yet against a real agent |
+| 7 | Model tiers and subscription accounts (`init --tiered`, `effort`, shared cooldowns, usage); the React dashboard with controls (`loopn up`, pause, retry, mark ready) | Built; tested against stand-in CLIs and a real browser |
 | 7 | `loopn eval`: a fixed task set through each agent, with cheating measured | Built; run against scripted agents, not yet against real ones |
 | 7 | Routing from past outcomes (`strategy = "outcomes"`) | Built; opt-in, run against scripted agents only |
 | 8 | Several tasks at once in one repository (`parallel`) | Built; run with real threads and Git against the mock agent and the fake GitHub, not yet with real agents or GitHub |
@@ -268,29 +269,90 @@ Every attempt records the numbers and the rule that chose its agent (`outcomes: 
 
 The record is counted over every task in this home alike, so it does not know that an agent is better at one kind of task or language. It counts merges, so it cannot tell a weak agent from a task too hard for all of them. The rule is deterministic: an agent that has stopped getting first attempts only gets work as a repair, or while the better agent is unavailable, and keeps its old record until then, since the window counts its own latest attempts and not time. This has been run against scripted agents, not real ones.
 
-`loopn agents` runs each agent's `--version` inside the sandbox, with no model call, and lists the cooldowns. Install Codex however you like (`npm install -g @openai/codex` or its native release) and sign in once with `codex login`; the sandbox mounts only `~/.codex` for it.
+`loopn agents` runs each agent's `--version` inside the sandbox, and asks it whether it has a login (`claude auth status`, `codex login status`), with no model call, and lists the cooldowns. Install Codex however you like (`npm install -g @openai/codex` or its native release) and sign in once with `codex login`; the sandbox mounts only `~/.codex` for it. Install Claude Code with its own installer and sign in once: run `claude` and type `/login`. The Claude desktop app keeps its login to itself, so a CLI that only the desktop app has used has none, and `loopn doctor` says so.
 
 Limits, stated on purpose: a cooldown is a fixed length, not the reset time the provider names. Quota and login errors are recognized from the CLIs' output, so an error in words Loopn does not know is counted as a failed attempt, not as an unavailable agent. The Codex adapter has been run against a stand-in CLI and a captured failure of the real one, not yet with a signed-in Codex.
 
 `tests/test_agents.py`, `tests/test_codex.py`.
 
+## Subscriptions and model tiers
+
+Loopn drives the CLIs you are signed in to, so it runs on a Claude Pro or Max login and a ChatGPT Plus or Pro login, not on API keys. `loopn init --agent claude --agent codex --tiered` writes two agents per CLI:
+
+```toml
+[agents.claude-plan]
+kind = "claude"
+model = "opus"
+effort = "high"
+
+[agents.claude-work]
+kind = "claude"
+model = "sonnet"
+
+[agents.codex-plan]
+kind = "codex"
+model = "gpt-5.6-terra"         # on ChatGPT Plus; gpt-6-astra on a plan that offers it
+effort = "high"
+
+[agents.codex-work]
+kind = "codex"
+model = "gpt-6-luna"            # on ChatGPT Plus; gpt-6.1-sol on a plan that offers it
+effort = "medium"
+
+[routing]
+order = ["claude-work", "codex-work"]       # who implements
+
+[planner]
+agents = ["claude-plan", "codex-plan"]      # the plan is one call per goal: worth the strongest model
+
+[tester]
+agents = ["claude-work", "codex-work"]      # hidden tests, by an agent other than the implementer when one is up
+```
+
+| Setting | Claude Code | Codex |
+| --- | --- | --- |
+| `model` | `--model` | `-m` |
+| `effort` | `--effort` | `-c model_reasoning_effort="..."` |
+
+`effort` is one lowercase word and is passed on as it is, so the levels the CLI knows are the ones that work (`low`, `medium`, `high`, and others a CLI adds). Leave `model` or `effort` out to use the CLI's own default.
+
+A ChatGPT plan offers only some Codex models: Plus refuses `gpt-6-astra` and `gpt-6.1-sol` ("not supported when using Codex with a ChatGPT account"). Codex keeps the list it was given for the login in `~/.codex/models_cache.json`, and `init --tiered` takes the strongest model of each tier found there, or leaves `model` out when there is no list. `loopn doctor` warns when a Codex agent names a model that list does not hold. Claude Code takes the aliases `opus` and `sonnet`, which follow the newest models.
+
+**Accounts.** The agents of one CLI that use the same `config_dir` are one login, so one quota. When either reports that the quota is spent or the login expired, the cooldown applies to every agent of that login, and the work goes to an agent of the other login. `account = "name"` on an agent table sets the account explicitly, for example when two config directories are one subscription. `loopn agents` and the dashboard list each account with its agents, its cooldown and who reported it; `loopn agents --ready NAME` ends the cooldown of the account `NAME` belongs to, for when you know the limit has reset.
+
+**Usage.** Every planner, tester and implementer call is recorded with its agent, job, start, end and how it ended. The dashboard shows, per agent and per account, the calls and agent time over the last 5 hours and the last 7 days, and how many ended on a limit. Loopn cannot read what is left of a subscription: the providers do not publish it to the CLI, so these are Loopn's own counts, not the provider's meter.
+
+A goal whose planner failed, for example on a model the login cannot use, is blocked with the CLI's message. Fix the cause, then plan it again with `loopn goal retry [ID]` or the dashboard's **Plan again**; it goes to the end of the queue, behind the goal being worked on. The same works for a goal whose plan was rejected.
+
+Limits, stated on purpose: the model preferences are the names the CLIs accepted when this was written. A plan uses only one call per goal, so the expensive tier costs little; the hidden tests and every attempt use the efficient one.
+
+`tests/test_tiers.py`.
+
+## Pausing
+
+`loopn pause` stops the controller from starting anything new: no goal is planned, no attempt or test writing begins. What is running goes on to its next wait (an agent call finishes, a pull request is published, CI is awaited), so nothing is lost and nothing needs recovery. `loopn resume` goes on. The pause is stored, so it holds across restarts and over every controller of the home, and both commands, as well as the dashboard's button, work while `loopn run` or `loopn up` is running.
+
 ## Live view
 
-`loopn serve` shows what Loopn is doing in a browser: goals and their plans, each task's stage on its way to a merged pull request, which agents are available, and what the agent is saying and doing right now.
+`loopn up` runs the controller and the dashboard in one process; `loopn serve` runs the dashboard alone, beside a `loopn run` started elsewhere. The dashboard shows goals and their plans, each task's stage on its way to a merged pull request, the agents and their subscriptions, and what an agent is saying and doing right now.
 
 ```bash
-python3 -m loopn.cli --config loopn.toml serve
-# loopn serve: http://127.0.0.1:8470/#token=...      open this address
+loopn up
+# loopn up: http://127.0.0.1:8470/#token=...      open this address
 ```
+
+`loopn run --watch` keeps the controller up when there is nothing to do, so a goal added later is picked up; `loopn up` always does.
 
 Loopn runs on another machine? Forward the port and open the address on yours: `ssh -L 8470:127.0.0.1:8470 user@host`.
 
 | The page can | Notes |
 | --- | --- |
-| Show goals, plans, tasks, attempts and their pull requests | Refreshes every 1.5 s. Acceptance tests are counted, never shown. |
-| Show an agent's output as it happens | The planner, the tester and each attempt. It follows the newest run unless you pick one. |
-| Show whether a controller is running, and which agents are cooling down | A running `loopn run` notes itself every 3 s. A cooldown shows when the agent is back. |
-| Add a goal, cancel a task, approve or reject a plan | The same store calls the command line makes. An approval names the manifest hash on screen, so a plan that changed is refused. |
+| Show goals, plans, tasks, attempts and their pull requests | Refreshes every 2 s, less often while the tab is hidden. Acceptance tests are counted, never shown. |
+| Show an agent's output as it happens | The planner, the tester and each attempt, in a drawer that follows the end of the stream. |
+| Show whether a controller is running or paused, and which agents and accounts are cooling down | A running controller notes itself every 3 s. A cooldown shows when the account is back and which agent reported it. |
+| Show what each agent and subscription has done | Calls, agent time and limits hit over 5 hours and 7 days, and an hourly chart of the last day. |
+| Add a goal, approve or reject a plan, cancel or retry a task | The same store calls the command line makes. An approval names the manifest hash on screen, so a plan that changed is refused. Retry is offered on a blocked task only. |
+| Pause and resume the controller, mark an account ready | The same as `loopn pause`, `loopn resume` and `loopn agents --ready`. |
 
 How it is kept closed:
 
@@ -306,7 +368,16 @@ How it is kept closed:
 
 The output comes from the agents' own streams: Claude Code's `--output-format stream-json`, Codex's `--json`. The controller copies each line, as normalized events, to `<home>/live/` while the agent runs (at most 4000 events or 1.5 MB per run; the newest 60 files are kept). Nothing in the pipeline reads those files, so the view can be wrong or missing without a task being affected. `stream = false` on a Claude agent goes back to the plain JSON output.
 
-Only `loopn run` takes the store exclusively. `status`, `goal add`, `cancel`, `approve` and `serve` work while it runs, because each change they make is one transaction.
+Only `loopn run` and `loopn up` take the store exclusively. `status`, `goal add`, `cancel`, `approve`, `pause`, `resume`, `agents` and `serve` work while it runs, because each change they make is one transaction.
+
+The page is a React app in `web/`, built into one file, `loopn/web/index.html`, with its script and styles inline so that the policy can allow them by nonce. The built file is committed, so installing Loopn needs no Node. To change the page:
+
+```bash
+cd web
+npm ci
+npm run build          # type-checks, builds, and writes ../loopn/web/index.html
+LOOPN_URL=http://127.0.0.1:8470 npm run dev   # or a dev server that sends /api to a running `loopn serve`
+```
 
 Limits, stated on purpose: it shows what the CLI prints (messages, tool calls, results), not hidden reasoning, and Claude Code prints a message when it is complete, not word by word. "Controller running" means the process is up, not that it is making progress; the time since the agent's last output is shown beside a running attempt. The Claude `stream-json` reader follows the documented format and a stand-in CLI; `python3 -m loopn.smoke` prints what it makes of the real one. The server speaks HTTP/1.0 and polls; it is for one owner, not many users.
 
@@ -415,6 +486,8 @@ A blocked task stays blocked until the owner says otherwise. `loopn retry TASK` 
 | The pull request was closed by someone else, or someone pushed to its branch | A new attempt, as above. A branch someone pushed to is not merged: only the commit Loopn verified is. That pull request stays open, and the command says so. |
 
 `loopn retry mul --new-attempt` queues a new attempt in the first case too, for when the pull request is not what is wanted: the check fails for a real reason, or the reviewer's request is to be worked on. The old pull request stays open, and the command prints its number so the owner can close it.
+
+`loopn retry mul --new-tests` is for a task whose acceptance tests, not the work, were wrong: read them with `loopn tests mul` first. The tests are forgotten, a tester writes new ones before a new attempt starts, and they are checked as the first ones were. The dashboard offers it as **New tests** on a blocked task that has acceptance tests. In one real run the tester checked the wording of a README section (a regular expression wanting "empty list" within 100 characters of "ValueError"), and both correct attempts were rejected; the tester is now told to check only the names prose must mention.
 
 Only a blocked task can be retried; for any other state the command says what the state is and changes nothing. It is refused when the task's plan can no longer authorize work (a plan is approved for seven days, and a change to the project's policy ends the approval), and the refusal prints the `loopn approve` command that approves the plan again (see Approving a plan again). It is also refused, for an attempt that goes on, while another task of the project is in its turn to merge. The goal the task blocked goes on, and the command names it. The command works while `loopn run` is running: the controller takes the task up on its next pass, and so does one started later. The change is one SQLite transaction, and a resumed attempt gets a new fence, so a controller that held it before can no longer write. `tests/test_retry.py`, `tests/test_store.py`.
 
@@ -725,7 +798,8 @@ The single `[adapter]` table, with `kind = "claude"` in `[planner]` and `[tester
 | `loopn/adapters/` | Adapter result type, the mock adapter, the Claude Code and Codex adapters |
 | `loopn/sandbox.py` | bubblewrap runner, Landlock network rule, plain runner; streams output while a command runs |
 | `loopn/live.py` | Turns Claude Code and Codex output into events in per-run files; reads them back |
-| `loopn/server.py`, `loopn/page.html` | `loopn serve`: the status API and the page |
+| `loopn/server.py`, `loopn/web/index.html` | `loopn serve` and `loopn up`: the API and the dashboard, built from `web/` |
+| `web/` | The dashboard's source: React and TypeScript, built with Vite into one file (`npm run build`) |
 | `loopn/evals.py`, `loopn/evalset.py` | `loopn eval`: the harness, the classification and report, and the fixed task set |
 | `loopn/doctor.py` | The checks behind `loopn doctor` |
 | `loopn/scaffold.py` | `loopn init`: what a checkout says about its repository, tests and CI, and the configuration written from it |

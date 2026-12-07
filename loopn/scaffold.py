@@ -19,6 +19,7 @@ import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .adapters.codex import offered_models
 from .store import InvalidPolicy, validate_policy
 
 
@@ -473,6 +474,29 @@ def toml_list(items):
 
 AGENTS = ("claude", "codex")
 LEVELS = ("autonomous", "assisted", "supervised")
+# With --tiered each CLI gets two agents on the same login: a strong model that plans, and an efficient one that
+# implements tasks and writes the hidden acceptance tests. Change the models to any your subscription offers
+# (`/model` in either CLI lists them).
+TIERS = {
+    "claude": ({"model": "opus", "effort": "high"}, {"model": "sonnet"}),
+    "codex": ({"effort": "high"}, {"effort": "medium"}),
+}
+# Which Codex models suit each tier, strongest first. A ChatGPT plan offers only some of them (Plus has no
+# gpt-6-astra or gpt-6.1-sol), so the first one Codex lists for this login is chosen; with no list, the CLI's default.
+CODEX_MODELS = {
+    "plan": ("gpt-6-astra", "gpt-6.1-sol", "gpt-6-sol", "gpt-5.6-terra", "gpt-6-luna", "gpt-5.6-luna"),
+    "work": ("gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-terra", "gpt-5.6-luna"),
+}
+
+
+def codex_tiers(offered):
+    """The plan and work tables for Codex, with the best model of each tier that `offered` holds."""
+    plan, work = ({**table} for table in TIERS["codex"])
+    for table, job in ((plan, "plan"), (work, "work")):
+        model = next((name for name in CODEX_MODELS[job] if name in offered), None)
+        if model:
+            table["model"] = model
+    return plan, work
 
 
 @dataclass
@@ -541,8 +565,12 @@ def _without_credentials(url):
     return re.sub(r"//[^/@]*@", "//", url)[:120]
 
 
-def build(findings, agents=("claude",), autonomy="autonomous", hidden_tests=True, parallel=1, author=None):
-    """The configuration as a dict, checked by the same rules `loopn project add` applies to the policy."""
+def build(findings, agents=("claude",), autonomy="autonomous", hidden_tests=True, parallel=1, author=None, tiered=False,
+          codex_offered=None):
+    """The configuration as a dict, checked by the same rules `loopn project add` applies to the policy.
+
+    `codex_offered` is the list of models Codex has for this login; None reads it from ~/.codex.
+    """
     if not agents or any(agent not in AGENTS for agent in agents) or len(set(agents)) != len(agents):
         raise Problem("--agent must be claude or codex, each at most once")
     if autonomy not in LEVELS:
@@ -561,15 +589,27 @@ def build(findings, agents=("claude",), autonomy="autonomous", hidden_tests=True
     except InvalidPolicy as exc:
         hint = " (set it with --author)" if "author" in str(exc) else ""
         raise Problem("the configuration would not be accepted: %s%s" % (exc, hint)) from None
-    tables = {}
+    tables, planners, workers = {}, [], []
     for agent in agents:
-        table = {}
         found = shutil.which("claude") if agent == "claude" else None
-        if found:
-            table["binary"] = found
-        tables[agent] = table
+        binary = {"binary": found} if found else {}
+        if not tiered:
+            tables[agent] = binary
+            planners.append(agent)
+            workers.append(agent)
+            continue
+        if agent == "codex":
+            plan, work = codex_tiers(offered_models(os.environ.get("CODEX_HOME") or "~/.codex")
+                                     if codex_offered is None else codex_offered)
+        else:
+            plan, work = TIERS[agent]
+        tables[agent + "-plan"] = {"kind": agent, **plan, **binary}
+        tables[agent + "-work"] = {"kind": agent, **work, **binary}
+        planners.append(agent + "-plan")
+        workers.append(agent + "-work")
     return {"parallel": parallel, "project": {"name": findings.repository.split("/")[1], "repository": findings.repository},
-            "policy": policy, "agents": tables, "agent_order": list(agents)}
+            "policy": policy, "agents": tables, "agent_order": workers, "planners": planners, "testers": workers,
+            "tiered": bool(tiered)}
 
 
 def render(config):
@@ -596,13 +636,25 @@ def render(config):
             "paths = " + toml_list(autonomy["paths"]),
             "max_tasks = %d" % autonomy["max_tasks"], "max_attempts = %d" % autonomy["max_attempts"], "",
             "[policy.acceptance]", "hidden_tests = %s" % ("true" if policy["acceptance"]["hidden_tests"] else "false"), ""]
+    if config.get("tiered"):
+        out += ["# Two agents per CLI, on the same login (so they share its quota and its cooldowns): one plans on a",
+                "# strong model, one implements and writes the hidden tests on an efficient one. Any model your",
+                "# subscription offers works here; `/model` in either CLI lists them.", ""]
     for name, table in config["agents"].items():
         out.append("[agents.%s]" % name)
         out += ["%s = %s" % (key, toml_string(value)) for key, value in table.items()]
         out.append("")
     order = toml_list(config["agent_order"])
-    out += ["[routing]", "order = " + order, "", "[planner]", "agents = " + order, "", "[tester]", "agents = " + order, ""]
+    planners = toml_list(config.get("planners", config["agent_order"]))
+    testers = toml_list(config.get("testers", config["agent_order"]))
+    out += ["[routing]", "# Who implements a task, in order; a retry goes to one that has not failed it yet.", "order = " + order, "",
+            "[planner]", "agents = " + planners, "", "[tester]", "# A tester other than the task's implementer is preferred.",
+            "agents = " + testers, ""]
     return "\n".join(out)
+
+
+def _model(table):
+    return " ".join(filter(None, [table.get("model") or "default model", table.get("effort")]))
 
 
 def describe(findings, config, written):
@@ -614,9 +666,11 @@ def describe(findings, config, written):
             ("test command", " ".join(findings.test_command), findings.test_how),
             ("protected", ", ".join(policy["protected"]), ""),
             ("required checks", ", ".join(policy["required_checks"]) or "none", findings.checks_how),
-            ("agents", ", ".join(config["agent_order"]), ""),
-            *[("  " + name, table.get("binary") or "not found on PATH; the default location is used", "")
-              for name, table in config["agents"].items() if name == "claude"],
+            *([("planners", ", ".join("%s (%s)" % (name, _model(config["agents"][name])) for name in config["planners"]), ""),
+               ("workers", ", ".join("%s (%s)" % (name, _model(config["agents"][name])) for name in config["agent_order"]), "")]
+              if config.get("tiered") else [("agents", ", ".join(config["agent_order"]), "")]),
+            *[("  claude", table.get("binary") or "not found on PATH; the default location is used", "")
+              for name, table in config["agents"].items() if table.get("kind", name) == "claude"][:1],
             ("author", policy["author"]["name"], "no email"),
             ("autonomy", "%s, plans of up to %d tasks inside %s, %d attempts per task" % (
                 policy["autonomy"]["level"], policy["autonomy"]["max_tasks"], ", ".join(policy["autonomy"]["paths"]),

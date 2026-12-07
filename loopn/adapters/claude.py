@@ -24,7 +24,8 @@ _AUTH = re.compile(r"not logged in|/login|login required|invalid (api key|token|
 
 TASK_PROMPT = """You are working in a copy of a repository, in the current directory.
 
-Task:
+Task: make the following true of the repository. It describes the result you are to produce, not what is there
+now; files and functions it names may not exist yet, and creating them is part of the task.
 {task}
 
 Rules:
@@ -45,6 +46,22 @@ Test output:
 PREVIOUS = """The change that attempt made, as a diff against the original (start from it or replace it):
 {diff}
 """
+
+
+_EFFORT = re.compile(r"[a-z][a-z0-9_-]{0,15}")
+
+
+def check_effort(effort):
+    """The reasoning effort to ask for (such as low, medium or high), or None for the CLI's own default.
+
+    The levels differ between CLIs and models and change over time, so only the shape is checked here;
+    the CLI says when it does not know a level.
+    """
+    if effort is None or effort == "":
+        return None
+    if not isinstance(effort, str) or not _EFFORT.fullmatch(effort):
+        raise ValueError("effort must be a single lowercase word such as low, medium or high")
+    return effort
 
 
 def task_prompt(task, feedback=None):
@@ -92,13 +109,14 @@ def classify(code, output):
 class ClaudeAdapter:
     name = "claude"
 
-    def __init__(self, runner, *, binary, config_dir, model=None, stream=True, allow_unsandboxed=False):
+    def __init__(self, runner, *, binary, config_dir, model=None, effort=None, stream=True, allow_unsandboxed=False):
         if not runner.isolated and not allow_unsandboxed:
             raise ValueError("the Claude Code adapter only runs inside the sandbox")
         self.runner = runner
         self.binary = Path(binary).expanduser().resolve()
         self.config_dir = Path(config_dir).expanduser().resolve()
         self.model = model
+        self.effort = check_effort(effort)
         self.stream = stream             # stream-json lets the live view follow the run; the result line is the same
 
     def ask(self, workspace, prompt, *, timeout, writable=True, schema=None):
@@ -109,6 +127,8 @@ class ClaudeAdapter:
             argv.append("--verbose")                       # the CLI refuses stream-json in print mode without it
         if self.model:
             argv += ["--model", self.model]
+        if self.effort:
+            argv += ["--effort", self.effort]
         if schema is not None:
             argv += ["--json-schema", json.dumps(schema)]
         config = HOME + "/.claude"
@@ -141,11 +161,29 @@ class ClaudeAdapter:
         return value
 
     def probe(self):
-        """(ok, detail): can the CLI start inside the sandbox? Costs no model call."""
+        """(ok, detail): can the CLI start inside the sandbox, and has it a login? Costs no model call."""
         with tempfile.TemporaryDirectory(prefix="loopn-probe-") as scratch:
             try:
                 code, output = self.runner.run([self.binary, "--version"], cwd=scratch, timeout=30, capture=2000,
                                                ro=[self.binary.parent], writable=False)
             except OSError as exc:
                 return False, str(exc)
-        return code == 0, output.strip()[-200:]
+            if code != 0:
+                return False, output.strip()[-200:]
+            if not self.signed_in(scratch):
+                return False, ("%s starts, but has no login in %s: run `claude` once and sign in with /login"
+                               % (output.strip()[-80:], self.config_dir))
+        return True, output.strip()[-200:]
+
+    def signed_in(self, scratch):
+        """False when `claude auth status` says there is no login; True otherwise, also when it cannot tell."""
+        config = HOME + "/.claude"
+        try:
+            code, output = self.runner.run([self.binary, "auth", "status"], cwd=scratch, timeout=30, capture=4000,
+                                           ro=[self.binary.parent], rw=[(self.config_dir, config)],
+                                           env={"CLAUDE_CONFIG_DIR": config, "DISABLE_AUTOUPDATER": "1",
+                                                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}, writable=False)
+            status = json.loads(output[output.index("{"):output.rindex("}") + 1])
+        except (OSError, ValueError):
+            return True                     # an older CLI without `auth status`: the first real call will say
+        return not (isinstance(status, dict) and status.get("loggedIn") is False)

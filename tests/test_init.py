@@ -574,7 +574,7 @@ class Command(unittest.TestCase):
         data = tomllib.loads(self.config.read_text())
         self.assertEqual(data["policy"]["required_checks"], WHAT_GITHUB_REPORTED)
         for text in ("wrote %s" % self.config, "acme/calc  (origin)", "tests (3.11), tests (3.13)", "unittest discover",
-                     "GITHUB_TOKEN", "--config %s doctor" % self.config, "project add", "goal add", " run"):
+                     "GITHUB_TOKEN", "--config %s doctor" % self.config, "project add", "goal add", " up "):
             self.assertIn(text, result.stdout)
 
     def test_the_checkout_itself_is_not_changed(self):

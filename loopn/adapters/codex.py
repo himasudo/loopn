@@ -20,7 +20,7 @@ import tempfile
 from ..sandbox import HOME
 from .base import (ADAPTER_UNAVAILABLE, AUTH_EXPIRED, CRASHED, FAILED, OK, QUOTA_EXHAUSTED, TIMEOUT,
                    AdapterUnavailable, Result)
-from .claude import task_prompt
+from .claude import check_effort, task_prompt
 
 _QUOTA = re.compile(r"usage[ _]limit|rate[ _]limit|quota|out of (credits|usage)|limit reached|credit balance|"
                     r"try again at|\b429\b|overloaded", re.I)
@@ -32,6 +32,19 @@ _AUTH = re.compile(r"not logged in|logged out|codex login|login required|invalid
 # Keywords the strict structured-output mode of the API may refuse. Loopn checks counts and shapes itself.
 _UNSUPPORTED = ("minItems", "maxItems", "minLength", "maxLength", "pattern", "format", "minimum", "maximum",
                 "uniqueItems", "default")
+
+
+def offered_models(config_dir):
+    """The models Codex was told this login can use, from the list it keeps in its config directory; [] if none.
+
+    A ChatGPT plan offers only some models (Plus has fewer than Pro), and Codex refreshes the list when it starts.
+    """
+    try:
+        data = json.loads((Path(config_dir).expanduser() / "models_cache.json").read_text(encoding="utf-8"))
+        return [model["slug"] for model in data.get("models", [])
+                if isinstance(model, dict) and isinstance(model.get("slug"), str)]
+    except (OSError, ValueError, AttributeError):
+        return []
 
 
 def strict_schema(schema):
@@ -125,13 +138,14 @@ def native_binary(path):
 class CodexAdapter:
     name = "codex"
 
-    def __init__(self, runner, *, binary, config_dir, model=None, args=(), allow_unsandboxed=False):
+    def __init__(self, runner, *, binary, config_dir, model=None, effort=None, args=(), allow_unsandboxed=False):
         if not runner.isolated and not allow_unsandboxed:
             raise ValueError("the Codex adapter only runs inside the sandbox")
         self.runner = runner
         self.binary = native_binary(binary)
         self.config_dir = Path(config_dir).expanduser().resolve()
         self.model = model
+        self.effort = check_effort(effort)
         self.args = [str(arg) for arg in args]
         # The vendor layout is <root>/bin/codex with helpers (ripgrep) in <root>/codex-path; mount the root.
         root = self.binary.parent.parent
@@ -151,6 +165,8 @@ class CodexAdapter:
                 "--ignore-user-config", "--dangerously-bypass-approvals-and-sandbox"]
         if self.model:
             argv += ["-m", self.model]
+        if self.effort:
+            argv += ["-c", 'model_reasoning_effort="%s"' % self.effort]
         argv += self.args
         ro, scratch = [self.root], None
         try:
@@ -190,12 +206,30 @@ class CodexAdapter:
                 return value
         raise ValueError("the agent gave no JSON object")
 
+    def model_warning(self):
+        """Why the configured model may be refused, or None: Codex did not list it for this login."""
+        offered = offered_models(self.config_dir)
+        if self.model and offered and self.model not in offered:
+            return "model %s is not among those Codex lists for this login (%s)" % (self.model, ", ".join(offered))
+        return None
+
     def probe(self):
         """(ok, detail): can the CLI start inside the sandbox? Costs no model call."""
         with tempfile.TemporaryDirectory(prefix="loopn-probe-") as scratch:
+            # An empty CODEX_HOME: the version needs no login, and without one Codex warns that the path is missing.
+            home = Path(scratch, "codex-home")
+            home.mkdir()
+            env = {**self._env(), "CODEX_HOME": HOME + "/.codex" if self.runner.isolated else str(home)}
             try:
                 code, output = self.runner.run([self.binary, "--version"], cwd=scratch, timeout=30, capture=2000,
-                                               ro=[self.root], env=self._env(), writable=False)
+                                               ro=[self.root], rw=[(home, HOME + "/.codex")], env=env, writable=False)
+                if code != 0:
+                    return False, output.strip()[-200:]
+                status, said = self.runner.run([self.binary, "login", "status"], cwd=scratch, timeout=30, capture=2000,
+                                               ro=[self.root], rw=[(self.config_dir, HOME + "/.codex")],
+                                               env=self._env(), writable=False)
             except OSError as exc:
                 return False, str(exc)
-        return code == 0, output.strip()[-200:]
+        if status != 0 and "not logged in" in said.lower():
+            return False, "%s starts, but has no login in %s: run `codex login`" % (output.strip()[-80:], self.config_dir)
+        return True, output.strip()[-200:]

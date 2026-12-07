@@ -86,7 +86,7 @@ class Installed(unittest.TestCase):
                               env=env, cwd=self.temp.name, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.assertEqual(page.returncode, 0, page.stderr)
         self.assertGreater(int(page.stdout), 1000)
-        self.assertEqual(int(page.stdout), len((SOURCE / "page.html").read_text(encoding="utf-8")))
+        self.assertEqual(int(page.stdout), len((SOURCE / "web" / "index.html").read_text(encoding="utf-8")))
 
     def test_the_command_exits_with_the_status_main_returns(self):
         env = {"PATH": "/usr/bin:/bin", "HOME": self.temp.name}

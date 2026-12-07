@@ -226,7 +226,12 @@ def check_agent(name, adapter):
     if not hasattr(adapter, "probe"):
         return SKIP, "agent " + name, "scripted"
     ok, detail = adapter.probe()
-    return (OK if ok else FAIL), "agent " + name, "starts in the sandbox: %s" % detail if ok else detail
+    if not ok:
+        return FAIL, "agent " + name, detail
+    warning = getattr(adapter, "model_warning", lambda: None)()
+    if warning:
+        return WARN, "agent " + name, "starts in the sandbox, but its %s; set `model` on [agents.%s]" % (warning, name)
+    return OK, "agent " + name, "starts in the sandbox: %s" % detail
 
 
 def github_client(api_url, env_name):

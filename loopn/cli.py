@@ -19,7 +19,7 @@ import unicodedata
 from .adapters import MockAdapter
 from .adapters.claude import ClaudeAdapter
 from .adapters.codex import CodexAdapter
-from .agents import WINDOW, Fleet
+from .agents import WINDOW, Fleet, shared_down
 from .github import GitHub, TokenRefused
 from .gitio import Repo
 from .pipeline import MAX_PARALLEL, Pipeline
@@ -64,7 +64,59 @@ def agent_tables(config):
     for name, table in tables.items():
         if table.get("kind", name) not in KINDS:
             raise SystemExit("unknown agent kind: %s (use one of %s)" % (table.get("kind", name), ", ".join(KINDS)))
+        if "account" in table and not (isinstance(table["account"], str) and table["account"].strip()):
+            raise SystemExit("agents.%s.account must be a name, such as \"claude-pro\"" % name)
     return tables
+
+
+DEFAULT_LOGINS = {"claude": "~/.claude", "codex": "~/.codex"}
+
+
+def agent_account(name, table):
+    """The subscription an agent runs on. Agents that share a login share its quota, so they share cooldowns.
+
+    `account` in the agent's table names it. Without one, agents of a kind that use the same login directory
+    are one account, named after the kind when the directory is the CLI's default. A mock is its own account.
+    """
+    if table.get("account"):
+        return table["account"].strip()
+    kind = table.get("kind", name)
+    if kind not in DEFAULT_LOGINS:
+        return name
+    login = Path(table.get("config_dir", DEFAULT_LOGINS[kind])).expanduser().resolve()
+    default = Path(DEFAULT_LOGINS[kind]).expanduser().resolve()
+    return kind if login == default else "%s:%s" % (kind, login)
+
+
+def agent_roles(config):
+    """{agent: [(role, rank), ...]}: what each agent is asked to do, and its place in that job's order (1 is first).
+
+    Roles are plan, implement and test. It reads [routing], [planner] and [tester] the way the fleet does."""
+    tables = agent_tables(config)
+    order = list(config.get("routing", {}).get("order") or tables)
+
+    def team(section):
+        if section not in config:
+            return []
+        table = config[section]
+        kind = table.get("kind", "agent")
+        if "agents" in table:
+            return list(table["agents"])
+        if kind == "mock":
+            return []
+        return [kind] if kind in tables else order
+
+    jobs = (("plan", team("planner")), ("implement", order), ("test", team("tester")))
+    return {name: [(role, members.index(name) + 1) for role, members in jobs if name in members] for name in tables}
+
+
+def agent_summaries(config):
+    """What the dashboard shows of each agent: its kind, model, effort, account and roles. No secret is in here."""
+    roles = agent_roles(config)
+    return [{"name": name, "kind": table.get("kind", name), "model": table.get("model"), "effort": table.get("effort"),
+             "account": agent_account(name, table),
+             "roles": [{"role": role, "rank": rank} for role, rank in roles.get(name, [])]}
+            for name, table in agent_tables(config).items()]
 
 
 def build_adapters(config, runner):
@@ -77,11 +129,11 @@ def build_adapters(config, runner):
         elif kind == "claude":
             adapters[name] = ClaudeAdapter(runner, binary=table.get("binary", "~/.local/bin/claude"),
                                            config_dir=table.get("config_dir", "~/.claude"), model=table.get("model"),
-                                           stream=table.get("stream", True))
+                                           effort=table.get("effort"), stream=table.get("stream", True))
         elif kind == "codex":
             adapters[name] = CodexAdapter(runner, binary=table.get("binary") or shutil.which("codex") or "~/.local/bin/codex",
                                           config_dir=table.get("config_dir", "~/.codex"), model=table.get("model"),
-                                          args=table.get("args", []))
+                                          effort=table.get("effort"), args=table.get("args", []))
         else:
             raise SystemExit("unknown agent kind: %s" % kind)
     return adapters
@@ -128,8 +180,9 @@ def build_fleet(store, config, adapters):
     cooldowns = {status: routing[key] for status, key in (("quota_exhausted", "quota_cooldown_seconds"),
                                                           ("auth_expired", "auth_cooldown_seconds")) if key in routing}
     try:
+        accounts = {name: agent_account(name, table) for name, table in agent_tables(config).items()}
         fleet = Fleet(store, adapters, order=routing.get("order"), planners=planners, testers=testers,
-                      repair=routing.get("repair", "other"),
+                      repair=routing.get("repair", "other"), accounts=accounts,
                       independent_tests=routing.get("independent_tests", True), cooldowns=cooldowns,
                       **{key: routing[key] for key in ("strategy", "min_judged", "window") if key in routing})
     except ValueError as exc:
@@ -262,7 +315,8 @@ def _progress(store):
                               else " (waiting for its turn to merge)" if a["stage"] == "VERIFIED" and not a["integrating"] else "")
                for a in store.read("attempts") if a["state"] == "RUNNING"]
     done = sum(1 for t in tasks.values() if t["state"] == "COMPLETED")
-    return "; ".join(goals + running + ["%d/%d tasks merged" % (done, len(tasks))])
+    paused = ["paused by %s" % _line(store.paused()["by"], 40)] if store.paused() is not None else []
+    return "; ".join(paused + goals + running + ["%d/%d tasks merged" % (done, len(tasks))])
 
 
 def _pending(store):
@@ -334,6 +388,9 @@ def _run(store, pipeline, args, stop=None, helpers=()):
             time.sleep(0.2)
             continue
         left, on_github = _pending(store)
+        if getattr(args, "watch", False) and not args.once:
+            time.sleep(min(pipeline.poll, 2) or 0.2)       # stay up: a goal may be added at any time
+            continue
         if args.once or not left:
             if helpers:
                 # The other workers looked a moment ago, and may have changed what is runnable since. Stop them,
@@ -352,6 +409,24 @@ def _run(store, pipeline, args, stop=None, helpers=()):
 
 def cmd_goal_add(store, config, args):
     print(store.add_goal(_project_id(store, config), args.text))
+
+
+def cmd_goal_retry(store, config, args):
+    blocked = [goal for goal in store.read("goals") if goal["state"] == "BLOCKED"]
+    if args.goal:
+        found = [goal for goal in store.read("goals") if goal["id"].startswith(args.goal.lower())]
+        if len(found) != 1:
+            raise SystemExit("no goal with that id" if not found else "%d goals start with %s; give more of the id" % (
+                len(found), args.goal))
+    else:
+        found = blocked[-1:]
+        if not found:
+            raise SystemExit("no goal is blocked")
+    try:
+        text = store.retry_goal(found[0]["id"], _user())
+    except Conflict as exc:
+        raise SystemExit("error: %s" % exc) from None
+    print("goal %s is queued to be planned again: %s" % (found[0]["id"][:8], _line(text, 60)))
 
 
 def _cooldown(store, info):
@@ -393,15 +468,23 @@ def _window(config):
 
 
 def cmd_status(store, config, args):
-    for name, info in store.agents_down().items():
-        print("agent %-10s unavailable: %s" % (name, _cooldown(store, info)))
+    paused = store.paused()
+    if paused is not None:
+        print("paused by %s: nothing new starts until `loopn resume`" % _line(paused["by"], 60))
+    try:
+        accounts = {name: agent_account(name, table) for name, table in agent_tables(config).items()}
+    except SystemExit:
+        accounts = {}                    # a broken [agents] table is reported by the commands that use it
+    for name, info in sorted(shared_down(store.agents_down(), accounts).items()):
+        shared = " (reported by %s)" % info["agent"] if info.get("agent") not in (None, name) else ""
+        print("agent %-10s unavailable: %s%s" % (name, _cooldown(store, info), shared))
     window = _window(config)
     for name, record in sorted(store.agent_outcomes(window).items()):
         print("agent %-10s %d of %d judged attempts merged%s" % (
             name, record["merged"], record["judged"], " (the latest %d)" % window if record["judged"] == window else ""))
     for goal in store.read("goals"):
         reason = _line(goal["reason"], 200)
-        print("goal  %-12s %s%s" % (goal["state"], goal["text"][:60], "  [%s]" % reason if reason else ""))
+        print("goal  %-12s %s  %s%s" % (goal["state"], goal["id"][:8], goal["text"][:60], "  [%s]" % reason if reason else ""))
     for phase in store.read("phases"):
         if phase["state"] == "AWAITING_APPROVAL":
             print("plan  awaiting your approval: loopn approve %s %s" % (phase["id"], phase["hash"]))
@@ -417,8 +500,11 @@ def cmd_status(store, config, args):
                                                last.get("pr_number") or "-", _line(task["reason"], 200)))
         hidden = store.hidden(task["id"])
         if hidden:
-            print("  acceptance tests: %d file%s, written before the first attempt" % (
-                len(hidden["tests"]), "" if len(hidden["tests"]) == 1 else "s"))
+            written = store.db.execute("SELECT at FROM hidden WHERE task_id=?", (task["id"],)).fetchone()["at"]
+            before = max([row["n"] for row in tries if row["started"] <= written] or [1])   # written once claimed
+            print("  acceptance tests: %d file%s, written before %s" % (
+                len(hidden["tests"]), "" if len(hidden["tests"]) == 1 else "s",
+                "the first attempt" if before == 1 else "attempt %d (written again)" % before))
         for row in tries:
             print("  attempt %d  %-9s %-10s %s" % (row["n"], row["state"], row["stage"], _line(row["detail"], 150)))
 
@@ -441,11 +527,20 @@ def cmd_tests(store, config, args):
     raise SystemExit("no such task")
 
 
+def _user():
+    try:
+        return getpass.getuser()
+    except Exception:                  # no user name in this environment
+        return "owner"
+
+
 def cmd_agents(store, config, args):
     """Say whether each configured agent starts inside the sandbox, and which are cooling down. No model call."""
+    if getattr(args, "ready", None):
+        return _agents_ready(store, config, args.ready)
     adapters = build_adapters(config, build_runner(config))
-    build_fleet(store, config, adapters)               # checks [routing], [planner] and [tester] against the agents
-    down = store.agents_down()
+    fleet = build_fleet(store, config, adapters)[0]   # checks [routing], [planner] and [tester] against the agents
+    down = fleet.down()
     for name, adapter in adapters.items():
         if hasattr(adapter, "probe"):
             ok, detail = adapter.probe()
@@ -457,7 +552,31 @@ def cmd_agents(store, config, args):
             print("%-10s unavailable: %s" % (name, _cooldown(store, down[name])))
 
 
-def cmd_serve(store, config, args):
+def _agents_ready(store, config, name):
+    """Clear the cooldown of an agent and of every agent on its account."""
+    tables = agent_tables(config)
+    if name not in tables:
+        raise SystemExit("no agent named %s (agents in the config: %s)" % (name, ", ".join(tables)))
+    account = agent_account(name, tables[name])
+    names = [other for other, table in tables.items() if agent_account(other, table) == account]
+    cleared = store.agents_ready(names, "cli:" + _user())
+    print("%s: ready (%s)" % (", ".join(names), "cooldown cleared" if cleared else "was not cooling down"))
+
+
+def cmd_pause(store, config, args):
+    if store.set_paused(True, "cli:" + _user()):
+        print("paused: the controller plans no goal and starts no attempt until `loopn resume`; "
+              "work partway through goes on to its next wait")
+    else:
+        print("already paused")
+
+
+def cmd_resume(store, config, args):
+    print("resumed" if store.set_paused(False, "cli:" + _user()) else "not paused")
+
+
+def make_dashboard(store, config, args):
+    """(server, url, lines to print) for `serve` and `up`. Raises SystemExit on a setting that cannot work."""
     from . import server
     section = config.get("serve", {})
     host = args.host or section.get("host", "127.0.0.1")
@@ -475,8 +594,7 @@ def cmd_serve(store, config, args):
     github = config.get("github", {})
     default_api = github.get("api_url", "https://api.github.com").rstrip("/") == "https://api.github.com"
     web_url = github.get("web_url") or ("https://github.com" if default_api else None)
-    agents = [{"name": name, "kind": table.get("kind", name), "model": table.get("model")}
-              for name, table in agent_tables(config).items()]
+    agents = agent_summaries(config)
     try:
         httpd = server.make_server(store, config["home"], repository=config["project"]["repository"], host=host, port=port,
                                    token=token, agents=agents, hosts=[*section.get("allow_hosts", []), *args.allow_host],
@@ -485,17 +603,45 @@ def cmd_serve(store, config, args):
         raise SystemExit("serve: %s" % exc)
     address, bound = httpd.server_address[:2]
     url = "http://%s:%d/" % ("[%s]" % address if ":" in address else address, bound)
-    print("loopn serve: " + url + ("#token=" + token if generated else ""), flush=True)
+    lines = [url + ("#token=" + token if generated else "")]
     if generated:
-        print("  This token is new for this run. Set $%s to keep one." % token_env, flush=True)
+        lines.append("  This token is new for this run. Set $%s to keep one." % token_env)
     if not loopback:
-        print("  Traffic is not encrypted. Prefer an SSH tunnel or a TLS proxy.", flush=True)
+        lines.append("  Traffic is not encrypted. Prefer an SSH tunnel or a TLS proxy.")
+    return httpd, lines
+
+
+def cmd_serve(store, config, args):
+    httpd, lines = make_dashboard(store, config, args)
+    print("loopn serve: " + lines[0], flush=True)
+    for line in lines[1:]:
+        print(line, flush=True)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         httpd.server_close()
+
+
+def cmd_up(store, config, args):
+    """The controller and the dashboard in one process. The controller stays up when there is nothing to do, so a
+    goal added from the page is picked up; Ctrl-C stops both. The dashboard has its own connection to the store."""
+    with Store(store.path, exclusive=False, threads=True) as page_store:
+        httpd, lines = make_dashboard(page_store, config, args)
+        print("loopn up: dashboard at " + lines[0], flush=True)
+        for line in lines[1:]:
+            print(line, flush=True)
+        thread = threading.Thread(target=httpd.serve_forever, name="loopn-dashboard", daemon=True)
+        thread.start()
+        args.watch, args.once = True, False
+        try:
+            cmd_run(store, config, args)
+        except KeyboardInterrupt:
+            print("stopping", flush=True)
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
 
 
 def cmd_doctor(_store, config, args):
@@ -673,7 +819,8 @@ def cmd_init(args):
         findings = scaffold.inspect(args.path, repository=args.repository, base=args.base, test_command=command,
                                     checks=checks)
         config = scaffold.build(findings, agents=args.agent or ["claude"], autonomy=args.autonomy,
-                                hidden_tests=not args.no_hidden_tests, parallel=args.parallel, author=args.author)
+                                hidden_tests=not args.no_hidden_tests, parallel=args.parallel, author=args.author,
+                                tiered=args.tiered)
         text = scaffold.render(config)
     except scaffold.Problem as exc:
         print("error: %s" % exc, file=sys.stderr)
@@ -693,7 +840,8 @@ def cmd_init(args):
     flag = "" if str(target) == "loopn.toml" else " --config %s" % shlex.quote(str(target))
     print("\nnext:\n  export GITHUB_TOKEN=...    a fine-grained token for %s with Contents and Pull requests "
           "(read and write) and Checks (read)\n  loopn%s doctor\n  loopn%s project add\n"
-          "  loopn%s goal add \"what you want done\"\n  loopn%s run" % ((findings.repository,) + (flag,) * 4))
+          "  loopn%s goal add \"what you want done\"\n  loopn%s up        (the controller and the dashboard; or `run`)"
+          % ((findings.repository,) + (flag,) * 4))
     return 0
 
 
@@ -711,9 +859,12 @@ def cmd_retry(store, config, args):
         raise SystemExit("no task with that id")
     blocked = [task for task in tasks if task["state"] == "BLOCKED"]
     try:
-        done = store.retry((blocked or tasks)[-1]["id"], new_attempt=args.new_attempt)     # the newest, if several have the id
+        done = store.retry((blocked or tasks)[-1]["id"], new_attempt=args.new_attempt,     # the newest, if several have the id
+                           new_tests=args.new_tests)
     except ApprovalLost as exc:
         raise SystemExit("error: %s.\nApprove the plan again: loopn approve %s %s" % (exc, exc.phase, exc.hash)) from None
+    if args.new_tests:
+        print("%s: the acceptance tests will be written again before the attempt starts" % args.task)
     if done["how"] == "resumed":
         print("%s: attempt %d of %d goes on from %s (pull request #%s)" % (args.task, done["n"], done["of"], done["stage"], done["pr"]))
     else:
@@ -738,6 +889,9 @@ def main(argv=None):
     goal_add = goal.add_parser("add")
     goal_add.add_argument("text")
     goal_add.set_defaults(func=cmd_goal_add)
+    goal_retry = goal.add_parser("retry", help="plan a blocked goal again (its planner failed or its plan was rejected)")
+    goal_retry.add_argument("goal", nargs="?", help="the goal's id or the start of it (default: the newest blocked goal)")
+    goal_retry.set_defaults(func=cmd_goal_retry)
     propose = sub.add_parser("propose", help="propose a phase manifest (JSON) for approval")
     propose.add_argument("manifest")
     propose.set_defaults(func=cmd_propose)
@@ -751,7 +905,20 @@ def main(argv=None):
     run.add_argument("--follow", action="store_true", help="print a line whenever something changes")
     run.add_argument("--parallel", type=int, metavar="N",
                      help="work on up to N attempts at once (1 to %d; default: `parallel` in the config, else 1)" % MAX_PARALLEL)
+    run.add_argument("--watch", action="store_true",
+                     help="stay up when there is nothing to do, and pick up goals as they are added")
     run.set_defaults(func=cmd_run)
+    up = sub.add_parser("up", help="run the controller and the dashboard together, staying up for new goals")
+    up.add_argument("--follow", action="store_true", help="print a line whenever something changes")
+    up.add_argument("--parallel", type=int, metavar="N",
+                    help="work on up to N attempts at once (1 to %d; default: `parallel` in the config, else 1)" % MAX_PARALLEL)
+    up.add_argument("--host", help="address the dashboard listens on (default 127.0.0.1)")
+    up.add_argument("--port", type=int, help="dashboard port (default 8470)")
+    up.add_argument("--allow-host", action="append", default=[], metavar="NAME",
+                    help="a host name the page may be opened by, besides localhost and addresses")
+    up.set_defaults(func=cmd_up)
+    sub.add_parser("pause", help="stop starting new work; what is partway through goes on to its next wait").set_defaults(func=cmd_pause)
+    sub.add_parser("resume", help="start work again after `loopn pause`").set_defaults(func=cmd_resume)
     sub.add_parser("status").set_defaults(func=cmd_status)
     serve = sub.add_parser("serve", help="show goals, tasks and live agent output in a browser")
     serve.add_argument("--host", help="address to listen on (default 127.0.0.1)")
@@ -759,7 +926,10 @@ def main(argv=None):
     serve.add_argument("--allow-host", action="append", default=[], metavar="NAME",
                        help="a host name the page may be opened by, besides localhost and addresses")
     serve.set_defaults(func=cmd_serve)
-    sub.add_parser("agents", help="check that each configured agent starts in the sandbox; show cooldowns").set_defaults(func=cmd_agents)
+    agents = sub.add_parser("agents", help="check that each configured agent starts in the sandbox; show cooldowns")
+    agents.add_argument("--ready", metavar="NAME",
+                        help="clear the cooldown of this agent and of the others on its account (its quota has reset)")
+    agents.set_defaults(func=cmd_agents)
     tests = sub.add_parser("tests", help="print a task's stored acceptance tests")
     tests.add_argument("task")
     tests.set_defaults(func=cmd_tests)
@@ -769,6 +939,8 @@ def main(argv=None):
     retry = sub.add_parser("retry", help="take up a blocked task again: its open pull request if it has one, else a new attempt")
     retry.add_argument("task")
     retry.add_argument("--new-attempt", action="store_true", help="queue a new attempt even if its pull request is still open")
+    retry.add_argument("--new-tests", action="store_true",
+                       help="have the acceptance tests written again first (when they, not the work, were wrong)")
     retry.set_defaults(func=cmd_retry)
     doctor = sub.add_parser("doctor", help="check this machine and the configuration; creates nothing on GitHub")
     doctor.add_argument("--skip-tests", action="store_true", help="do not run the test command on the base branch")
@@ -798,6 +970,8 @@ def main(argv=None):
     init.add_argument("--no-required-checks", action="store_true", help="wait for no check (not what most repositories want)")
     init.add_argument("--agent", action="append", default=[], choices=scaffold_agents(), metavar="NAME",
                       help="claude or codex, in order of preference (default: claude)")
+    init.add_argument("--tiered", action="store_true",
+                      help="two agents per CLI on one login: a strong model plans, an efficient one implements and tests")
     init.add_argument("--autonomy", default="autonomous", choices=("autonomous", "assisted", "supervised"),
                       help="what Loopn may do without you (default: autonomous)")
     init.add_argument("--author", metavar="NAME", help="the name on the commits Loopn makes (default: Loopn)")
@@ -815,8 +989,9 @@ def main(argv=None):
             return 0
         # Only `run` is the controller. Every other command reads or makes one small change, so it can run
         # while the controller does.
-        parallel = _parallel(config, args) if args.command == "run" else 1
-        with Store(config["home"] / "loopn.sqlite", exclusive=args.command == "run", threads=args.command == "serve",
+        controller = args.command in ("run", "up")
+        parallel = _parallel(config, args) if controller else 1
+        with Store(config["home"] / "loopn.sqlite", exclusive=controller, threads=args.command == "serve",
                    concurrent=parallel > 1) as store:
             args.func(store, config, args)
     except (Conflict, ValueError) as exc:

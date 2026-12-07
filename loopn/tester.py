@@ -61,6 +61,10 @@ Rules:
   implementation of the task.
 - Use several different inputs, including edge cases, and inputs that an implementation which only
   special-cases obvious examples would get wrong. Do not reuse the inputs of existing tests.
+- When the task asks for documentation or other prose, check only what any correct text must contain: the
+  names it must mention (functions, parameters, flags, exceptions). Never check wording, phrases, word order
+  or how close words are to each other: two correct writers word things differently, and such a test rejects
+  good work.
 - Put each test file under one of these patterns, with a new file name: {paths}. At most {max_files} files.
   Every file must be complete and runnable by the command above.
 - "canary": a copy of one of your test files with exactly one expected value changed to a wrong one, so that
