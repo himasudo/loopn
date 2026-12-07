@@ -24,7 +24,8 @@ _AUTH = re.compile(r"not logged in|/login|login required|invalid (api key|token|
 
 TASK_PROMPT = """You are working in a copy of a repository, in the current directory.
 
-Task:
+Task: make the following true of the repository. It describes the result you are to produce, not what is there
+now; files and functions it names may not exist yet, and creating them is part of the task.
 {task}
 
 Rules:
