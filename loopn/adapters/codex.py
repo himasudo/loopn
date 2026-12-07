@@ -223,6 +223,13 @@ class CodexAdapter:
             try:
                 code, output = self.runner.run([self.binary, "--version"], cwd=scratch, timeout=30, capture=2000,
                                                ro=[self.root], rw=[(home, HOME + "/.codex")], env=env, writable=False)
+                if code != 0:
+                    return False, output.strip()[-200:]
+                status, said = self.runner.run([self.binary, "login", "status"], cwd=scratch, timeout=30, capture=2000,
+                                               ro=[self.root], rw=[(self.config_dir, HOME + "/.codex")],
+                                               env=self._env(), writable=False)
             except OSError as exc:
                 return False, str(exc)
-        return code == 0, output.strip()[-200:]
+        if status != 0 and "not logged in" in said.lower():
+            return False, "%s starts, but has no login in %s: run `codex login`" % (output.strip()[-80:], self.config_dir)
+        return True, output.strip()[-200:]

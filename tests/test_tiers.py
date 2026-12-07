@@ -265,6 +265,23 @@ class Effort(unittest.TestCase):
         adapter.ask(self.work, "anything", timeout=30)
         self.assertNotIn("--effort", self.argv())
 
+    @unittest.skipIf(SANDBOX is None, "needs the sandbox")
+    def test_the_probe_says_when_claude_has_no_login(self):
+        adapter = ClaudeAdapter(SANDBOX, binary=TESTS / "fake_claude" / "claude", config_dir=self.login)
+        self.assertEqual(adapter.probe(), (True, "2.0.0-test (Claude Code)"))
+        (self.login / "logged-out").write_text("")
+        ok, detail = adapter.probe()
+        self.assertFalse(ok)
+        self.assertIn("has no login in %s: run `claude` once and sign in with /login" % self.login, detail)
+
+    def test_the_probe_says_when_codex_has_no_login(self):
+        adapter = CodexAdapter(PlainRunner(), binary=TESTS / "fake_codex" / "codex", config_dir=self.login,
+                               allow_unsandboxed=True)
+        self.assertEqual(adapter.probe(), (True, "codex-cli 0.0.0-test"))
+        (self.login / "logged-out").write_text("")
+        self.assertEqual(adapter.probe(), (False, "codex-cli 0.0.0-test starts, but has no login in %s: run `codex login`"
+                                           % self.login))
+
     def test_an_effort_that_is_not_one_word_is_refused(self):
         for bad in ("high; rm -rf /", "HIGH", "--model", 3, "a" * 40):
             with self.assertRaises(ValueError, msg=bad):

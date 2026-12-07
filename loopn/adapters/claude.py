@@ -160,11 +160,29 @@ class ClaudeAdapter:
         return value
 
     def probe(self):
-        """(ok, detail): can the CLI start inside the sandbox? Costs no model call."""
+        """(ok, detail): can the CLI start inside the sandbox, and has it a login? Costs no model call."""
         with tempfile.TemporaryDirectory(prefix="loopn-probe-") as scratch:
             try:
                 code, output = self.runner.run([self.binary, "--version"], cwd=scratch, timeout=30, capture=2000,
                                                ro=[self.binary.parent], writable=False)
             except OSError as exc:
                 return False, str(exc)
-        return code == 0, output.strip()[-200:]
+            if code != 0:
+                return False, output.strip()[-200:]
+            if not self.signed_in(scratch):
+                return False, ("%s starts, but has no login in %s: run `claude` once and sign in with /login"
+                               % (output.strip()[-80:], self.config_dir))
+        return True, output.strip()[-200:]
+
+    def signed_in(self, scratch):
+        """False when `claude auth status` says there is no login; True otherwise, also when it cannot tell."""
+        config = HOME + "/.claude"
+        try:
+            code, output = self.runner.run([self.binary, "auth", "status"], cwd=scratch, timeout=30, capture=4000,
+                                           ro=[self.binary.parent], rw=[(self.config_dir, config)],
+                                           env={"CLAUDE_CONFIG_DIR": config, "DISABLE_AUTOUPDATER": "1",
+                                                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}, writable=False)
+            status = json.loads(output[output.index("{"):output.rindex("}") + 1])
+        except (OSError, ValueError):
+            return True                     # an older CLI without `auth status`: the first real call will say
+        return not (isinstance(status, dict) and status.get("loggedIn") is False)

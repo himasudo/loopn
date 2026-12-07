@@ -9,6 +9,10 @@ args = sys.argv[1:]
 if args == ["--version"]:
     print("2.0.0-test (Claude Code)")
     sys.exit(0)
+if args == ["auth", "status"]:              # a `logged-out` file in the login directory stands for no login
+    out = os.path.isfile(os.path.join(os.environ.get("CLAUDE_CONFIG_DIR", ""), "logged-out"))
+    print(json.dumps({"loggedIn": not out, "authMethod": "none" if out else "claude.ai"}, indent=2))
+    sys.exit(1 if out else 0)
 prompt = sys.stdin.read()
 
 
