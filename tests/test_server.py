@@ -641,6 +641,17 @@ class Controls(ServerCase):
         self.assertEqual(self.post("/api/tasks/%s/retry" % ("0" * 32))[0], 404)
         self.assertEqual(self.post("/api/tasks/%s/retry" % task["id"], {"new_attempt": "yes"})[0], 400)
 
+    def test_retry_with_new_acceptance_tests_from_the_page(self):
+        task = self.blocked()
+        self.store.set_hidden(task["id"], {"tests/test_acceptance_mul.py": "x"}, {"tests/test_acceptance_mul.py": "y"},
+                              ["checks wording"])
+        self.assertEqual(self.post("/api/tasks/%s/retry" % task["id"], {"new_tests": "yes"})[0], 400)
+        status, body, _ = self.post("/api/tasks/%s/retry" % task["id"], {"new_tests": True})
+        self.assertEqual((status, body["how"]), (200, "queued"))
+        self.assertIsNone(self.store.hidden(task["id"]))
+        dropped = [e for e in self.store.read("events") if e["action"] == "hidden_tests_dropped"]
+        self.assertEqual([json.loads(e["detail"]) for e in dropped], [{"by": "owner"}])
+
     def test_plan_a_blocked_goal_again_from_the_page(self):
         task = self.blocked()                    # a goal whose plan ran; it is taken up through its task instead
         goal = self.store.add_goal(self.project_id, "a goal the planner could not plan")

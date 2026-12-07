@@ -856,9 +856,12 @@ def cmd_retry(store, config, args):
         raise SystemExit("no task with that id")
     blocked = [task for task in tasks if task["state"] == "BLOCKED"]
     try:
-        done = store.retry((blocked or tasks)[-1]["id"], new_attempt=args.new_attempt)     # the newest, if several have the id
+        done = store.retry((blocked or tasks)[-1]["id"], new_attempt=args.new_attempt,     # the newest, if several have the id
+                           new_tests=args.new_tests)
     except ApprovalLost as exc:
         raise SystemExit("error: %s.\nApprove the plan again: loopn approve %s %s" % (exc, exc.phase, exc.hash)) from None
+    if args.new_tests:
+        print("%s: the acceptance tests will be written again before the attempt starts" % args.task)
     if done["how"] == "resumed":
         print("%s: attempt %d of %d goes on from %s (pull request #%s)" % (args.task, done["n"], done["of"], done["stage"], done["pr"]))
     else:
@@ -933,6 +936,8 @@ def main(argv=None):
     retry = sub.add_parser("retry", help="take up a blocked task again: its open pull request if it has one, else a new attempt")
     retry.add_argument("task")
     retry.add_argument("--new-attempt", action="store_true", help="queue a new attempt even if its pull request is still open")
+    retry.add_argument("--new-tests", action="store_true",
+                       help="have the acceptance tests written again first (when they, not the work, were wrong)")
     retry.set_defaults(func=cmd_retry)
     doctor = sub.add_parser("doctor", help="check this machine and the configuration; creates nothing on GitHub")
     doctor.add_argument("--skip-tests", action="store_true", help="do not run the test command on the base branch")

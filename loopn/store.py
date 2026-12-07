@@ -1026,8 +1026,11 @@ class Store:
             self.event(cursor, "goal", goal_id, "retried", {"by": by, "was": goal["reason"]})
             return goal["text"]
 
-    def retry(self, task_id, *, new_attempt=False):
+    def retry(self, task_id, *, new_attempt=False, new_tests=False):
         """The owner takes up a blocked task again. Returns what was done, for the caller to say.
+
+        `new_tests` forgets the task's acceptance tests, for when the owner judges them wrong rather than the
+        work: a new attempt is queued and a tester writes them again before it starts.
 
         An attempt whose pull request is still there is carried on from where it stopped (`how` is "resumed"): it
         was waiting for something outside Loopn, such as a CI result, a review GitHub requires, or a check run again
@@ -1058,7 +1061,11 @@ class Store:
                     and not (last["detail"] or "").startswith(PR_CLOSED)
                     and cursor.execute("SELECT 1 FROM operations WHERE idem_key=?", (last["id"] + ":close",)).fetchone() is None):
                 open_pr = last
-            if open_pr is not None and not new_attempt and not (open_pr["detail"] or "").startswith(PR_MOVED):
+            if new_tests:
+                cursor.execute("DELETE FROM hidden WHERE task_id=?", (task_id,))
+                self.event(cursor, "task", task_id, "hidden_tests_dropped", {"by": "owner"})
+            if (open_pr is not None and not new_attempt and not new_tests
+                    and not (open_pr["detail"] or "").startswith(PR_MOVED)):
                 done = self._resume(cursor, task, open_pr)
             else:
                 done = self._queue(cursor, task, open_pr)

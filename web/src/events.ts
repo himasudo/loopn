@@ -55,7 +55,7 @@ export function describe(e: LoopnEvent, n: Names): { text: string; tone: Tone } 
     case "task.retried": return { text: `${task || "Task"} retried (${d.how})`, tone: "info" };
     case "task.cancel_requested": return { text: `${task || "Task"} cancelled`, tone: "warn" };
     case "task.hidden_tests_set": return { text: `${task || "Task"}: acceptance tests written`, tone: "neutral" };
-    case "task.hidden_tests_dropped": return { text: `${task || "Task"}: acceptance tests dropped`, tone: "neutral" };
+    case "task.hidden_tests_dropped": return { text: `${task || "Task"}: acceptance tests dropped${d.by === "owner" ? " by the owner; they will be written again" : ""}`, tone: "neutral" };
     case "agent.unavailable": return { text: `${e.id}: ${String(d.status || "").replace("_", " ")}`, tone: "warn" };
     case "agent.ready": return { text: `${e.id} marked ready`, tone: "ok" };
     case "controller.paused": return { text: `Paused by ${d.by}`, tone: "warn" };

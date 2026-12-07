@@ -133,7 +133,8 @@ export const api = {
   addGoal: (text: string) => post<{ id: string }>("/api/goals", { text }),
   decide: (phase: string, hash: string, approve: boolean) => post<{ result: string }>(`/api/phases/${phase}/decision`, { hash, approve }),
   cancel: (task: string) => post<{ state: string }>(`/api/tasks/${task}/cancel`),
-  retry: (task: string, newAttempt = false) => post<{ how: string; n: number; of: number }>(`/api/tasks/${task}/retry`, { new_attempt: newAttempt }),
+  retry: (task: string, newAttempt = false, newTests = false) =>
+    post<{ how: string; n: number; of: number }>(`/api/tasks/${task}/retry`, { new_attempt: newAttempt, new_tests: newTests }),
   replan: (goal: string) => post<{ state: string }>(`/api/goals/${goal}/retry`),
   pause: (paused: boolean) => post<{ changed: boolean }>("/api/control", { paused }),
   ready: (agent: string) => post<{ cleared: string[]; agents: string[] }>(`/api/agents/${encodeURIComponent(agent)}/ready`),

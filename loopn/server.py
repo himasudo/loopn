@@ -244,7 +244,7 @@ class Dashboard:
                 raise HttpError(404, "no such task")
             return {"state": self.store.cancel(task_id)}
 
-    def retry(self, task_id, new_attempt=False):
+    def retry(self, task_id, new_attempt=False, new_tests=False):
         """Take a blocked task up again, as `loopn retry` does."""
         with self.lock:
             row = self.store.db.execute("SELECT state FROM tasks WHERE id=?", (task_id,)).fetchone()
@@ -253,7 +253,7 @@ class Dashboard:
             if row["state"] != "BLOCKED":
                 raise HttpError(409, "only a blocked task can be retried; this one is %s" % row["state"].lower())
             try:
-                done = self.store.retry(task_id, new_attempt=new_attempt)
+                done = self.store.retry(task_id, new_attempt=new_attempt, new_tests=new_tests)
             except ApprovalLost as exc:
                 raise HttpError(409, "%s; approve the plan again first" % exc) from None
             return {"how": done["how"], "n": done["n"], "of": done["of"]}
@@ -394,10 +394,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json(200, app.retry_goal(match.group(1)))
             match = re.fullmatch(r"/api/tasks/(%s)/retry" % HEX, path)
             if match:
-                new_attempt = self._body().get("new_attempt", False)
-                if not isinstance(new_attempt, bool):
-                    raise HttpError(400, "new_attempt must be true or false")
-                return self._send_json(200, app.retry(match.group(1), new_attempt))
+                body = self._body()
+                new_attempt, new_tests = body.get("new_attempt", False), body.get("new_tests", False)
+                if not isinstance(new_attempt, bool) or not isinstance(new_tests, bool):
+                    raise HttpError(400, "new_attempt and new_tests must be true or false")
+                return self._send_json(200, app.retry(match.group(1), new_attempt, new_tests))
             if path == "/api/control":
                 paused = self._body().get("paused")
                 if not isinstance(paused, bool):

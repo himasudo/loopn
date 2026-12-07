@@ -45,6 +45,20 @@ class TesterStage(PipelineCase):
         self.assertNotIn("(4, 5), 21", self.remote_git("show", branch + ":tests/test_acceptance_mul.py"))  # not the canary
         self.assertEqual(list((self.home / "tester").iterdir()), [])
 
+    def test_the_owner_can_have_the_tests_written_again_when_retrying(self):
+        self.approve()
+        pipeline = self.pipeline({"mul": [{"files": {"src/calc.py": HARDCODED}}, HONEST]})
+        pipeline.run()
+        task = self.task()
+        self.assertEqual(task["state"], "BLOCKED")
+        self.assertEqual(len(self.tester.calls), 1)
+        self.assertEqual(self.store.retry(task["id"], new_tests=True)["how"], "queued")
+        self.assertIsNone(self.store.hidden(task["id"]))
+        self.assertEqual(pipeline.run(), WAITING)
+        self.assertEqual(len(self.tester.calls), 2)                  # written again before the new attempt
+        self.assertEqual(self.store.hidden(task["id"])["tests"], HIDDEN)
+        self.assertEqual(self.attempt()["stage"], "PUBLISHED")
+
     def test_tests_stay_out_of_the_pull_request_when_the_policy_says_so(self):
         self.store.change_policy(self.project, {**self.policy, "acceptance": {"hidden_tests": True, "publish_tests": False}})
         self.approve()

@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Ban, Check, ChevronDown, ChevronRight, ExternalLink, Eye, Inbox, RotateCcw, Send, Sparkles, X } from "lucide-react";
+import { Ban, Check, ChevronDown, ChevronRight, ExternalLink, Eye, FlaskConical, Inbox, RotateCcw, Send, Sparkles, X } from "lucide-react";
 import { api, type Goal, type State, type Task } from "./api";
 import { GOAL, TASK, ago, plural, progress, safeUrl } from "./format";
 import type { LiveTarget } from "./Live";
@@ -238,6 +238,12 @@ function TaskRow({ task, siblings, kinds, watch, open, toggle }: {
             <a className="btn sm ghost" href={pr} target="_blank" rel="noopener noreferrer"><ExternalLink size={13} /> #{shown.pr}</a>
           ) : <span className="small faint">#{shown.pr}</span>)}
           {target && <button className="btn sm" onClick={() => watch(target)}><Eye size={13} /> {target.running ? "Watch" : "Log"}</button>}
+          {task.state === "BLOCKED" && task.tests > 0 && (
+            <button className="btn sm ghost" disabled={busy} title="The acceptance tests, not the work, were wrong: have them written again, then retry"
+                    onClick={() => run(() => api.retry(task.id, true, true), `${task.name}: new tests, then a new attempt`)}>
+              <FlaskConical size={13} /> New tests
+            </button>
+          )}
           {task.state === "BLOCKED" && (
             <button className="btn sm" disabled={busy} onClick={() => run(() => api.retry(task.id), `${task.name}: retry queued`)}>
               <RotateCcw size={13} /> Retry
