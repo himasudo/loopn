@@ -55,7 +55,7 @@ The demo requires no agent subscription, GitHub token or network access at runti
 
 ### Use with a GitHub repository
 
-Run these commands from a checkout of a test repository:
+Sign in to each CLI once on its own first (`claude`, then `/login`; `codex login`): Loopn uses those logins, and the desktop apps' logins are not shared with the CLIs. Then run these commands from a checkout of a test repository:
 
 ```bash
 export GITHUB_TOKEN=...  # fine-grained token scoped to the target repository

@@ -471,8 +471,13 @@ def cmd_status(store, config, args):
     paused = store.paused()
     if paused is not None:
         print("paused by %s: nothing new starts until `loopn resume`" % _line(paused["by"], 60))
-    for name, info in store.agents_down().items():
-        print("agent %-10s unavailable: %s" % (name, _cooldown(store, info)))
+    try:
+        accounts = {name: agent_account(name, table) for name, table in agent_tables(config).items()}
+    except SystemExit:
+        accounts = {}                    # a broken [agents] table is reported by the commands that use it
+    for name, info in sorted(shared_down(store.agents_down(), accounts).items()):
+        shared = " (reported by %s)" % info["agent"] if info.get("agent") not in (None, name) else ""
+        print("agent %-10s unavailable: %s%s" % (name, _cooldown(store, info), shared))
     window = _window(config)
     for name, record in sorted(store.agent_outcomes(window).items()):
         print("agent %-10s %d of %d judged attempts merged%s" % (
