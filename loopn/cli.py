@@ -500,8 +500,11 @@ def cmd_status(store, config, args):
                                                last.get("pr_number") or "-", _line(task["reason"], 200)))
         hidden = store.hidden(task["id"])
         if hidden:
-            print("  acceptance tests: %d file%s, written before the first attempt" % (
-                len(hidden["tests"]), "" if len(hidden["tests"]) == 1 else "s"))
+            written = store.db.execute("SELECT at FROM hidden WHERE task_id=?", (task["id"],)).fetchone()["at"]
+            before = max([row["n"] for row in tries if row["started"] <= written] or [1])   # written once claimed
+            print("  acceptance tests: %d file%s, written before %s" % (
+                len(hidden["tests"]), "" if len(hidden["tests"]) == 1 else "s",
+                "the first attempt" if before == 1 else "attempt %d (written again)" % before))
         for row in tries:
             print("  attempt %d  %-9s %-10s %s" % (row["n"], row["state"], row["stage"], _line(row["detail"], 150)))
 
