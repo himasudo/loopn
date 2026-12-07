@@ -1,13 +1,17 @@
 """`loopn service`: the systemd user unit, with systemctl and gh stood in for."""
+import contextlib
+import io
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
+import time
 import types
 import unittest
 from unittest import mock
 
-from loopn import service
+from loopn import cli, service
 
 
 class Systemd:
@@ -140,6 +144,31 @@ class Service(unittest.TestCase):
                     and "No such file" not in line]
         self.assertEqual(problems, [])
 
+
+
+class InstallGuard(unittest.TestCase):
+    """`loopn service install` will not start a second controller beside one that is running, but the last heartbeat
+    of a controller that was killed outright does not stand in its way."""
+
+    def install(self, controller):
+        store = types.SimpleNamespace(controller=lambda: controller)
+        args = types.SimpleNamespace(action="install", port=8470, save_token=False, no_start=True)
+        with mock.patch.object(service, "install", return_value=["installed"]) as install, \
+                contextlib.redirect_stdout(io.StringIO()):
+            cli.cmd_service(store, {"serve": {}}, args)
+        return install
+
+    def test_a_running_controller_is_refused_a_stale_heartbeat_is_not(self):
+        other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.addCleanup(other.wait)
+        self.addCleanup(other.kill)
+        with self.assertRaisesRegex(SystemExit, "a controller is running now \\(pid %d\\)" % other.pid):
+            self.install({"owner": "x", "pid": other.pid, "at": time.time()})
+        self.install({"owner": "x", "pid": other.pid, "at": time.time() - 60}).assert_called_once()
+        other.kill()
+        other.wait()
+        self.install({"owner": "x", "pid": other.pid, "at": time.time()}).assert_called_once()
+        self.install(None).assert_called_once()
 
 if __name__ == "__main__":
     unittest.main()

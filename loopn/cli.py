@@ -9,6 +9,7 @@ from pathlib import Path
 import secrets
 import shlex
 import shutil
+import signal
 import sys
 import tempfile
 import threading
@@ -340,6 +341,24 @@ def _pending(store):
     goals = [g for g in store.read("goals") if g["state"] in ("QUEUED", "PLANNED", "RUNNING")]
     waiting = bool(attempts)
     return bool(attempts or goals), waiting or (bool(store.agents_down()) and any(g["state"] == "QUEUED" for g in goals))
+
+
+def _terminate(_signum, _frame):
+    """`kill` and `systemctl stop` send SIGTERM: stop the way Ctrl-C does, so the work in progress is put down
+    cleanly and the dashboard hears that the controller has stopped. A second SIGTERM stops at once."""
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    raise KeyboardInterrupt
+
+
+def _alive(pid):
+    """Whether a process with this id is running on this machine."""
+    try:
+        os.kill(int(pid), 0)
+    except (ProcessLookupError, TypeError, ValueError, OverflowError):
+        return False
+    except PermissionError:       # it exists but belongs to someone else
+        return True
+    return True
 
 
 def _beat(path, owner, stop):
@@ -678,8 +697,8 @@ def cmd_service(store, config, args):
         if args.action == "install":
             port = args.port if args.port is not None else int(config.get("serve", {}).get("port", 8470))
             if store is not None:
-                controller = store.controller()
-                if controller and time.time() - controller["at"] < 15:
+                controller = store.controller()      # a controller killed outright leaves its last heartbeat
+                if controller and time.time() - controller["at"] < 15 and _alive(controller.get("pid")):
                     raise service.ServiceError("a controller is running now (pid %s); stop it first, so the service "
                                                "can take over" % controller.get("pid"))
             lines = service.install(config, port=port, save_token=args.save_token, start=not args.no_start)
@@ -1135,9 +1154,22 @@ def main(argv=None):
         # while the controller does.
         controller = args.command in ("run", "up")
         parallel = _parallel(config, args) if controller else 1
-        with Store(config["home"] / "loopn.sqlite", exclusive=controller, threads=args.command == "serve",
-                   concurrent=parallel > 1) as store:
-            args.func(store, config, args)
+        stays_up = controller or args.command == "serve"
+        previous = None
+        if stays_up and threading.current_thread() is threading.main_thread():
+            previous = signal.signal(signal.SIGTERM, _terminate)
+        try:
+            with Store(config["home"] / "loopn.sqlite", exclusive=controller, threads=args.command == "serve",
+                       concurrent=parallel > 1) as store:
+                args.func(store, config, args)
+        except KeyboardInterrupt:
+            if not stays_up:
+                raise
+            print("stopped", file=sys.stderr, flush=True)
+            return 130
+        finally:
+            if previous is not None:
+                signal.signal(signal.SIGTERM, previous)
     except (Conflict, ValueError) as exc:
         print("error: %s" % exc, file=sys.stderr)
         return 1

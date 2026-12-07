@@ -511,6 +511,31 @@ class Commands(CliCase):
         process.send_signal(signal.SIGINT)
         self.assertEqual(process.wait(15), 0)
 
+    def heartbeat(self):
+        return self.query("SELECT v FROM settings WHERE k='controller'")
+
+    def test_sigterm_stops_up_cleanly_so_a_service_can_take_over(self):
+        """`systemctl stop` and `kill` send SIGTERM. It stops the controller the way Ctrl-C does: the heartbeat
+        is cleared, so the dashboard and `loopn service install` know nothing is running."""
+        self.loopn("project", "add")
+        process = self.start("up", "--port", "0")
+        self.wait_for(self.heartbeat)
+        process.send_signal(signal.SIGTERM)
+        self.assertEqual(process.wait(15), 0)
+        self.assertEqual(self.heartbeat(), [])
+        self.assertNotIn("Traceback", process.stderr.read())
+
+    def test_sigterm_stops_run_cleanly(self):
+        self.loopn("project", "add")
+        process = self.start("run", "--watch")
+        self.wait_for(self.heartbeat)
+        process.send_signal(signal.SIGTERM)
+        self.assertEqual(process.wait(15), 130)
+        self.assertEqual(self.heartbeat(), [])
+        error = process.stderr.read()
+        self.assertIn("stopped", error)
+        self.assertNotIn("Traceback", error)
+
 
 if __name__ == "__main__":
     unittest.main()
