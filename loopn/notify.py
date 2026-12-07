@@ -163,7 +163,8 @@ class Notifier:
             self.recent[(kind, account)] = self.clock()
             if kind == "login":
                 return [("login", "%s needs you to sign in again" % account,
-                         "Its login expired; work goes to the other agents until you sign in")]
+                         "Its login expired; work goes to the other agents until you sign in again from the "
+                         "dashboard's Agents page")]
             until = detail.get("until")
             back = time.strftime("%a %H:%M", time.localtime(until)) if isinstance(until, (int, float)) else "later"
             return [("limit", "%s limit used up" % account, "Back %s; work goes to the other agents meanwhile" % back)]
@@ -198,7 +199,7 @@ class Notifier:
         return sent
 
     def run(self, path, stop, config_path=None):
-        from .cli import load_config
+        from .cli import agent_accounts, load_config
         from .settings import stamp
         from .store import Store
         seen = stamp(config_path) if config_path else None
@@ -211,6 +212,7 @@ class Notifier:
                             seen = now
                             try:
                                 self.config = load_config(config_path)
+                                self.accounts = agent_accounts(self.config)    # a login may have been added
                             except (SystemExit, OSError):
                                 pass
                     try:

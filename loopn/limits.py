@@ -270,11 +270,15 @@ class LimitWatch:
         self.every, self.clock = every, clock
         self.last = {}                       # account: when it was last read (tried)
 
+    def owners(self):
+        """{agent: account}. `accounts` may be a function, for a controller that takes on agents as it runs."""
+        return self.accounts() if callable(self.accounts) else self.accounts
+
     def readers(self):
         """{account: (agent name, adapter)} for each account with an agent that can read its limits."""
-        found = {}
-        for name, adapter in self.adapters.items():
-            account = self.accounts.get(name, name)
+        found, owners = {}, self.owners()
+        for name, adapter in list(self.adapters.items()):
+            account = owners.get(name, name)
             if account not in found and hasattr(adapter, "read_limits"):
                 found[account] = (name, adapter)
         return found
@@ -294,9 +298,9 @@ class LimitWatch:
 
     def once(self, store, force=False):
         """Read every account that is due. Returns the accounts read."""
-        read = []
+        read, owners = [], self.owners()
         for account, (name, adapter) in self.readers().items():
-            names = [agent for agent, owner in self.accounts.items() if owner == account] or [name]
+            names = [agent for agent, owner in owners.items() if owner == account] or [name]
             if not (force or self.due(store, account, names)):
                 continue
             self.last[account] = self.clock()

@@ -16,6 +16,33 @@ if args == ["auth", "status"]:              # a `logged-out` file in the login d
         status["subscriptionType"] = "pro"
     print(json.dumps(status, indent=2))
     sys.exit(1 if out else 0)
+if args == ["auth", "login", "--claudeai"]:
+    # Signs in by itself when the login folder holds AUTO (the browser came back to this machine), else takes the
+    # code pasted on stdin. NO-LOGIN in the folder: it says it signed in, but leaves no login.
+    home = os.environ.get("CLAUDE_CONFIG_DIR", "")
+    print("Opening browser to sign in\u2026")
+    print("If the browser didn't open, visit:")
+    print("https://claude.ai/oauth/authorize?z-test-link")
+    sys.stdout.write("Paste code here if prompted > ")
+    sys.stdout.flush()
+    if os.path.exists(os.path.join(home, "AUTO")):
+        time.sleep(0.3)
+        code = "auto"
+    else:
+        code = sys.stdin.readline().strip()
+    if code not in ("auto", "good-code#state"):
+        print("Couldn't log in: That code wasn't accepted. It may be incomplete, expired, already used, or from an "
+              "earlier sign-in attempt. Sign in again to get a new code.")
+        sys.exit(1)
+    if os.path.exists(os.path.join(home, "NO-LOGIN")):
+        open(os.path.join(home, "logged-out"), "w").close()
+    else:
+        if os.path.exists(os.path.join(home, "logged-out")):
+            os.remove(os.path.join(home, "logged-out"))
+        with open(os.path.join(home, ".credentials.json"), "w") as handle:
+            handle.write("{}")
+    print("Login successful.")
+    sys.exit(0)
 prompt = sys.stdin.read()
 CONFIG = os.environ.get("CLAUDE_CONFIG_DIR", "")
 FULL = bool(CONFIG) and os.path.exists(os.path.join(CONFIG, "OUT_OF_QUOTA"))

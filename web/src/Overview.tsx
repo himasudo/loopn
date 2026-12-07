@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import {
   AlertTriangle, Brain, CheckCircle2, CircleDot, FlaskConical, Gauge, GitMerge, GitPullRequest, Hammer, Inbox, Layers, PauseCircle,
-  PowerOff, RefreshCw, ShieldAlert, Target,
+  PowerOff, RefreshCw, ShieldAlert, Target, Trash2,
 } from "lucide-react";
 import { api, type Account, type Agent, type Run, type State } from "./api";
 import { describe, names } from "./events";
@@ -10,7 +10,8 @@ import {
 } from "./format";
 import type { LiveTarget } from "./Live";
 import type { View } from "./App";
-import { Badge, Card, Empty, Meter, Steps, Vendor, useAction } from "./ui";
+import { SignInAgainButton } from "./Logins";
+import { Badge, Card, ConfirmButton, Empty, Meter, Steps, Vendor, useAction } from "./ui";
 
 export function Overview({ state, go, watch }: { state: State; go: (v: View) => void; watch: (t: LiveTarget) => void }) {
   const tasks = state.counts.tasks;
@@ -226,14 +227,23 @@ export function Accounts({ accounts, detailed }: { accounts: Account[]; detailed
               </>
             )}
             {(down || detailed) && a.reason && <div className="small muted">{a.reason}</div>}
-            {(a.usage["5h"].limited > 0 || down) && (
-              <div className="row">
-                {a.usage["5h"].limited > 0 && <span className="small faint grow">{plural(a.usage["5h"].limited, "limit")} hit in the last 5h</span>}
+            {a.usage["5h"].limited > 0 && <div className="small faint">{plural(a.usage["5h"].limited, "limit")} hit in the last 5h</div>}
+            {(down || ((a.kind === "claude" || a.kind === "codex") && detailed)) && (
+              <div className="account-actions">
+                <span className="grow" />
+                {(detailed || a.status === "auth_expired") && (
+                  <SignInAgainButton account={a} accounts={accounts} prominent={a.status === "auth_expired"} />
+                )}
                 {down && (
-                  <button className="btn sm" disabled={busy} style={{ marginLeft: "auto" }}
+                  <button className="btn sm" disabled={busy} title="Its owner knows the limit has reset or the login works again"
                           onClick={() => run(() => api.ready(a.agents[0]), `${kindLabel(a.kind)} marked ready`)}>
                     Mark ready
                   </button>
+                )}
+                {detailed && accounts.length > 1 && (
+                  <ConfirmButton className="btn sm ghost danger" disabled={busy} icon={<Trash2 size={13} />} label="Remove"
+                                 confirm={`Remove ${a.name}?`}
+                                 onConfirm={() => run(() => api.removeAccount(a.name), `Removed ${a.name} from Loopn; its login folder is kept`)} />
                 )}
               </div>
             )}

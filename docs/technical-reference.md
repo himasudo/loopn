@@ -146,6 +146,7 @@ flowchart LR
 | 7 | Routing from past outcomes (`strategy = "outcomes"`) | Built; opt-in, run against scripted agents only |
 | 8 | Several tasks at once in one repository (`parallel`) | Built; run with real threads and Git against the mock agent and the fake GitHub, not yet with real agents or GitHub |
 | 9 | Each login's real limits and exact cooldowns; the diff view and merge approval for supervised projects; the settings page; desktop, phone (ntfy) and browser notices; `loopn service` | Built; limits read from the real Claude Code and Codex CLIs, the rest tested against stand-in CLIs, a fake GitHub and a real browser |
+| 10 | Accounts from the dashboard: sign a new Claude or Codex login in, sign an expired one in again, remove one; a running controller takes new agents on without a restart | Built; tested against stand-in CLIs and a real browser; the real CLIs' sign-in output read |
 
 With acceptance tests on, every cheat in the suite is stopped. One kind the suite cannot stop is described under Cheat suite. They are off unless the project's policy turns them on (see Acceptance tests), so unattended merging on a real repository needs that setting.
 
@@ -398,6 +399,7 @@ The page can also:
 | Show what an attempt changed | **Changes** on a task opens its diff, file by file, from the controller's own copy of the repository: the pull request's commit once there is one, else what the agent left. Long diffs are cut at 400,000 characters; the file list is always whole. |
 | Let a supervised pull request merge | **Review & merge** on a task whose checks passed; see Autonomy. |
 | Show each login's limits, and read them again | See Subscriptions and model tiers. |
+| Add an account, sign a login in again, remove an account | See Accounts from the dashboard. |
 | Change settings | See Settings from the dashboard. |
 | Send browser notices | While the tab is in the background, if turned on in Settings. See Notifications. |
 
@@ -407,7 +409,17 @@ The Settings page edits a short list of things in `loopn.toml`: each agent's `mo
 
 An edit rewrites only the lines it changes, so comments and layout stay. The new text is read back before it is written, and it is written only if it holds what was asked and nothing else changed; a setting written in a form the page cannot change safely (an inline table, a dotted key) is refused with a message to edit the file by hand. The old file is kept as `loopn.toml.bak`.
 
-A running controller notices the change within a few seconds and applies models, efforts and the three lists at once, for the next call. Anything else it finds changed in the file waits for a restart, and the page and the terminal say what. Changing the autonomy level is a policy change, applied at once as `loopn project add` would: plans approved under the old level wait to be approved again (see Approving a plan again). `tests/test_settings.py`.
+A running controller notices the change within a few seconds and applies models, efforts, the three lists and added agents at once, for the next call. Anything else it finds changed in the file waits for a restart, and the page and the terminal say what. Changing the autonomy level is a policy change, applied at once as `loopn project add` would: plans approved under the old level wait to be approved again (see Approving a plan again). `tests/test_settings.py`.
+
+## Accounts from the dashboard
+
+The Agents page adds a Claude or ChatGPT account, signs an expired login in again, and takes an account out. **Add account** asks for the CLI and a short name (`plus` makes the account `codex-plus`); **Sign in again** and **Remove** are on each account.
+
+Loopn does not sign in itself. It starts the CLI's own sign-in with the login folder set (`claude auth login` with `CLAUDE_CONFIG_DIR`, `codex login --device-auth` with `CODEX_HOME`) and shows what the CLI prints: the sign-in link, and Codex's one-time code. Claude's page may show a code instead of coming back to the CLI; the page has a field to paste it, and Loopn passes it to the CLI. No browser is opened on the controller's machine, so the owner chooses the browser, and with it the account. Loopn never sees a password or a token: the CLI writes the login into the folder. When the CLI ends, Loopn asks it whether the login is there (`claude auth status`, `codex login status`); a sign-in nobody finishes is stopped after 15 minutes.
+
+A new login gets its own folder under `~/.local/share/loopn/logins/` (`$XDG_DATA_HOME`). Once it is signed in, each agent of the first account of that CLI gets a twin on it, with the same model, effort and binary (`codex-work` gets `codex-work-plus`), placed in every list right after it, or right before it with **Use it first**. With no agent of that CLI yet, one agent is added, last in every list. The tables are written with the same line-preserving, checked edit as the Settings page. **Remove** takes the account's agents out of the file and out of every list, refuses to leave a list empty, and leaves the login folder as it is.
+
+A running controller takes the new agents on within a few seconds, without a restart, and reads their limits; a removed agent is given no more work (an attempt partway through finishes). Signing an expired login in again ends its cooldown. A sign-in that fails leaves nothing behind: the folder made for it is removed. `tests/test_logins.py`.
 
 ## Notifications
 
@@ -878,7 +890,8 @@ The single `[adapter]` table, with `kind = "claude"` in `[planner]` and `[tester
 | `loopn/sandbox.py` | bubblewrap runner, Landlock network rule, plain runner; streams output while a command runs |
 | `loopn/live.py` | Turns Claude Code and Codex output into events in per-run files; reads them back |
 | `loopn/limits.py` | Each login's limits: read from a run's output, from `claude -p /usage`, and from `codex app-server`; the watch that reads them while the controller runs |
-| `loopn/settings.py` | What the Settings page may change in `loopn.toml`, the line-preserving edit, and applying a change to a running controller |
+| `loopn/logins.py` | Signing a Claude or Codex login in from the dashboard: the CLI's own sign-in, its link and code, a pasted code |
+| `loopn/settings.py` | What the Settings page may change in `loopn.toml`, the line-preserving edit, adding and removing an account's agents, and applying a change to a running controller |
 | `loopn/notify.py` | Which events become notices, and sending them to the desktop, ntfy and a command |
 | `loopn/service.py` | `loopn service`: the systemd user unit and its env file |
 | `loopn/server.py`, `loopn/web/index.html` | `loopn serve` and `loopn up`: the API and the dashboard, built from `web/` |

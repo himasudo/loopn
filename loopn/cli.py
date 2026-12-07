@@ -22,6 +22,7 @@ from .adapters.claude import ClaudeAdapter
 from .adapters.codex import CodexAdapter
 from .agents import WINDOW, Fleet, shared_down
 from .github import GitHub, TokenRefused
+from .logins import DEFAULT_LOGINS
 from .gitio import Repo
 from .pipeline import MAX_PARALLEL, Pipeline
 from .planner import MockPlanner
@@ -83,9 +84,6 @@ def agent_tables(config):
     return tables
 
 
-DEFAULT_LOGINS = {"claude": "~/.claude", "codex": "~/.codex"}
-
-
 def agent_account(name, table):
     """The subscription an agent runs on. Agents that share a login share its quota, so they share cooldowns.
 
@@ -134,23 +132,23 @@ def agent_summaries(config):
 
 
 def build_adapters(config, runner):
-    adapters = {}
-    for name, table in agent_tables(config).items():
-        kind = table.get("kind", name)
-        if kind == "mock":
-            script = json.loads((config["base_dir"] / table.get("script", "mock.json")).read_text())
-            adapters[name] = MockAdapter(script)
-        elif kind == "claude":
-            adapters[name] = ClaudeAdapter(runner, binary=table.get("binary", "~/.local/bin/claude"),
-                                           config_dir=table.get("config_dir", "~/.claude"), model=table.get("model"),
-                                           effort=table.get("effort"), stream=table.get("stream", True))
-        elif kind == "codex":
-            adapters[name] = CodexAdapter(runner, binary=table.get("binary") or shutil.which("codex") or "~/.local/bin/codex",
-                                          config_dir=table.get("config_dir", "~/.codex"), model=table.get("model"),
-                                          effort=table.get("effort"), args=table.get("args", []))
-        else:
-            raise SystemExit("unknown agent kind: %s" % kind)
-    return adapters
+    return {name: build_adapter(name, table, config, runner) for name, table in agent_tables(config).items()}
+
+
+def build_adapter(name, table, config, runner):
+    kind = table.get("kind", name)
+    if kind == "mock":
+        script = json.loads((config["base_dir"] / table.get("script", "mock.json")).read_text())
+        return MockAdapter(script)
+    if kind == "claude":
+        return ClaudeAdapter(runner, binary=table.get("binary", "~/.local/bin/claude"),
+                             config_dir=table.get("config_dir", "~/.claude"), model=table.get("model"),
+                             effort=table.get("effort"), stream=table.get("stream", True))
+    if kind == "codex":
+        return CodexAdapter(runner, binary=table.get("binary") or shutil.which("codex") or "~/.local/bin/codex",
+                            config_dir=table.get("config_dir", "~/.codex"), model=table.get("model"),
+                            effort=table.get("effort"), args=table.get("args", []))
+    raise SystemExit("unknown agent kind: %s" % kind)
 
 
 def build_runner(config):
@@ -387,7 +385,8 @@ def cmd_run(store, config, args):
     side = []                         # what runs beside the work while the controller stays up
     if getattr(args, "watch", False) and not args.once:
         from . import limits, notify
-        side.append(limits.start(store.path, pipeline.adapters, agent_accounts(config), stop, every=limit_seconds(config)))
+        side.append(limits.start(store.path, pipeline.adapters, lambda: pipeline.fleet.accounts, stop,
+                                 every=limit_seconds(config)))
         side.append(notify.start(store.path, config, stop))
     helpers = pipeline.workers(stop, patience=1 if args.once else 10)   # this thread is the first worker; these are the rest
     try:

@@ -167,7 +167,7 @@ class Access(ServerCase):
             self.skipTest("the dashboard source is not in this checkout")
         text = page.read_text()
         for marker in ("Model routing", "Subscriptions", "Needs attention", "Mark ready", "/api/control", "Let it merge",
-                       "/api/settings", "/api/limits/refresh", "Random topic"):
+                       "/api/settings", "/api/limits/refresh", "Random topic", "/api/logins", "Start sign-in", "Sign in again"):
             self.assertIn(marker, text, "rebuild the dashboard: cd web && npm run build")
 
     def test_the_api_needs_the_token(self):
