@@ -23,6 +23,7 @@ from __future__ import annotations
 from collections import Counter
 import math
 
+from . import limits
 from .adapters.base import AUTH_EXPIRED, QUOTA_EXHAUSTED, AdapterUnavailable
 from .planner import AgentPlanner
 from .tester import AgentTester
@@ -94,15 +95,55 @@ class Fleet:
             raise ValueError("window must be at least min_judged, or no agent could ever have enough judged attempts")
         self.strategy, self.min_judged, self.window = strategy, min_judged, window
         self.cooldowns = {**COOLDOWNS, **(cooldowns or {})}
+        for name, adapter in adapters.items():
+            if hasattr(adapter, "on_limits"):         # a run that reports the login's limits keeps them current
+                adapter.on_limits = lambda reading, name=name: self._seen(name, reading)
+
+    def reconfigure(self, *, order, planners, testers):
+        """Change who does which job, as a running controller does when the configuration is edited."""
+        lists = [list(names) for names in (order, planners, testers)]
+        for names in lists:
+            unknown = [name for name in names if name not in self.adapters]
+            if unknown or not names:
+                raise ValueError("unknown or missing agent: %s" % ", ".join(unknown or ["(none)"]))
+        self.order, self.planners, self.testers = lists
 
     # ---- health ------------------------------------------------------------------------
 
-    def until(self, status):
-        """When an agent that just reported `status` may be tried again."""
-        return self.store.clock() + self.cooldowns.get(status, COOLDOWNS[QUOTA_EXHAUSTED])
+    def until(self, status, name=None):
+        """When an agent that just reported `status` may be tried again.
+
+        Out of quota, that is when the used-up window of its account resets, if the login says (limits.py);
+        otherwise, and for an expired login, after the configured cooldown."""
+        fallback = self.store.clock() + self.cooldowns.get(status, COOLDOWNS[QUOTA_EXHAUSTED])
+        if status != QUOTA_EXHAUSTED or name is None:
+            return fallback
+        try:
+            return self._reset(name) or fallback
+        except Exception:                             # a reading that cannot be had never stops the work
+            return fallback
+
+    def _reset(self, name):
+        """When the account of `name` has room again, from the latest reading of its limits, or None."""
+        account, now = self.accounts.get(name, name), self.store.clock()
+        reading = self.store.limits().get(account)
+        reset = limits.used_up(reading, now)
+        if reset is None and hasattr(self.adapters.get(name), "read_limits"):
+            fresh = self.adapters[name].read_limits()     # the run did not say: ask the login itself
+            if fresh:
+                self.store.set_limits(account, fresh, source="check")
+                reset = limits.used_up(fresh, now)
+        return reset
+
+    def _seen(self, name, reading):
+        """Keep what a run reported about its account's limits. A failure to keep it never stops the work."""
+        try:
+            self.store.set_limits(self.accounts.get(name, name), reading, source="run")
+        except Exception:
+            pass
 
     def mark(self, name, status, detail=""):
-        self.store.agent_down(name, status, self.until(status), detail)
+        self.store.agent_down(name, status, self.until(status, name), detail)
 
     def down(self):
         """{agent: {status, until, reason, agent}} for every agent that cannot be used now, its account's included."""

@@ -9,6 +9,7 @@ from pathlib import Path
 import secrets
 import shlex
 import shutil
+import signal
 import sys
 import tempfile
 import threading
@@ -44,7 +45,20 @@ def load_config(path):
     base = Path(path).resolve().parent
     config["home"] = Path(os.environ.get("LOOPN_HOME") or base / config.get("home", ".loopn"))
     config["base_dir"] = base
+    config["path"] = Path(path).resolve()
     return config
+
+
+def limit_seconds(config):
+    """How often each login's limits are read while the controller runs (`[limits] refresh_minutes`); 0 is never."""
+    minutes = config.get("limits", {}).get("refresh_minutes", 10)
+    if isinstance(minutes, bool) or not isinstance(minutes, (int, float)) or minutes < 0:
+        raise SystemExit("limits.refresh_minutes must be a number of minutes, 0 or more")
+    return int(minutes * 60)
+
+
+def agent_accounts(config):
+    return {name: agent_account(name, table) for name, table in agent_tables(config).items()}
 
 
 KINDS = ("mock", "claude", "codex")
@@ -329,6 +343,24 @@ def _pending(store):
     return bool(attempts or goals), waiting or (bool(store.agents_down()) and any(g["state"] == "QUEUED" for g in goals))
 
 
+def _terminate(_signum, _frame):
+    """`kill` and `systemctl stop` send SIGTERM: stop the way Ctrl-C does, so the work in progress is put down
+    cleanly and the dashboard hears that the controller has stopped. A second SIGTERM stops at once."""
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    raise KeyboardInterrupt
+
+
+def _alive(pid):
+    """Whether a process with this id is running on this machine."""
+    try:
+        os.kill(int(pid), 0)
+    except (ProcessLookupError, TypeError, ValueError, OverflowError):
+        return False
+    except PermissionError:       # it exists but belongs to someone else
+        return True
+    return True
+
+
 def _beat(path, owner, stop):
     """Say every few seconds that a controller is running, for `loopn serve`. It has its own connection:
     a store belongs to the thread that opened it. Failing to say so never stops the controller."""
@@ -348,24 +380,62 @@ def cmd_run(store, config, args):
     if note:
         print(note, file=sys.stderr, flush=True)
     pipeline = build_pipeline(store, config, parallel=_parallel(config, args))
+    store.put_setting("restart", None)              # a note from an earlier run that this one has taken up
     stop = threading.Event()
     beat = threading.Thread(target=_beat, args=(store.path, pipeline.owner, stop), daemon=True)
     beat.start()
+    side = []                         # what runs beside the work while the controller stays up
+    if getattr(args, "watch", False) and not args.once:
+        from . import limits, notify
+        side.append(limits.start(store.path, pipeline.adapters, agent_accounts(config), stop, every=limit_seconds(config)))
+        side.append(notify.start(store.path, config, stop))
     helpers = pipeline.workers(stop, patience=1 if args.once else 10)   # this thread is the first worker; these are the rest
     try:
-        _run(store, pipeline, args, stop, helpers)
+        _run(store, pipeline, args, stop, helpers, reload=_reloader(store, config, pipeline))
     finally:
         stop.set()
         beat.join(timeout=5)
-        for helper in helpers:
+        for helper in helpers + side:
             helper.join(timeout=2)
 
 
-def _run(store, pipeline, args, stop=None, helpers=()):
+def _reloader(store, config, pipeline):
+    """A function the controller calls between ticks: when loopn.toml has changed, apply what can change while it
+    runs (each agent's model and effort, who plans, implements and tests). Anything else waits for a restart."""
+    from . import settings
+    path = config.get("path")
+    if path is None:
+        return lambda: None
+    seen = {"stamp": settings.stamp(path), "config": config}
+
+    def reload():
+        stamp = settings.stamp(path)
+        if stamp == seen["stamp"]:
+            return
+        seen["stamp"] = stamp
+        try:
+            new = load_config(path)
+            said = settings.hot_apply(seen["config"], new, pipeline)
+            seen["config"] = new
+            note = _policy_note(store, new)
+            if note:
+                said.append(note)
+        except (SystemExit, ValueError, OSError) as exc:
+            said = ["loopn.toml changed, but it was not applied: %s" % exc]
+        store.put_setting("restart", [line for line in said if line.startswith("restart Loopn")][-1:] or None)
+        for line in said:
+            print(time.strftime("%H:%M:%S ") + _line(line, 300), flush=True)
+
+    return reload
+
+
+def _run(store, pipeline, args, stop=None, helpers=(), reload=None):
     last, failures = None, 0
     while True:
         if pipeline.failure is not None:      # a worker thread gave up
             raise pipeline.failure
+        if reload is not None:
+            reload()
         try:
             state = pipeline.tick()
             failures = 0
@@ -478,6 +548,8 @@ def cmd_status(store, config, args):
     for name, info in sorted(shared_down(store.agents_down(), accounts).items()):
         shared = " (reported by %s)" % info["agent"] if info.get("agent") not in (None, name) else ""
         print("agent %-10s unavailable: %s%s" % (name, _cooldown(store, info), shared))
+    for account, reading in sorted(store.limits().items()):
+        print("limits %s" % _line(describe_limits(account, reading), 200))
     window = _window(config)
     for name, record in sorted(store.agent_outcomes(window).items()):
         print("agent %-10s %d of %d judged attempts merged%s" % (
@@ -563,6 +635,83 @@ def _agents_ready(store, config, name):
     print("%s: ready (%s)" % (", ".join(names), "cooldown cleared" if cleared else "was not cooling down"))
 
 
+def _when(ts):
+    if not ts:
+        return ""
+    return time.strftime("%a %H:%M" if ts - time.time() < 6 * 86400 else "%b %d %H:%M", time.localtime(ts))
+
+
+def describe_limits(account, reading):
+    """One line about an account's limits, as the latest reading has them."""
+    parts = []
+    for window in reading.get("windows", []):
+        used = "?" if window.get("used") is None else ("%g" % window["used"])
+        part = "%s %s%% used" % (window["name"], used)
+        if window.get("resets_at"):
+            part += ", resets %s" % _when(window["resets_at"])
+        if window.get("status") == "rejected":
+            part += " (used up)"
+        parts.append(part)
+    plan = " (%s)" % reading["plan"] if reading.get("plan") else ""
+    return "%s%s: %s" % (account, plan, "; ".join(parts) if parts else "no windows reported")
+
+
+def cmd_limits(store, config, args):
+    """Read each login's limits now (no model is called), keep them, and print them."""
+    from . import limits
+    adapters = build_adapters(config, build_runner(config))
+    watch = limits.LimitWatch(store.path, adapters, agent_accounts(config))
+    readers = watch.readers()
+    if not readers:
+        raise SystemExit("no agent in the config can say what its login's limits are (only claude and codex can)")
+    read = watch.once(store, force=True)
+    known = store.limits()
+    for account in readers:
+        if account in known:
+            age = time.time() - known[account]["at"]
+            print("%s%s" % (_line(describe_limits(account, known[account]), 300),
+                            "" if account in read else "  (could not read it now; this reading is %d min old)" % (age // 60)))
+        else:
+            print("%s: the login did not say" % account)
+
+
+def cmd_merge(store, config, args):
+    """Let a supervised task's pull request merge: it passed its checks and waits for the owner."""
+    ids = {task["id"] for task in store.read("tasks") if task["local_id"] == args.task}
+    if not ids:
+        raise SystemExit("no task with that id")
+    running = [a for a in store.read("attempts") if a["task_id"] in ids and a["state"] == "RUNNING"]
+    if not running:
+        raise SystemExit("no attempt of %s is running" % args.task)
+    attempt = running[-1]
+    if attempt["stage"] != "CI_GREEN":
+        raise SystemExit("%s is at %s; it can be let merge once its pull request has passed its checks"
+                         % (args.task, attempt["stage"].lower()))
+    store.approve_merge(attempt["id"], attempt["commit_sha"], "cli:" + _user())
+    print("%s: pull request #%s will be merged at %s" % (args.task, attempt["pr_number"], attempt["commit_sha"][:12]))
+
+
+def cmd_service(store, config, args):
+    from . import service
+    try:
+        if args.action == "install":
+            port = args.port if args.port is not None else int(config.get("serve", {}).get("port", 8470))
+            if store is not None:
+                controller = store.controller()      # a controller killed outright leaves its last heartbeat
+                if controller and time.time() - controller["at"] < 15 and _alive(controller.get("pid")):
+                    raise service.ServiceError("a controller is running now (pid %s); stop it first, so the service "
+                                               "can take over" % controller.get("pid"))
+            lines = service.install(config, port=port, save_token=args.save_token, start=not args.no_start)
+        elif args.action == "uninstall":
+            lines = service.uninstall(config)
+        else:
+            lines = service.status(config)
+    except service.ServiceError as exc:
+        raise SystemExit("service: %s" % exc)
+    for line in lines:
+        print(line)
+
+
 def cmd_pause(store, config, args):
     if store.set_paused(True, "cli:" + _user()):
         print("paused: the controller plans no goal and starts no attempt until `loopn resume`; "
@@ -598,7 +747,7 @@ def make_dashboard(store, config, args):
     try:
         httpd = server.make_server(store, config["home"], repository=config["project"]["repository"], host=host, port=port,
                                    token=token, agents=agents, hosts=[*section.get("allow_hosts", []), *args.allow_host],
-                                   web_url=web_url, window=_window(config))
+                                   web_url=web_url, window=_window(config), config_path=config.get("path"))
     except (OSError, ValueError) as exc:
         raise SystemExit("serve: %s" % exc)
     address, bound = httpd.server_address[:2]
@@ -917,6 +1066,17 @@ def main(argv=None):
     up.add_argument("--allow-host", action="append", default=[], metavar="NAME",
                     help="a host name the page may be opened by, besides localhost and addresses")
     up.set_defaults(func=cmd_up)
+    sub.add_parser("limits", help="read how much of each subscription's windows is used (calls no model)").set_defaults(func=cmd_limits)
+    merge = sub.add_parser("merge", help="let a supervised task's pull request merge once it has passed its checks")
+    merge.add_argument("task")
+    merge.set_defaults(func=cmd_merge)
+    service = sub.add_parser("service", help="run `loopn up` in the background as a systemd user service")
+    service.add_argument("action", choices=("install", "uninstall", "status"))
+    service.add_argument("--port", type=int, help="dashboard port (default: [serve] port, else 8470)")
+    service.add_argument("--save-token", action="store_true",
+                         help="write $GITHUB_TOKEN into the service's private env file instead of asking gh at each start")
+    service.add_argument("--no-start", action="store_true", help="write and enable the unit, but do not start it now")
+    service.set_defaults(func=cmd_service)
     sub.add_parser("pause", help="stop starting new work; what is partway through goes on to its next wait").set_defaults(func=cmd_pause)
     sub.add_parser("resume", help="start work again after `loopn pause`").set_defaults(func=cmd_resume)
     sub.add_parser("status").set_defaults(func=cmd_status)
@@ -987,13 +1147,29 @@ def main(argv=None):
         if args.command in ("eval", "doctor"):     # neither uses the project's database
             args.func(None, config, args)
             return 0
+        if args.command == "service" and args.action != "install":
+            args.func(None, config, args)
+            return 0
         # Only `run` is the controller. Every other command reads or makes one small change, so it can run
         # while the controller does.
         controller = args.command in ("run", "up")
         parallel = _parallel(config, args) if controller else 1
-        with Store(config["home"] / "loopn.sqlite", exclusive=controller, threads=args.command == "serve",
-                   concurrent=parallel > 1) as store:
-            args.func(store, config, args)
+        stays_up = controller or args.command == "serve"
+        previous = None
+        if stays_up and threading.current_thread() is threading.main_thread():
+            previous = signal.signal(signal.SIGTERM, _terminate)
+        try:
+            with Store(config["home"] / "loopn.sqlite", exclusive=controller, threads=args.command == "serve",
+                       concurrent=parallel > 1) as store:
+                args.func(store, config, args)
+        except KeyboardInterrupt:
+            if not stays_up:
+                raise
+            print("stopped", file=sys.stderr, flush=True)
+            return 130
+        finally:
+            if previous is not None:
+                signal.signal(signal.SIGTERM, previous)
     except (Conflict, ValueError) as exc:
         print("error: %s" % exc, file=sys.stderr)
         return 1

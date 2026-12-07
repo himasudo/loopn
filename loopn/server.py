@@ -2,8 +2,10 @@
 
 The server reads the SQLite file the controller writes (the store allows that: every change is one
 transaction) and tails the live files the controller keeps (live.py). It changes state only through the
-store calls the command line uses: add a goal, cancel or retry a task, approve or reject a plan, pause or
-resume the controller, and clear an account's cooldown.
+store calls the command line uses: add a goal, cancel or retry a task, approve or reject a plan, let a
+supervised pull request merge, pause or resume the controller, clear an account's cooldown and ask for its
+limits to be read. It shows the change an attempt made from the controller's own copy of the repository, and
+it edits the few settings settings.py allows in loopn.toml.
 
 Every request to /api needs the access token as a bearer token. The page itself carries no data, so it
 is served without one; it asks for the token and keeps it in the tab. The server is meant to be reached
@@ -22,6 +24,7 @@ import re
 import secrets
 import socket
 import socketserver
+import subprocess
 import sys
 import threading
 import time
@@ -29,11 +32,13 @@ import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from . import live
+from . import live, notify, settings
 from .agents import shared_down
-from .store import ApprovalLost, Conflict
+from .gitio import _env as git_env
+from .store import ApprovalLost, Conflict, InvalidPolicy, validate_policy
 
 GOALS, MANUAL_PHASES, EVENTS = 30, 10, 40
+DIFF_LIMIT = 400_000           # characters of a change the page is sent; the file list is always whole
 CONTROLLER_FRESH = 10          # seconds: a controller that has not been heard from for longer is not running
 MAX_BODY = 64 * 1024
 MIN_TOKEN = 16
@@ -77,20 +82,49 @@ def _small(detail):
 class Dashboard:
     """What the page shows, and the three things it may change. No HTTP in here."""
 
-    def __init__(self, store, home, *, repository, agents=(), web_url=None, window=None):
+    def __init__(self, store, home, *, repository, agents=(), web_url=None, window=None, config_path=None):
         self.window = window                    # how many of an agent's latest judged attempts make its record
         self.store = store                      # shared between threads: every use holds self.lock
-        self.live_dir = Path(home) / "live"
+        self.home = Path(home)
+        self.live_dir = self.home / "live"
         self.repository = repository
         self.agents = [dict(agent) for agent in agents]
         self.accounts = {agent["name"]: agent.get("account") or agent["name"] for agent in self.agents}
         self.web_url = web_url.rstrip("/") if web_url else None
+        self.config_path = Path(config_path) if config_path else None
+        self.config_stamp = settings.stamp(self.config_path) if self.config_path else None
         self.lock = threading.Lock()
+
+    def config(self):
+        """The configuration as the file says now."""
+        from .cli import load_config
+        if self.config_path is None:
+            raise HttpError(404, "this server was started without a configuration file")
+        try:
+            return load_config(self.config_path)
+        except SystemExit as exc:
+            raise HttpError(409, str(exc)) from None
+
+    def _follow_config(self):
+        """Show the agents as loopn.toml says now: the page may have changed their models a moment ago."""
+        if self.config_path is None:
+            return
+        stamp = settings.stamp(self.config_path)
+        if stamp == self.config_stamp:
+            return
+        self.config_stamp = stamp
+        from .cli import agent_summaries
+        try:
+            self.agents = agent_summaries(self.config())
+            self.accounts = {agent["name"]: agent.get("account") or agent["name"] for agent in self.agents}
+        except (HttpError, SystemExit, ValueError):
+            pass                                # a broken file: keep showing what was there
 
     # ---- reading ---------------------------------------------------------------------
 
     def state(self):
         with self.lock:
+            self._follow_config()
             db = self.store.db
             db.execute("BEGIN")                 # one snapshot for everything below
             try:
@@ -133,6 +167,10 @@ class Dashboard:
             files = set(os.listdir(self.live_dir))
         except OSError:
             files = set()
+        approved = {row["attempt_id"] for row in _rows(
+            db, "SELECT m.attempt_id FROM merge_approvals m JOIN attempts a ON a.id=m.attempt_id AND a.commit_sha=m.sha "
+                "WHERE m.attempt_id IN %s", [row["id"] for row in attempts])}
+        readings = store.limits()
 
         by_task = {}
         for row in attempts:
@@ -140,7 +178,8 @@ class Dashboard:
             by_task.setdefault(row["task_id"], []).append({
                 "id": row["id"], "n": row["n"], "state": row["state"], "stage": row["stage"], "agent": row["adapter"],
                 "pr": row["pr_number"], "pr_url": self._pr_url(repository, row["pr_number"]), "branch": row["branch"],
-                "merging": bool(row["integrating"]),
+                "merging": bool(row["integrating"]), "changed": bool(row["tree_sha"] and row["base_sha"]),
+                "commit": row["commit_sha"], "merge_approved": row["id"] in approved,
                 "detail": _clip(row["detail"], 600), "started": row["started"], "ended": row["ended"],
                 "live": "attempt-%s.jsonl" % row["id"] in files})
         by_phase = {}
@@ -197,6 +236,7 @@ class Dashboard:
             members = [agent for agent in agents if self.accounts[agent["name"]] == name]
             accounts.append({"name": name, "kind": members[0].get("kind"), "agents": [m["name"] for m in members],
                              **{key: members[0][key] for key in ("status", "until", "reason", "reported_by")},
+                             "limits": readings.get(name),
                              "usage": {window: {"runs": sum(m["usage"][window]["runs"] for m in members),
                                                 "seconds": round(sum(m["usage"][window]["seconds"] for m in members), 1),
                                                 "limited": sum(m["usage"][window]["limited"] for m in members)}
@@ -209,7 +249,8 @@ class Dashboard:
                                 if self.web_url and REPOSITORY.fullmatch(project["repository"]) else None)} if project else None,
             "controller": {**({"running": True} if running else {"running": False,
                                                                   "last_seen": controller and controller["at"]}),
-                           "paused": paused},
+                           "paused": paused, "restart": store.setting("restart"),
+                           "limits_requested": store.limits_requested()},
             "agents": agents,
             "accounts": accounts,
             "counts": counts,
@@ -225,6 +266,45 @@ class Dashboard:
         if not live.NAME.fullmatch(name):
             raise HttpError(404, "no such live view")
         return live.read(self.live_dir / name, offset)
+
+    def diff(self, attempt_id):
+        """The change an attempt made, as the controller's copy of the repository has it: what its pull request
+        holds once it has one, else what the agent left. {"files": [...], "diff": text, "cut": bool}."""
+        with self.lock:
+            row = self.store.db.execute("SELECT project_id, base_sha, tree_sha, commit_sha FROM attempts WHERE id=?",
+                                        (attempt_id,)).fetchone()
+        if row is None:
+            raise HttpError(404, "no such attempt")
+        head = row["commit_sha"] or row["tree_sha"]
+        if not (row["base_sha"] and head):
+            raise HttpError(409, "this attempt has not made a change yet")
+        repo = self.home / "repos" / (row["project_id"] + ".git")
+        if not (repo / "HEAD").is_file():
+            raise HttpError(404, "the controller's copy of the repository is gone")
+
+        def git(*args):
+            proc = subprocess.run(["git", "--git-dir", str(repo), *args], env=git_env(), stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+            if proc.returncode != 0:
+                raise HttpError(409, "git could not show this change: %s" % _clip(
+                    proc.stderr.decode("utf-8", "replace").strip(), 200))
+            return proc.stdout
+
+        base = row["base_sha"]
+        flags = ("--no-color", "--no-ext-diff", "--no-textconv", "--no-renames")
+        files = []
+        for record in git("diff", "--numstat", "-z", *flags, base, head).decode("utf-8", "replace").split("\0"):
+            parts = record.split("\t", 2)
+            if len(parts) == 3:
+                added, removed, path = parts
+                files.append({"path": path, "added": int(added) if added.isdigit() else None,
+                              "removed": int(removed) if removed.isdigit() else None, "binary": added == "-"})
+        text = git("diff", *flags, base, head).decode("utf-8", "replace")
+        return {"base": base, "head": head, "pr": bool(row["commit_sha"]), "files": files[:2000],
+                "diff": text[:DIFF_LIMIT], "cut": len(text) > DIFF_LIMIT}
+
+    def settings(self):
+        return settings.view(self.config())
 
     # ---- what can be changed ----------------------------------------------------------------
 
@@ -280,6 +360,55 @@ class Dashboard:
                 raise HttpError(404, "no such agent")
             names = [other for other, account in self.accounts.items() if account == self.accounts[name]]
             return {"cleared": self.store.agents_ready(names, _principal()), "agents": names}
+
+    def approve_merge(self, attempt_id, sha):
+        """Let a supervised attempt's pull request merge, bound to the commit the owner was looking at."""
+        with self.lock:
+            try:
+                self.store.approve_merge(attempt_id, sha, _principal())
+            except Conflict as exc:
+                raise HttpError(404 if str(exc) == "unknown attempt" else 409, str(exc)) from None
+            return {"approved": True}
+
+    def refresh_limits(self):
+        with self.lock:
+            self.store.request_limits()
+            return {"requested": True}
+
+    def change_settings(self, changes):
+        """Write the changes to loopn.toml; a running controller applies them. The autonomy level is applied to
+        the project here, as `loopn project add` would, so plans approved under the old level wait to be approved
+        again."""
+        config = self.config()
+        try:
+            new = settings.edit(self.config_path, changes, config)
+        except settings.Refused as exc:
+            raise HttpError(400, str(exc)) from None
+        said = {"saved": True}
+        level = new.get("policy", {}).get("autonomy", {}).get("level")
+        if any(list(path) == ["policy", "autonomy", "level"] for path, _ in changes):
+            with self.lock:
+                row = self.store.db.execute("SELECT id, policy FROM projects WHERE repository=?",
+                                            (self.repository,)).fetchone()
+                if row is not None:
+                    policy = json.loads(row["policy"])
+                    policy.setdefault("autonomy", {})["level"] = level
+                    try:
+                        changed = self.store.change_policy(row["id"], validate_policy(policy))
+                    except InvalidPolicy as exc:
+                        raise HttpError(400, str(exc)) from None
+                    said["policy"] = changed
+        with self.lock:
+            self.config_stamp = None             # show the new models on the next look
+        return said
+
+    def test_notice(self):
+        """Send a notice everywhere [notify] says, now. {channel: delivered}."""
+        done = notify.deliver(self.config(), "approval", "Loopn test notice",
+                              "Notices from Loopn for %s reach you here" % self.repository)
+        if not done:
+            raise HttpError(409, "no way to send a notice is set up: turn on desktop notices or give an ntfy topic")
+        return {"delivered": done}
 
     def decide(self, phase_id, digest, approve):
         """Approve or reject a plan, bound to the manifest hash the owner was looking at."""
@@ -378,6 +507,11 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError:
                     raise HttpError(400, "after must be a number")
                 return self._send_json(200, app.live(match.group(1), match.group(2), offset))
+            match = re.fullmatch(r"/api/attempts/(%s)/diff" % HEX, path)
+            if match:
+                return self._send_json(200, app.diff(match.group(1)))
+            if path == "/api/settings":
+                return self._send_json(200, app.settings())
         elif method == "POST":
             if path == "/api/goals":
                 text = self._body().get("text")
@@ -399,6 +533,25 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(new_attempt, bool) or not isinstance(new_tests, bool):
                     raise HttpError(400, "new_attempt and new_tests must be true or false")
                 return self._send_json(200, app.retry(match.group(1), new_attempt, new_tests))
+            match = re.fullmatch(r"/api/attempts/(%s)/merge" % HEX, path)
+            if match:
+                sha = self._body().get("sha")
+                if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40,64}", sha):
+                    raise HttpError(400, "sha is required: the commit you looked at")
+                return self._send_json(200, app.approve_merge(match.group(1), sha))
+            if path == "/api/settings":
+                changes = self._body().get("changes")
+                if (not isinstance(changes, list) or not 1 <= len(changes) <= 40
+                        or not all(isinstance(c, dict) and isinstance(c.get("path"), list) and 1 <= len(c["path"]) <= 4
+                                   and all(isinstance(part, str) for part in c["path"]) for c in changes)):
+                    raise HttpError(400, "changes must be a list of {path, value}")
+                return self._send_json(200, app.change_settings([(c["path"], c.get("value")) for c in changes]))
+            if path == "/api/limits/refresh":
+                self._body()
+                return self._send_json(200, app.refresh_limits())
+            if path == "/api/notify/test":
+                self._body()
+                return self._send_json(200, app.test_notice())
             if path == "/api/control":
                 paused = self._body().get("paused")
                 if not isinstance(paused, bool):
@@ -490,10 +643,11 @@ def is_loopback(host):
 
 
 def make_server(store, home, *, repository, host="127.0.0.1", port=8470, token, agents=(), hosts=(), web_url=None,
-                window=None):
+                window=None, config_path=None):
     if len(token) < MIN_TOKEN:
         raise ValueError("the access token must be at least %d characters" % MIN_TOKEN)
     if web_url and not re.fullmatch(r"https?://[^\s/]+(/\S*)?", web_url):
         raise ValueError("web_url must be an http(s) address")
-    app = Dashboard(store, home, repository=repository, agents=agents, web_url=web_url, window=window)
+    app = Dashboard(store, home, repository=repository, agents=agents, web_url=web_url, window=window,
+                    config_path=config_path)
     return Server((host, port), app=app, token=token, hosts=hosts)

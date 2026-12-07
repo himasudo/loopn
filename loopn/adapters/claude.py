@@ -11,7 +11,9 @@ import json
 from pathlib import Path
 import re
 import tempfile
+import time
 
+from .. import limits
 from ..sandbox import HOME
 from .base import (ADAPTER_UNAVAILABLE, AUTH_EXPIRED, CRASHED, FAILED, OK, QUOTA_EXHAUSTED, TIMEOUT,
                    AdapterUnavailable, Result)
@@ -118,6 +120,7 @@ class ClaudeAdapter:
         self.model = model
         self.effort = check_effort(effort)
         self.stream = stream             # stream-json lets the live view follow the run; the result line is the same
+        self.on_limits = None            # called with each reading of the login's limits a run reports (limits.py)
 
     def ask(self, workspace, prompt, *, timeout, writable=True, schema=None):
         """One non-interactive CLI run. Returns (exit_code, output)."""
@@ -131,12 +134,27 @@ class ClaudeAdapter:
             argv += ["--effort", self.effort]
         if schema is not None:
             argv += ["--json-schema", json.dumps(schema)]
-        config = HOME + "/.claude"
-        return self.runner.run(argv, cwd=workspace, timeout=timeout, network="https",
-                               ro=[self.binary.parent], rw=[(self.config_dir, config)],
-                               env={"CLAUDE_CONFIG_DIR": config, "DISABLE_AUTOUPDATER": "1",
-                                    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"},
-                               stdin=prompt, capture=400_000, writable=writable)
+        code, output = self.runner.run(argv, cwd=workspace, timeout=timeout, network="https",
+                                       ro=[self.binary.parent], rw=[(self.config_dir, HOME + "/.claude")], env=self._env(),
+                                       stdin=prompt, capture=400_000, writable=writable)
+        self._report(output)
+        return code, output
+
+    def _env(self):
+        # In the sandbox the login directory is mounted at a fixed place; unsandboxed (tests only) it is where it is.
+        return {"CLAUDE_CONFIG_DIR": HOME + "/.claude" if self.runner.isolated else str(self.config_dir),
+                "DISABLE_AUTOUPDATER": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
+
+    def _report(self, output):
+        """Hand the limits the run reported to whoever keeps them. Never fails the run."""
+        if self.on_limits is None:
+            return
+        try:
+            reading = limits.from_claude_run(output)
+            if reading:
+                self.on_limits(reading)
+        except Exception:
+            pass
 
     def run(self, workspace, *, task_id, attempt, prompt, timeout, feedback=None):
         return classify(*self.ask(workspace, task_prompt(prompt, feedback), timeout=timeout))
@@ -175,15 +193,41 @@ class ClaudeAdapter:
                                % (output.strip()[-80:], self.config_dir))
         return True, output.strip()[-200:]
 
-    def signed_in(self, scratch):
-        """False when `claude auth status` says there is no login; True otherwise, also when it cannot tell."""
-        config = HOME + "/.claude"
+    def auth_status(self, scratch):
+        """What `claude auth status` says (a dict), or None when it says nothing readable."""
         try:
             code, output = self.runner.run([self.binary, "auth", "status"], cwd=scratch, timeout=30, capture=4000,
-                                           ro=[self.binary.parent], rw=[(self.config_dir, config)],
-                                           env={"CLAUDE_CONFIG_DIR": config, "DISABLE_AUTOUPDATER": "1",
-                                                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}, writable=False)
+                                           ro=[self.binary.parent], rw=[(self.config_dir, HOME + "/.claude")],
+                                           env=self._env(), writable=False)
             status = json.loads(output[output.index("{"):output.rindex("}") + 1])
         except (OSError, ValueError):
-            return True                     # an older CLI without `auth status`: the first real call will say
-        return not (isinstance(status, dict) and status.get("loggedIn") is False)
+            return None
+        return status if isinstance(status, dict) else None
+
+    def signed_in(self, scratch):
+        """False when `claude auth status` says there is no login; True otherwise, also when it cannot tell."""
+        status = self.auth_status(scratch)    # None from an older CLI without `auth status`: the first real call will say
+        return not (status is not None and status.get("loggedIn") is False)
+
+    def read_limits(self):
+        """The login's plan and the windows of its limits, from `auth status` and `/usage`; None when neither says.
+
+        Neither calls a model, so reading costs nothing of the subscription."""
+        with tempfile.TemporaryDirectory(prefix="loopn-limits-") as scratch:
+            status = self.auth_status(scratch) or {}
+            if status.get("loggedIn") is False:
+                return None
+            try:
+                code, output = self.runner.run(
+                    [self.binary, "-p", "--output-format", "json", "--no-session-persistence"], cwd=scratch, timeout=60,
+                    network="https", ro=[self.binary.parent], rw=[(self.config_dir, HOME + "/.claude")], env=self._env(),
+                    stdin="/usage", capture=20_000, writable=False)
+            except OSError:
+                return None
+        result = parse_result(output)
+        reading = limits.from_claude_usage(str(result.get("result") or "") if result else "", time.time())
+        plan = status.get("subscriptionType")
+        plan = plan[:20] if isinstance(plan, str) and plan.strip() else None
+        if reading is None and plan is None:
+            return None
+        return {"plan": plan, "windows": (reading or {}).get("windows", [])}

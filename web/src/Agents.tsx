@@ -1,7 +1,7 @@
 import { Brain, FlaskConical, Hammer } from "lucide-react";
 import type { State } from "./api";
 import { HEALTH, ROLE, duration, kindLabel, until } from "./format";
-import { Accounts, Routing } from "./Overview";
+import { Accounts, RefreshLimits, Routing } from "./Overview";
 import { Badge, Card, Vendor } from "./ui";
 
 const ICON = { plan: <Brain size={12} />, implement: <Hammer size={12} />, test: <FlaskConical size={12} /> };
@@ -17,7 +17,7 @@ export function Agents({ state }: { state: State }) {
             work moves to the next agent in each list. A retried task goes to an agent that has not failed it yet.
           </p>
         </Card>
-        <Card title="Subscriptions">
+        <Card title="Subscriptions" right={<RefreshLimits state={state} />}>
           <Accounts accounts={state.accounts} detailed />
         </Card>
       </div>

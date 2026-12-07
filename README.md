@@ -15,7 +15,10 @@ The focus is not on generating more code. It is on making agent-generated change
 - **Parallel execution** — isolated task workspaces, serialized merges and re-verification when the base branch changes.
 - **Sandboxing** — Linux bubblewrap and Landlock; agents do not receive the controller's GitHub token or repository history.
 - **GitHub delivery** — pull requests, required CI checks, verified commit SHAs and configurable approval policies.
-- **Dashboard** — follow goals, plans, tasks and agent output live; approve plans, retry or cancel tasks, pause the controller and see how much of each subscription Loopn has used.
+- **Dashboard** — follow goals, plans, tasks and agent output live; read each attempt's diff; approve plans and, in supervised mode, let a pull request merge; retry or cancel tasks; pause the controller; change models, routing, autonomy and notifications from a settings page that edits `loopn.toml`.
+- **Real subscription limits** — each login's own meters (5-hour and weekly windows on Claude; Codex's windows) read without spending any of them; a used-up login is set aside until the exact reset time, then taken back.
+- **Notifications** — desktop notices, phone notices through an [ntfy](https://ntfy.sh) topic, and browser notices when a plan or pull request waits for you, a task is blocked, a login needs you, or a goal is done.
+- **Background service** — `loopn service install` runs `loopn up` as a systemd user service that survives closing the terminal and starts at login.
 
 ## Architecture
 
@@ -81,11 +84,17 @@ Before running, review the generated `loopn.toml`: restrict allowed paths, enabl
 ```bash
 loopn up        # prints http://127.0.0.1:8470/#token=... ; open it
 loopn status    # the same picture in the terminal
+loopn limits    # each login's limits: how much of each window is used, and when it resets
+loopn merge mul # supervised: let task mul's pull request merge once its checks pass
 loopn pause     # start nothing new; `loopn resume` goes on
 loopn agents    # versions, cooldowns, `--ready NAME` ends one early
 ```
 
-`loopn serve` runs the dashboard alone, beside a `loopn run` started elsewhere.
+`loopn serve` runs the dashboard alone, beside a `loopn run` started elsewhere. To keep Loopn running after you close the terminal:
+
+```bash
+loopn service install   # a systemd user service; `loopn service status` prints the dashboard's address
+```
 
 ![The Loopn dashboard: goals awaiting approval, agents and their subscriptions, and recent activity](docs/dashboard.png)
 

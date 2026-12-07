@@ -294,6 +294,10 @@ CREATE TABLE IF NOT EXISTS agent_runs(
 CREATE TABLE IF NOT EXISTS events(
  seq INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, entity TEXT NOT NULL,
  entity_id TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS account_limits(
+ account TEXT PRIMARY KEY, plan TEXT, windows TEXT NOT NULL, source TEXT NOT NULL, at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS merge_approvals(
+ attempt_id TEXT PRIMARY KEY REFERENCES attempts(id), sha TEXT NOT NULL, by TEXT NOT NULL, at REAL NOT NULL);
 """
 
 # Made after the tables exist, and after an older database has been given the columns they use.
@@ -320,7 +324,7 @@ PR_MOVED = "pull request head changed after verification"
 RATE_LIMIT_NOTE = "waiting: GitHub rate limit"
 NOTE_END = " | "
 _TABLES = ("projects", "phases", "tasks", "approvals", "attempts", "operations", "verdicts", "goals", "hidden",
-           "agent_health", "agent_runs", "events")
+           "agent_health", "agent_runs", "events", "account_limits", "merge_approvals")
 GOAL_LIVE = ("QUEUED", "PLANNED", "NEEDS_OWNER", "RUNNING")
 AUTONOMY_PRINCIPAL = "loopn:autonomy"
 # Why the queued tasks of a plan were blocked when the project's policy changed. `Store.reapprove` queues them again.
@@ -1172,6 +1176,92 @@ class Store:
             entry["jobs"][row["job"]] = entry["jobs"].get(row["job"], 0) + 1
             entry["limited"] += row["status"] in ("quota_exhausted", "auth_expired")
         return usage
+
+    def last_run_end(self, names):
+        """When the latest run of any of `names` ended, or None."""
+        if not names:
+            return None
+        row = self.db.execute("SELECT MAX(ended) FROM agent_runs WHERE agent IN (%s)" % ",".join("?" * len(names)),
+                              list(names)).fetchone()
+        return row[0]
+
+    def put_setting(self, key, value):
+        """Keep a small JSON value under `key` (None removes it): notes the controller leaves for the dashboard."""
+        with self.tx() as cursor:
+            if value is None:
+                cursor.execute("DELETE FROM settings WHERE k=?", ("note:" + key,))
+            else:
+                cursor.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", ("note:" + key, encode(value)))
+
+    def setting(self, key):
+        row = self.db.execute("SELECT v FROM settings WHERE k=?", ("note:" + key,)).fetchone()
+        try:
+            return json.loads(row["v"]) if row else None
+        except ValueError:
+            return None
+
+    # ---- subscription limits: what each login says about its own windows (limits.py) ------------------
+
+    def set_limits(self, account, reading, *, source):
+        """Keep the latest reading of an account's limits. A reading that names no plan keeps the one known, and one
+        that shows no window (the CLI could not get them this time) keeps the windows known and when they were read."""
+        windows = [dict(window) for window in reading.get("windows") or []][:8]
+        with self.tx() as cursor:
+            row = cursor.execute("SELECT plan FROM account_limits WHERE account=?", (account,)).fetchone()
+            plan = reading.get("plan") or (row["plan"] if row else None)
+            if not windows and row is not None:
+                cursor.execute("UPDATE account_limits SET plan=? WHERE account=?", (plan, str(account)))
+                return
+            cursor.execute("INSERT OR REPLACE INTO account_limits(account,plan,windows,source,at) VALUES(?,?,?,?,?)",
+                           (str(account), plan, encode(windows), str(source)[:20], self.clock()))
+
+    def limits(self):
+        """{account: {"plan", "windows", "source", "at"}} for every account read so far."""
+        found = {}
+        for row in self.db.execute("SELECT * FROM account_limits"):
+            try:
+                windows = json.loads(row["windows"])
+            except ValueError:
+                windows = []
+            found[row["account"]] = {"plan": row["plan"], "windows": windows if isinstance(windows, list) else [],
+                                     "source": row["source"], "at": row["at"]}
+        return found
+
+    def request_limits(self):
+        """Ask the controller to read every account's limits now (the dashboard's refresh)."""
+        with self.tx() as cursor:
+            cursor.execute("INSERT OR REPLACE INTO settings VALUES('limits_requested',?)", (encode(self.clock()),))
+
+    def limits_requested(self):
+        row = self.db.execute("SELECT v FROM settings WHERE k='limits_requested'").fetchone()
+        try:
+            return float(json.loads(row["v"])) if row else None
+        except (TypeError, ValueError):
+            return None
+
+    # ---- merges the owner approved (supervised projects) ------------------------------------------
+
+    def approve_merge(self, attempt_id, sha, by):
+        """The owner looked at this attempt's change and lets it be merged, as long as its head is still `sha`.
+
+        Only an attempt whose pull request passed CI and waits for the owner can be approved."""
+        with self.tx() as cursor:
+            row = cursor.execute("SELECT state, stage, commit_sha FROM attempts WHERE id=?", (attempt_id,)).fetchone()
+            if row is None:
+                raise Conflict("unknown attempt")
+            if row["state"] != "RUNNING" or row["stage"] != "CI_GREEN":
+                raise Conflict("the attempt is not waiting for a merge; it is %s at %s"
+                               % (row["state"].lower(), row["stage"].lower()))
+            if row["commit_sha"] != sha:
+                raise Conflict("the pull request changed since you looked; reload and look again")
+            cursor.execute("INSERT OR REPLACE INTO merge_approvals(attempt_id,sha,by,at) VALUES(?,?,?,?)",
+                           (attempt_id, sha, by, self.clock()))
+            self.event(cursor, "attempt", attempt_id, "merge_approved", {"by": by, "sha": sha})
+
+    def merge_approved(self, attempt_id, sha):
+        """Whether the owner approved merging this attempt at commit `sha`."""
+        row = self.db.execute("SELECT 1 FROM merge_approvals WHERE attempt_id=? AND sha=?", (attempt_id, sha)).fetchone()
+        return row is not None
 
     # ---- pausing: the controller starts nothing new while paused ------------------------------
 

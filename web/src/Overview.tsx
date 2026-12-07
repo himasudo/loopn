@@ -1,11 +1,13 @@
 import { useMemo } from "react";
 import {
-  AlertTriangle, Brain, CheckCircle2, CircleDot, FlaskConical, GitMerge, GitPullRequest, Hammer, Inbox, Layers, PauseCircle,
-  PowerOff, ShieldAlert, Target,
+  AlertTriangle, Brain, CheckCircle2, CircleDot, FlaskConical, Gauge, GitMerge, GitPullRequest, Hammer, Inbox, Layers, PauseCircle,
+  PowerOff, RefreshCw, ShieldAlert, Target,
 } from "lucide-react";
 import { api, type Account, type Agent, type Run, type State } from "./api";
 import { describe, names } from "./events";
-import { HEALTH, ROLE, clock, duration, kindLabel, plural, progress, until, type Tone } from "./format";
+import {
+  HEALTH, ROLE, ago, awaitsMerge, clock, duration, fullness, kindLabel, planLabel, plural, progress, resetsAt, until, type Tone,
+} from "./format";
 import type { LiveTarget } from "./Live";
 import type { View } from "./App";
 import { Badge, Card, Empty, Meter, Steps, Vendor, useAction } from "./ui";
@@ -32,7 +34,7 @@ export function Overview({ state, go, watch }: { state: State; go: (v: View) => 
         <Card title="Model routing" hint="who plans, who builds, who checks">
           <Routing agents={state.agents} />
         </Card>
-        <Card title="Subscriptions" hint="usage of each login">
+        <Card title="Subscriptions" hint="limits of each login" right={<RefreshLimits state={state} />}>
           <Accounts accounts={state.accounts} />
         </Card>
       </div>
@@ -70,18 +72,31 @@ export function attention(state: State) {
     items.push({ tone: "warn", icon: <PauseCircle size={16} />, title: "Loopn is paused", detail: `by ${state.controller.paused.by}; nothing new starts until you resume`, view: "overview" });
   else if (!state.controller.running)
     items.push({ tone: "warn", icon: <PowerOff size={16} />, title: "The controller is not running", detail: "start it with `loopn up` (or `loopn run --watch`)", view: "overview" });
+  const supervised = state.project?.autonomy === "supervised";
   for (const g of state.goals) {
     if (g.phase?.state === "AWAITING_APPROVAL")
       items.push({ tone: "info", icon: <Inbox size={16} />, title: "A plan is waiting for your approval", detail: g.text, view: "goals" });
+    for (const t of g.phase?.tasks || [])
+      for (const a of t.attempts)
+        if (awaitsMerge(a, supervised))
+          items.push({ tone: "info", icon: <GitMerge size={16} />, title: `Pull request #${a.pr} is ready to merge`,
+                       detail: `${t.name} passed its checks; look at the change and let it merge`, view: "goals" });
     if (g.replannable)
       items.push({ tone: "bad", icon: <AlertTriangle size={16} />, title: "A goal could not be planned", detail: g.reason || g.text, view: "goals" });
     for (const t of g.phase?.tasks || [])
       if (t.state === "BLOCKED") items.push({ tone: "bad", icon: <AlertTriangle size={16} />, title: `Task ${t.name} is blocked`, detail: t.reason || "", view: "goals" });
   }
-  for (const a of state.accounts)
-    if (a.status !== "ready")
+  for (const a of state.accounts) {
+    if (a.status !== "ready") {
       items.push({ tone: "warn", icon: <ShieldAlert size={16} />, title: `${kindLabel(a.kind)} subscription ${HEALTH[a.status]?.[0].toLowerCase() || a.status}`,
                    detail: `back in ${until(a.until)}; work goes to another agent meanwhile`, view: "agents" });
+      continue;
+    }
+    for (const w of a.limits?.windows || [])
+      if (w.used !== null && w.used >= 90)
+        items.push({ tone: "warn", icon: <Gauge size={16} />, title: `${kindLabel(a.kind)} ${w.name} limit ${Math.round(w.used)}% used`,
+                     detail: `${w.resets_at ? `resets ${resetsAt(w.resets_at)}; ` : ""}when it runs out, work goes to the other agents`, view: "agents" });
+  }
   return items;
 }
 
@@ -141,6 +156,21 @@ export function Routing({ agents }: { agents: Agent[] }) {
 
 // ---- subscriptions -------------------------------------------------------------------------------------------
 
+/** Ask the controller to read every login's limits now. Reading them costs no model call. */
+export function RefreshLimits({ state }: { state: State }) {
+  const [busy, run] = useAction();
+  const latest = Math.max(0, ...state.accounts.map((a) => a.limits?.at || 0));
+  const pending = !!state.controller.limits_requested && state.controller.limits_requested > latest;
+  if (!state.accounts.some((a) => a.kind === "claude" || a.kind === "codex")) return null;
+  return (
+    <button className="btn sm ghost" disabled={busy || pending || !state.controller.running}
+            title={state.controller.running ? "Read each login's limits now (costs no model call)" : "The controller reads the limits; start it with loopn up"}
+            onClick={() => run(() => api.refreshLimits(), "Asked: the controller reads them within a few seconds")}>
+      <RefreshCw size={13} className={pending ? "spin" : ""} /> {pending ? "Reading…" : "Refresh"}
+    </button>
+  );
+}
+
 export function Accounts({ accounts, detailed }: { accounts: Account[]; detailed?: boolean }) {
   const [busy, run] = useAction();
   const peak = Math.max(1, ...accounts.map((a) => a.usage["5h"].runs));
@@ -155,21 +185,46 @@ export function Accounts({ accounts, detailed }: { accounts: Account[]; detailed
             <div className="account-head">
               <Vendor kind={a.kind} large />
               <div className="grow" style={{ minWidth: 0 }}>
-                <div className="title">{kindLabel(a.kind)} <span className="faint small mono">{a.name !== a.kind ? a.name : ""}</span></div>
+                <div className="title">
+                  {kindLabel(a.kind)}{a.limits?.plan && <span className="plan">{planLabel(a.limits.plan)}</span>}
+                  <span className="faint small mono"> {a.name !== a.kind ? a.name : ""}</span>
+                </div>
                 <div className="sub ellipsis">{a.agents.join(" · ")}</div>
               </div>
               <Badge tone={tone} dot>{down ? `${label} · ${until(a.until)}` : label}</Badge>
             </div>
-            <div className="usage-row">
-              <span className="k">5h</span>
-              <Meter value={a.usage["5h"].runs} max={peak} kind={a.kind} />
-              <span className="v">{plural(a.usage["5h"].runs, "run")} · {duration(a.usage["5h"].seconds)}</span>
-            </div>
-            <div className="usage-row">
-              <span className="k">7d</span>
-              <Meter value={a.usage["7d"].runs} max={Math.max(peak, a.usage["7d"].runs)} kind={a.kind} />
-              <span className="v">{plural(a.usage["7d"].runs, "run")} · {duration(a.usage["7d"].seconds)}</span>
-            </div>
+            {a.limits && a.limits.windows.length > 0 ? (
+              <>
+                <div className="limit-rows">
+                  {a.limits.windows.map((w) => (
+                    <div className="usage-row" key={w.name} title={w.status === "rejected" ? "used up" : ""}>
+                      <span className="k">{w.name}</span>
+                      <Meter value={w.used ?? 0} max={100} tone={w.status === "rejected" ? "bad" : fullness(w.used)} />
+                      <span className="v">{w.used === null ? "?" : `${Math.round(w.used)}%`} used</span>
+                      <span className="v r">{w.resets_at ? `resets ${resetsAt(w.resets_at)}` : ""}</span>
+                    </div>
+                  ))}
+                </div>
+                <div className="small faint">
+                  {plural(a.usage["5h"].runs, "run")} in 5h · {plural(a.usage["7d"].runs, "run")} in 7d · read {ago(a.limits.at)}
+                  {a.limits.source === "run" ? " from a run" : ""}
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="usage-row">
+                  <span className="k">5h</span>
+                  <Meter value={a.usage["5h"].runs} max={peak} kind={a.kind} />
+                  <span className="v">{plural(a.usage["5h"].runs, "run")} · {duration(a.usage["5h"].seconds)}</span>
+                </div>
+                <div className="usage-row">
+                  <span className="k">7d</span>
+                  <Meter value={a.usage["7d"].runs} max={Math.max(peak, a.usage["7d"].runs)} kind={a.kind} />
+                  <span className="v">{plural(a.usage["7d"].runs, "run")} · {duration(a.usage["7d"].seconds)}</span>
+                </div>
+                {(a.kind === "claude" || a.kind === "codex") && <div className="small faint">Limits not read yet; Refresh reads them.</div>}
+              </>
+            )}
             {(down || detailed) && a.reason && <div className="small muted">{a.reason}</div>}
             {(a.usage["5h"].limited > 0 || down) && (
               <div className="row">
@@ -272,7 +327,7 @@ function InFlight({ state, watch, go }: { state: State; watch: (t: LiveTarget) =
           right={<button className="btn sm ghost" onClick={() => go("goals")}><Layers size={14} /> All goals</button>} bodyClass="">
       {rows.length === 0 && <Empty>No task is running right now.</Empty>}
       {rows.map(({ t, g }) => {
-        const p = progress(t, g.phase!.tasks);
+        const p = progress(t, g.phase!.tasks, state.project?.autonomy === "supervised");
         return (
           <div className="task" key={t.id}>
             <div className="task-row" onClick={() => p.running?.live && watch({ kind: "attempt", id: p.running.id, title: `${p.running.agent || "agent"} · ${t.name} · attempt ${p.running.n}`, running: true })}>
