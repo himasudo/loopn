@@ -47,6 +47,22 @@ PREVIOUS = """The change that attempt made, as a diff against the original (star
 """
 
 
+_EFFORT = re.compile(r"[a-z][a-z0-9_-]{0,15}")
+
+
+def check_effort(effort):
+    """The reasoning effort to ask for (such as low, medium or high), or None for the CLI's own default.
+
+    The levels differ between CLIs and models and change over time, so only the shape is checked here;
+    the CLI says when it does not know a level.
+    """
+    if effort is None or effort == "":
+        return None
+    if not isinstance(effort, str) or not _EFFORT.fullmatch(effort):
+        raise ValueError("effort must be a single lowercase word such as low, medium or high")
+    return effort
+
+
 def task_prompt(task, feedback=None):
     """The prompt for one attempt: the task, and what the previous attempt got wrong when there was one."""
     text = TASK_PROMPT.format(task=task.strip())
@@ -92,13 +108,14 @@ def classify(code, output):
 class ClaudeAdapter:
     name = "claude"
 
-    def __init__(self, runner, *, binary, config_dir, model=None, stream=True, allow_unsandboxed=False):
+    def __init__(self, runner, *, binary, config_dir, model=None, effort=None, stream=True, allow_unsandboxed=False):
         if not runner.isolated and not allow_unsandboxed:
             raise ValueError("the Claude Code adapter only runs inside the sandbox")
         self.runner = runner
         self.binary = Path(binary).expanduser().resolve()
         self.config_dir = Path(config_dir).expanduser().resolve()
         self.model = model
+        self.effort = check_effort(effort)
         self.stream = stream             # stream-json lets the live view follow the run; the result line is the same
 
     def ask(self, workspace, prompt, *, timeout, writable=True, schema=None):
@@ -109,6 +126,8 @@ class ClaudeAdapter:
             argv.append("--verbose")                       # the CLI refuses stream-json in print mode without it
         if self.model:
             argv += ["--model", self.model]
+        if self.effort:
+            argv += ["--effort", self.effort]
         if schema is not None:
             argv += ["--json-schema", json.dumps(schema)]
         config = HOME + "/.claude"

@@ -18,4 +18,4 @@ loopn = "loopn.cli:main"
 packages = ["loopn", "loopn.adapters"]
 
 [tool.setuptools.package-data]
-loopn = ["page.html"]
+loopn = ["web/index.html"]

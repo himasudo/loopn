@@ -20,7 +20,7 @@ import tempfile
 from ..sandbox import HOME
 from .base import (ADAPTER_UNAVAILABLE, AUTH_EXPIRED, CRASHED, FAILED, OK, QUOTA_EXHAUSTED, TIMEOUT,
                    AdapterUnavailable, Result)
-from .claude import task_prompt
+from .claude import check_effort, task_prompt
 
 _QUOTA = re.compile(r"usage[ _]limit|rate[ _]limit|quota|out of (credits|usage)|limit reached|credit balance|"
                     r"try again at|\b429\b|overloaded", re.I)
@@ -125,13 +125,14 @@ def native_binary(path):
 class CodexAdapter:
     name = "codex"
 
-    def __init__(self, runner, *, binary, config_dir, model=None, args=(), allow_unsandboxed=False):
+    def __init__(self, runner, *, binary, config_dir, model=None, effort=None, args=(), allow_unsandboxed=False):
         if not runner.isolated and not allow_unsandboxed:
             raise ValueError("the Codex adapter only runs inside the sandbox")
         self.runner = runner
         self.binary = native_binary(binary)
         self.config_dir = Path(config_dir).expanduser().resolve()
         self.model = model
+        self.effort = check_effort(effort)
         self.args = [str(arg) for arg in args]
         # The vendor layout is <root>/bin/codex with helpers (ripgrep) in <root>/codex-path; mount the root.
         root = self.binary.parent.parent
@@ -151,6 +152,8 @@ class CodexAdapter:
                 "--ignore-user-config", "--dangerously-bypass-approvals-and-sandbox"]
         if self.model:
             argv += ["-m", self.model]
+        if self.effort:
+            argv += ["-c", 'model_reasoning_effort="%s"' % self.effort]
         argv += self.args
         ro, scratch = [self.root], None
         try:

@@ -32,6 +32,7 @@ def manifest(names=("mul",), after=None, attempts=2):
 
 class ServerCase(unittest.TestCase):
     repository = "acme/calc"
+    agent_list = ({"name": "claude", "kind": "claude", "model": None}, {"name": "codex", "kind": "codex", "model": "m"})
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="loopn-serve-")
@@ -40,7 +41,7 @@ class ServerCase(unittest.TestCase):
         clock = lambda: self.now[0]
         self.store = Store(self.home / "loopn.sqlite", clock=clock, exclusive=False)    # the test's own connection
         shared = Store(self.home / "loopn.sqlite", clock=clock, exclusive=False, threads=True)
-        self.agents = [{"name": "claude", "kind": "claude", "model": None}, {"name": "codex", "kind": "codex", "model": "m"}]
+        self.agents = [dict(agent) for agent in self.agent_list]
         self.server = make_server(shared, self.home, repository=self.repository, port=0, token=TOKEN, agents=self.agents,
                                   web_url="https://github.com", hosts=["loopn.example"])
         self.port = self.server.server_address[1]
@@ -120,7 +121,7 @@ class Access(ServerCase):
         self.assertNotIn("acme/calc", page)
         nonce = re.search(r"Content-Security-Policy", str(response.msg)) and re.search(
             r"script-src 'nonce-([\w-]+)'", response.getheader("Content-Security-Policy")).group(1)
-        self.assertIn('<script nonce="%s">' % nonce, page)
+        self.assertIn('<script type="module" nonce="%s">' % nonce, page)
         self.assertIn('<style nonce="%s">' % nonce, page)
         self.assertNotIn("__NONCE__", page)
         self.assertEqual(response.getheader("Cache-Control"), "no-store")
@@ -137,14 +138,33 @@ class Access(ServerCase):
             self.assertIn(part, policy)
         self.assertNotIn("unsafe", policy)
 
-    def test_the_page_uses_nothing_the_policy_would_block_and_builds_no_markup_from_data(self):
+    def test_the_page_uses_nothing_the_policy_would_block(self):
         page = self.get("/", token=None)[1]
         self.assertNotRegex(page, r'\sstyle="')                         # inline style attributes are refused by the policy
         self.assertNotRegex(page, r"""\son[a-z]+=["']""")               # so are inline event handlers
-        self.assertNotRegex(page, r"https?://(?!www\.w3\.org)")         # no external script, style, font or image
-        script = page[page.index("<script nonce"):]
-        for banned in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function"):
-            self.assertNotIn(banned, script)
+        self.assertNotRegex(page, r"""<(script|link|img|iframe)[^>]+(src|href)=""")   # everything is in the page itself
+        self.assertNotRegex(page, r"""@import|url\(\s*['"]?https?:""")       # no stylesheet or font from elsewhere
+        # The only addresses in the page are XML namespaces and the address React's error messages point to.
+        self.assertEqual(set(re.findall(r"https?://[^\s\"'`/]+", page)) - {"http://www.w3.org", "https://react.dev"}, set())
+
+    def test_the_dashboard_builds_no_markup_from_data(self):
+        """React escapes what it renders; the page's own code never hands it markup or evaluates text."""
+        source = REPO_ROOT / "web" / "src"
+        if not source.is_dir():
+            self.skipTest("the dashboard source is not in this checkout")
+        code = "\n".join(path.read_text() for path in source.rglob("*.ts*"))
+        for banned in ("dangerouslySetInnerHTML", "innerHTML", "outerHTML", "insertAdjacentHTML", "document.write",
+                       "eval(", "new Function", "localStorage.setItem(\"loopn-token"):
+            self.assertNotIn(banned, code)
+
+    def test_the_page_in_the_package_is_built_from_the_dashboard_source(self):
+        """The page in the package has the dashboard's features: `cd web && npm run build` was run after changing it."""
+        source, page = REPO_ROOT / "web" / "src", Path(__file__).resolve().parent.parent / "loopn" / "web" / "index.html"
+        if not source.is_dir():
+            self.skipTest("the dashboard source is not in this checkout")
+        text = page.read_text()
+        for marker in ("Model routing", "Subscriptions", "Needs attention", "Mark ready", "/api/control"):
+            self.assertIn(marker, text, "rebuild the dashboard: cd web && npm run build")
 
     def test_the_api_needs_the_token(self):
         for token, headers in ((None, {}), ("wrong-token-wrong-token", {}), (TOKEN[:-1], {}), (TOKEN + "x", {}),
@@ -213,7 +233,7 @@ class State(ServerCase):
         state = self.state()
         self.assertEqual((state["project"], state["goals"], state["events"]), (None, [], []))
         self.assertEqual([a["name"] for a in state["agents"]], ["claude", "codex"])
-        self.assertEqual(state["controller"], {"running": False, "last_seen": None})
+        self.assertEqual(state["controller"], {"running": False, "last_seen": None, "paused": None})
 
     def test_goals_come_newest_first_with_their_plan_and_tasks(self):
         self.project()
@@ -352,14 +372,14 @@ class State(ServerCase):
     def test_the_page_can_tell_whether_a_controller_is_running(self):
         self.assertFalse(self.state()["controller"]["running"])
         self.store.note_controller("controller-1")
-        self.assertEqual(self.state()["controller"], {"running": True})
+        self.assertEqual(self.state()["controller"], {"running": True, "paused": None})
         self.now[0] += 9
         self.assertTrue(self.state()["controller"]["running"])
         self.now[0] += 2
-        self.assertEqual(self.state()["controller"], {"running": False, "last_seen": 1000.0})
+        self.assertEqual(self.state()["controller"], {"running": False, "last_seen": 1000.0, "paused": None})
         self.store.note_controller("controller-1")
         self.store.controller_stopped()
-        self.assertEqual(self.state()["controller"], {"running": False, "last_seen": None})
+        self.assertEqual(self.state()["controller"], {"running": False, "last_seen": None, "paused": None})
 
     def test_only_the_newest_goals_and_events_are_sent(self):
         self.project()
@@ -555,6 +575,80 @@ class Actions(ServerCase):
         attempt = self.store.claim("controller")
         self.assertIsNotNone(attempt)
         self.assertEqual(self.store.context(attempt["id"])["local_id"], "mul")
+
+
+class Controls(ServerCase):
+    """Pausing, retrying a blocked task, and the subscriptions view."""
+    agent_list = ({"name": "claude-plan", "kind": "claude", "model": "opus", "effort": "high", "account": "claude",
+                   "roles": [{"role": "plan", "rank": 1}]},
+                  {"name": "claude-work", "kind": "claude", "model": "sonnet", "effort": None, "account": "claude",
+                   "roles": [{"role": "implement", "rank": 1}]},
+                  {"name": "codex-work", "kind": "codex", "model": None, "effort": None, "account": "codex",
+                   "roles": [{"role": "implement", "rank": 2}]})
+
+    def test_agents_on_one_login_share_a_cooldown_and_say_who_reported_it(self):
+        self.store.agent_down("claude-work", "quota_exhausted", 1000 + 600, "Claude usage limit reached")
+        state = self.state()
+        agents = {agent["name"]: agent for agent in state["agents"]}
+        self.assertEqual((agents["claude-plan"]["status"], agents["claude-plan"]["reported_by"]), ("quota_exhausted", "claude-work"))
+        self.assertEqual(agents["codex-work"]["status"], "ready")
+        self.assertEqual(agents["claude-plan"]["roles"], [{"role": "plan", "rank": 1}])
+        accounts = {account["name"]: account for account in state["accounts"]}
+        self.assertEqual(accounts["claude"]["agents"], ["claude-plan", "claude-work"])
+        self.assertEqual((accounts["claude"]["status"], accounts["claude"]["until"]), ("quota_exhausted", 1600))
+        self.assertEqual(accounts["codex"]["status"], "ready")
+
+    def test_usage_is_counted_per_agent_and_per_account_in_each_window(self):
+        self.store.agent_run("claude-plan", "plan", 900, 960, "ok")
+        self.store.agent_run("claude-work", "implement", 950, 1000, "quota_exhausted")
+        self.store.agent_run("codex-work", "implement", 1000 - 6 * 3600, 1000 - 6 * 3600 + 30, "ok")   # outside 5 h
+        state = self.state()
+        agents = {agent["name"]: agent for agent in state["agents"]}
+        self.assertEqual(agents["claude-plan"]["usage"]["5h"]["jobs"], {"plan": 1})
+        self.assertEqual(agents["codex-work"]["usage"]["5h"]["runs"], 0)
+        self.assertEqual(agents["codex-work"]["usage"]["7d"]["runs"], 1)
+        accounts = {account["name"]: account for account in state["accounts"]}
+        self.assertEqual(accounts["claude"]["usage"]["5h"], {"runs": 2, "seconds": 110.0, "limited": 1})
+        self.assertEqual(len(state["runs"]), 3)
+
+    def test_pause_and_resume_from_the_page(self):
+        status, body, _ = self.post("/api/control", {"paused": True})
+        self.assertEqual((status, body["changed"]), (200, True))
+        self.assertTrue(self.store.paused()["by"].startswith("web:"))
+        self.assertTrue(self.state()["controller"]["paused"])
+        self.assertFalse(self.post("/api/control", {"paused": True})[1]["changed"])
+        self.assertEqual(self.post("/api/control", {"paused": False})[0], 200)
+        self.assertIsNone(self.store.paused())
+        self.assertEqual(self.post("/api/control", {"paused": "yes"})[0], 400)
+        self.assertEqual(self.post("/api/control", {"paused": True}, token=None)[0], 401)
+        self.assertIsNone(self.store.paused())
+
+    def blocked(self):
+        self.project()
+        goal, phase = self.plan("goal")
+        self.approve(phase)
+        attempt = self.store.claim("controller")
+        self.store.fail(attempt["id"], attempt["fence"], "verification: tests failed", retry=False)
+        return next(t for t in self.store.read("tasks") if t["phase_id"] == phase)
+
+    def test_retry_a_blocked_task_from_the_page(self):
+        task = self.blocked()
+        self.assertEqual(task["state"], "BLOCKED")
+        status, body, _ = self.post("/api/tasks/%s/retry" % task["id"])
+        self.assertEqual((status, body["how"]), (200, "queued"))
+        self.assertEqual(next(t for t in self.store.read("tasks") if t["id"] == task["id"])["state"], "QUEUED")
+        self.assertEqual(self.post("/api/tasks/%s/retry" % task["id"])[0], 409)        # it is not blocked any more
+        self.assertEqual(self.post("/api/tasks/%s/retry" % ("0" * 32))[0], 404)
+        self.assertEqual(self.post("/api/tasks/%s/retry" % task["id"], {"new_attempt": "yes"})[0], 400)
+
+    def test_mark_an_account_ready_from_the_page(self):
+        self.store.agent_down("claude-work", "quota_exhausted", 1000 + 600, "limit")
+        status, body, _ = self.post("/api/agents/claude-plan/ready")
+        self.assertEqual((status, body), (200, {"cleared": ["claude-work"], "agents": ["claude-plan", "claude-work"]}))
+        self.assertEqual(self.store.agents_down(), {})
+        self.assertEqual(self.post("/api/agents/nobody/ready")[0], 404)
+        self.assertEqual(self.post("/api/agents/..%2F/ready")[0], 404)
+        self.assertEqual(self.post("/api/agents/claude-plan/ready", token=None)[0], 401)
 
 
 class Concurrency(ServerCase):
