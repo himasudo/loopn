@@ -1203,11 +1203,15 @@ class Store:
     # ---- subscription limits: what each login says about its own windows (limits.py) ------------------
 
     def set_limits(self, account, reading, *, source):
-        """Keep the latest reading of an account's limits. A reading that names no plan keeps the one known."""
+        """Keep the latest reading of an account's limits. A reading that names no plan keeps the one known, and one
+        that shows no window (the CLI could not get them this time) keeps the windows known and when they were read."""
         windows = [dict(window) for window in reading.get("windows") or []][:8]
         with self.tx() as cursor:
             row = cursor.execute("SELECT plan FROM account_limits WHERE account=?", (account,)).fetchone()
             plan = reading.get("plan") or (row["plan"] if row else None)
+            if not windows and row is not None:
+                cursor.execute("UPDATE account_limits SET plan=? WHERE account=?", (plan, str(account)))
+                return
             cursor.execute("INSERT OR REPLACE INTO account_limits(account,plan,windows,source,at) VALUES(?,?,?,?,?)",
                            (str(account), plan, encode(windows), str(source)[:20], self.clock()))
 

@@ -307,6 +307,8 @@ class LimitWatch:
             if not reading:
                 continue
             store.set_limits(account, reading, source="check")
+            if not reading.get("windows"):
+                continue                # the login named its plan but not its windows this time: the last reading stands
             self.act(store, account, names, reading)
             read.append(account)
         return read

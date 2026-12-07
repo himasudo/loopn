@@ -237,6 +237,16 @@ class AdapterReadings(AdapterCase):
         clock[0] += 601
         self.assertEqual(watch.once(self.store), ["codex"])           # on schedule
 
+    def test_a_read_that_shows_no_window_keeps_the_last_reading(self):
+        """The CLI prints /usage without its windows when it could not get them; that is not a reading of 0%."""
+        watch = LimitWatch(self.store.path, {"claude": self.claude}, {"claude": "claude"})
+        self.assertEqual(watch.once(self.store, force=True), ["claude"])
+        before = self.store.limits()["claude"]
+        (self.claude_login / "NO_USAGE").write_text("")
+        self.assertEqual(self.claude.read_limits(), {"plan": "pro", "windows": []})
+        self.assertEqual(watch.once(self.store, force=True), [])          # not counted as read
+        self.assertEqual(self.store.limits()["claude"], before)             # windows and their time kept
+
     def test_a_reading_without_a_plan_keeps_the_plan_known(self):
         self.store.set_limits("claude", {"plan": "pro", "windows": []}, source="check")
         self.store.set_limits("claude", {"plan": None, "windows": [{"name": "5h", "used": 3.0}]}, source="run")
