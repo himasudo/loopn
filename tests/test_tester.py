@@ -1,11 +1,12 @@
 """The tester stage: acceptance tests are written once per task, before any implementation, and kept away from it."""
 from pathlib import Path
 import subprocess
+import types
 import unittest
 
 from loopn.pipeline import IDLE, WAITING
 from loopn.store import InvalidPolicy, validate_policy
-from loopn.tester import check_hidden
+from loopn.tester import AgentTester, check_hidden
 
 from cheats import CANARY, HARDCODED, HIDDEN, REFERENCE
 from support import CALC, MUL, TEST_COMMAND, PipelineCase
@@ -270,3 +271,32 @@ class Checks(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Answers(unittest.TestCase):
+    """What is wrong with a tester's file lists is said precisely, so the owner and the retry can act on it."""
+
+    def refused(self, answer):
+        adapter = types.SimpleNamespace(name="stub", structured=lambda *args, **kwargs: answer)
+        with self.assertRaises(ValueError) as caught:
+            AgentTester(adapter).write("mul", "add mul(a, b)", Path("."), {"test_command": ["true"]})
+        return str(caught.exception)
+
+    def answer(self, **changes):
+        files = [{"path": "tests/test_a.py", "content": "x"}]
+        return {"tests": files, "canary": files, "behaviors": ["b"], "reference": [], **changes}
+
+    def test_a_file_listed_twice_is_named(self):
+        twice = [{"path": "tests/test_a.py", "content": "x"}, {"path": "tests/test_a.py", "content": "y"}]
+        self.assertEqual(self.refused(self.answer(tests=twice)),
+                         '"tests" lists tests/test_a.py twice; give each file once')
+
+    def test_an_entry_without_a_path_is_numbered(self):
+        self.assertEqual(self.refused(self.answer(canary=[{"path": "", "content": "x"}])),
+                         '"canary" entry 1 has no file path')
+        self.assertEqual(self.refused(self.answer(tests=[{"path": "tests/test_a.py", "content": "x"}, "x"])),
+                         '"tests" entry 2 has no file path')
+
+    def test_a_list_that_is_not_a_list_is_named(self):
+        self.assertEqual(self.refused(self.answer(tests={"tests/test_a.py": "x"})),
+                         '"tests" must be a list of files')

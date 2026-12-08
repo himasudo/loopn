@@ -62,6 +62,26 @@ class Agent:
         return json.loads(json.dumps(self.plan if job == "plan" else self.tests))
 
 
+EMPTY = {"tests": [], "canary": [], "behaviors": [], "reference": []}      # an answer a real tester once gave
+
+
+class Scribbler(Agent):
+    """A tester that leaves a file in its copy of the repository, notes whether one was there already, and gives
+    its answers in turn."""
+
+    def __init__(self, name, *, answers):
+        super().__init__(name)
+        self.answers, self.saw = list(answers), []
+
+    def structured(self, workspace, prompt, schema, *, timeout, writable=True):
+        leftover = Path(workspace) / "tests" / "left_by_the_tester.py"
+        self.saw.append(leftover.exists())
+        leftover.parent.mkdir(exist_ok=True)
+        leftover.write_text("x = 1\n")
+        self.tests = self.answers.pop(0)
+        return super().structured(workspace, prompt, schema, timeout=timeout, writable=writable)
+
+
 class FleetCase(PipelineCase):
     def fleet_pipeline(self, agents, *, plans=False, tests=False, owner="controller-a", **options):
         adapters = {agent.name: agent for agent in agents}
@@ -214,6 +234,37 @@ class WritingTests(FleetCase):
         second.down = None
         self.assertEqual(pipeline.run(), WAITING)
         self.assertEqual((self.attempts(), first.calls), ([(1, "first", "RUNNING", "PUBLISHED")], [("mul", 1)]))
+        self.assertIsNotNone(self.store.hidden(self.task()["id"]))
+
+
+    def test_a_refused_answer_sends_the_retry_to_another_tester(self):
+        self.approve()
+        first, second, third = Agent("first"), Agent("second", tests=EMPTY), Agent("third", tests=tests_answer())
+        self.fleet_pipeline([first, second, third], tests=True).run()
+        self.assertEqual((first.answered, second.answered, third.answered), ([], ["tests"], ["tests"]))
+        self.assertEqual(self.store.hidden(self.task()["id"])["behaviors"], ["multiplies two integers"])
+        self.assertEqual(self.attempt()["adapter"], "first")
+
+    def test_two_refused_answers_say_whose_they_were_and_why(self):
+        self.approve()
+        twice = tests_answer()
+        twice["tests"] = twice["tests"] * 2
+        first, second, third = Agent("first"), Agent("second", tests=EMPTY), Agent("third", tests=twice)
+        self.fleet_pipeline([first, second, third], tests=True).run()
+        self.assertEqual(self.task()["state"], "BLOCKED")
+        self.assertEqual(self.attempt()["detail"],
+                         "could not write usable acceptance tests: "
+                         "first answer (second): ValueError: need tests and exactly one canary file; "
+                         "second answer (third): ValueError: \"tests\" lists tests/test_acceptance_mul.py twice; "
+                         "give each file once")
+        self.assertEqual(first.calls, [])
+        self.assertIsNone(self.store.hidden(self.task()["id"]))
+
+    def test_the_retry_gets_a_clean_copy_of_the_repository(self):
+        self.approve()
+        first, second = Agent("first"), Scribbler("second", answers=[EMPTY, tests_answer()])
+        self.fleet_pipeline([first, second], tests=True).run()
+        self.assertEqual(second.saw, [False, False])     # the only other tester tries again, from a fresh copy
         self.assertIsNotNone(self.store.hidden(self.task()["id"]))
 
 

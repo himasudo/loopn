@@ -333,26 +333,32 @@ class Pipeline:
         if self.tester is None:
             return "the policy requires acceptance tests but no tester is configured"
         work = self.home / "tester" / attempt_id
-        shutil.rmtree(work, ignore_errors=True)
         work.parent.mkdir(parents=True, exist_ok=True)
         try:
-            repo.export(base, work)
             existing = set(repo.entries(base))
-            refused = None
-            for _ in range(2):          # one retry, told why the first answer was refused
+            refused, refusals, tried = None, [], []
+            for turn in ("first", "second"):    # one retry, told why the first answer was refused
+                shutil.rmtree(work, ignore_errors=True)
+                repo.export(base, work)         # a clean copy: nothing the first try wrote is left for the second
+                agent = None
                 try:
                     with live.tee(self.live_file("tests", ctx["task_id"]), "tester"):
                         hidden = self.tester.write(ctx["local_id"], ctx["acceptance"], work, policy, refused,
-                                                   avoid=implementer)
+                                                   avoid=implementer, tried=tuple(tried))
+                    agent = hidden.get("agent") if isinstance(hidden, dict) else None
                     check_hidden(hidden, existing, settings)
                     refused = check_tests(repo, self.runner, base_sha=base, hidden=hidden, policy=policy,
                                           timeout=ctx["limits"]["runtime_seconds"], scratch=self.home / "verify")
                 except (ValueError, TypeError, KeyError) as exc:
+                    agent = agent or getattr(exc, "agent", None)
                     refused = "%s: %s" % (type(exc).__name__, exc)
                 if refused is None:
                     break
+                if agent:
+                    tried.append(agent)         # the retry goes to another tester first, when there is one
+                refusals.append("%s answer%s: %s" % (turn, " (%s)" % agent if agent else "", refused))
             else:
-                return "could not write usable acceptance tests: " + refused
+                return "could not write usable acceptance tests: " + "; ".join(refusals)
             store.set_hidden(ctx["task_id"], hidden["tests"], hidden["canary"], hidden["behaviors"])
             crash_point("after_tests_written")
         finally:
