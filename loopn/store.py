@@ -638,8 +638,8 @@ class Store:
         return ident
 
     def live_goals(self):
-        """The oldest unfinished goal of each project, with its phase state and project policy."""
-        rows = self.db.execute("""SELECT g.*, pr.policy, pr.repository, ph.state AS phase_state
+        """The oldest unfinished goal of each project, with its phase's state and manifest and its project's policy."""
+        rows = self.db.execute("""SELECT g.*, pr.policy, pr.repository, ph.state AS phase_state, ph.manifest AS phase_manifest
             FROM goals g JOIN projects pr ON pr.id=g.project_id LEFT JOIN phases ph ON ph.id=g.phase_id
             WHERE g.state IN ('QUEUED','PLANNED','NEEDS_OWNER','RUNNING') ORDER BY g.created, g.rowid""").fetchall()
         first = {}

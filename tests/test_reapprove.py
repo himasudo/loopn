@@ -354,6 +354,48 @@ class ForAGoal(Plans):
         self.assertEqual(self.run_with_ci(pipeline), IDLE)
         self.assertEqual((self.goal()["state"], self.fake.merges), ("DONE", 2))
 
+    def waiting_for_the_owner(self, **changes):
+        pipeline = self.planned()
+        self.change_policy(**changes)
+        pipeline.tick()
+        self.assertEqual((self.goal()["state"], self.phase()["state"]), ("NEEDS_OWNER", "AWAITING_APPROVAL"))
+        return pipeline
+
+    def goal_states(self):
+        return [json.loads(row["detail"]) for row in self.store.read("events")
+                if row["entity"] == "goal" and row["action"] == "state"]
+
+    def test_a_plan_waiting_for_the_owner_goes_ahead_when_the_level_becomes_autonomous(self):
+        pipeline = self.waiting_for_the_owner(autonomy={**AUTONOMOUS, "level": "supervised"})
+        self.assertEqual(self.goal()["reason"], "autonomy level is supervised")
+        self.change_policy(autonomy=AUTONOMOUS)
+        pipeline.tick()
+        self.assertEqual((self.goal()["state"], self.phase()["state"]), ("RUNNING", "APPROVED"))
+        self.assertEqual([(state, principal) for state, principal, _, _ in self.approvals()],
+                         [("GRANTED", "loopn:autonomy")])
+        self.assertEqual(self.run_with_ci(pipeline), IDLE)
+        self.assertEqual((self.goal()["state"], self.fake.merges), ("DONE", 2))
+
+    def test_a_plan_waiting_for_the_owner_goes_ahead_when_the_limits_grow(self):
+        pipeline = self.waiting_for_the_owner(autonomy={**AUTONOMOUS, "max_tasks": 1})
+        self.assertIn("the limit is 1", self.goal()["reason"])
+        self.change_policy(autonomy=AUTONOMOUS)
+        pipeline.tick()
+        self.assertEqual((self.goal()["state"], self.phase()["state"]), ("RUNNING", "APPROVED"))
+
+    def test_the_reason_a_plan_waits_follows_the_policy_and_is_recorded_once(self):
+        pipeline = self.waiting_for_the_owner(autonomy={**AUTONOMOUS, "level": "supervised"})
+        for _ in range(3):
+            pipeline.tick()
+        self.assertEqual(self.goal_states(), [{"state": "NEEDS_OWNER", "reason": "autonomy level is supervised"}])
+        self.change_policy(autonomy={**AUTONOMOUS, "level": "assisted"})
+        pipeline.tick()
+        pipeline.tick()
+        self.assertEqual((self.goal()["state"], self.goal()["reason"]), ("NEEDS_OWNER", "autonomy level is assisted"))
+        self.assertEqual([state["reason"] for state in self.goal_states()],
+                         ["autonomy level is supervised", "autonomy level is assisted"])
+        self.assertEqual(self.approvals(), [])
+
 
 class FromTheCommandLine(CliCase):
     def lapse(self):
