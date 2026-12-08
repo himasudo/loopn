@@ -92,7 +92,7 @@ class AgentTester:
         prompt = TEST_PROMPT.format(
             task=acceptance.strip(), command=" ".join(policy["test_command"]), paths=", ".join(settings["paths"]),
             max_files=settings["max_files"],
-            feedback="\nYour previous answer was refused: %s\nFix that.\n" % feedback if feedback else "")
+            feedback="\nAn earlier answer to this request was refused: %s\nAvoid that.\n" % feedback if feedback else "")
         try:
             value = self.adapter.structured(workspace, prompt, TESTER_SCHEMA, timeout=self.timeout, writable=True)
         except ValueError as exc:

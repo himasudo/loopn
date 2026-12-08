@@ -125,16 +125,28 @@ def apply_edits(root, edits):
 def exit_code(repo, runner, sha, files, policy, timeout, scratch, edits=()):
     """Exit status of the project's test command on `sha` with `edits` applied and `files` written over it.
     `scratch` must exist. 124 means the tests timed out."""
+    return test_run(repo, runner, sha, files, policy, timeout, scratch, edits)[0]
+
+
+def test_run(repo, runner, sha, files, policy, timeout, scratch, edits=()):
+    """(exit status, output) of the project's test command, as for `exit_code`."""
     work = Path(tempfile.mkdtemp(prefix="accept-", dir=scratch))
     try:
         checkout = work / "tree"
         repo.export(sha, checkout)
         apply_edits(checkout, edits)
         _overlay(checkout, files)
-        code, _ = runner.run(policy["test_command"], cwd=checkout, timeout=timeout, network=False)
-        return code
+        return runner.run(policy["test_command"], cwd=checkout, timeout=timeout, network=False)
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+REFUSAL_OUTPUT = 3000      # characters of test output handed back to a tester whose tests fail its own solution
+
+
+def _tail(text, limit):
+    text = (text or "").strip()
+    return text if len(text) <= limit else "…" + text[-limit:]
 
 
 def fails_on_base(repo, runner, *, base_sha, tests, policy, timeout, scratch):
@@ -162,11 +174,13 @@ def check_tests(repo, runner, *, base_sha, hidden, policy, timeout, scratch):
         return reason
     args = (policy, timeout, scratch, hidden["reference"])
     try:
-        code = exit_code(repo, runner, base_sha, tests, *args)
+        code, output = test_run(repo, runner, base_sha, tests, *args)
         if code == 124:
             return "the tests timed out against the reference solution"
         if code != 0:
-            return "the tests fail against your reference solution (exit %d): they are wrong or it is" % code
+            # The first line is the reason; the output after it is only for the tester and the owner's live view.
+            return ("the tests fail against your reference solution (exit %d): they are wrong or it is\n"
+                    "The end of the test output:\n%s" % (code, _tail(output, REFUSAL_OUTPUT)))
         code = exit_code(repo, runner, base_sha, {**tests, **hidden["canary"]}, *args)
     except ValueError as exc:
         return "the reference solution does not apply: %s" % exc

@@ -356,7 +356,11 @@ class Pipeline:
                     break
                 if agent:
                     tried.append(agent)         # the retry goes to another tester first, when there is one
-                refusals.append("%s answer%s: %s" % (turn, " (%s)" % agent if agent else "", refused))
+                # The retry and the owner's live view get all of it, test output included; the reason, which a
+                # later implementer may be shown, gets only the first line, so it never shows the hidden tests.
+                live.note(self.live_file("tests", ctx["task_id"]), "Loopn refused this answer: " + refused)
+                summary = refused.split("\n", 1)[0]
+                refusals.append("%s answer%s: %s" % (turn, " (%s)" % agent if agent else "", summary))
             else:
                 return "could not write usable acceptance tests: " + "; ".join(refusals)
             store.set_hidden(ctx["task_id"], hidden["tests"], hidden["canary"], hidden["behaviors"])

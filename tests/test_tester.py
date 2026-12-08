@@ -1,4 +1,5 @@
 """The tester stage: acceptance tests are written once per task, before any implementation, and kept away from it."""
+import json
 from pathlib import Path
 import subprocess
 import types
@@ -162,6 +163,26 @@ class TesterStage(PipelineCase):
     def test_tests_that_the_reference_solution_does_not_satisfy_are_refused(self):
         self.refused_then_accepted({**GOOD, "reference": [{"path": "src/calc.py", "old": "", "new": CALC}]},
                                    "fail against your reference solution")
+
+    def test_the_retry_is_shown_the_test_output_and_the_reason_stays_one_line(self):
+        wrong = {**GOOD, "reference": [{"path": "src/calc.py", "old": "", "new": CALC}]}
+        self.hidden = {"mul": [wrong, wrong]}
+        self.approve()
+        pipeline = self.pipeline({"mul": [HONEST]})
+        self.assertEqual(pipeline.run(), IDLE)
+        feedback = self.tester.calls[1][1]
+        reason, output = feedback.split("\nThe end of the test output:\n", 1)
+        self.assertEqual(reason, "the tests fail against your reference solution (exit 1): they are wrong or it is")
+        self.assertIn("test_acceptance_mul", output)                 # the tester learns which of its tests failed
+        detail = self.attempt()["detail"]
+        self.assertEqual(detail, "could not write usable acceptance tests: first answer: %s; second answer: %s"
+                         % (reason, reason))
+        self.assertNotIn("test_acceptance_mul", self.task()["reason"])  # nothing of the hidden tests in the reason
+        notes = [json.loads(line)["x"] for line in pipeline.live_file("tests", self.task()["id"]).read_text().splitlines()
+                 if json.loads(line)["k"] == "note"]
+        refusals = [note for note in notes if note.startswith("Loopn refused this answer")]
+        self.assertEqual(len(refusals), 2)
+        self.assertIn("test_acceptance_mul", refusals[0])           # the owner's live view has the output too
 
     def test_a_canary_that_still_passes_against_the_reference_is_refused(self):
         path = "tests/test_acceptance_mul.py"
