@@ -1055,6 +1055,11 @@ class Store:
             if why_not:
                 phase = cursor.execute("SELECT * FROM phases WHERE id=?", (task["phase_id"],)).fetchone()
                 message = "task %s cannot go on: %s" % (task["local_id"], why_not)
+                if phase["state"] == "SUPERSEDED":
+                    goal = cursor.execute("SELECT id FROM goals WHERE phase_id=?", (phase["id"],)).fetchone()
+                    message += ("; a later plan replaced it, so plan what is left of its goal again: `loopn goal "
+                                "retry %s`, or Plan again on the dashboard" % goal["id"][:8] if goal else
+                                "; a later plan replaced it, so propose the work again in a new plan")
                 if self._approval_gone(cursor, phase) and self._cannot_approve_again(cursor, phase) is None:
                     raise ApprovalLost(message, phase["id"], phase["hash"])
                 raise Conflict(message)
