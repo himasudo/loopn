@@ -248,5 +248,6 @@ class CodexAdapter:
             except OSError as exc:
                 return False, str(exc)
         if status != 0 and "not logged in" in said.lower():
-            return False, "%s starts, but has no login in %s: run `codex login`" % (output.strip()[-80:], self.config_dir)
+            return False, ("%s starts, but has no login in %s: sign in from the dashboard's Agents page, or run "
+                           "`codex login`" % (output.strip()[-80:], self.config_dir))
         return True, output.strip()[-200:]

@@ -21,6 +21,27 @@ if args == ["login", "status"]:             # a `logged-out` file in CODEX_HOME 
     print("Logged in using ChatGPT")
     sys.exit(0)
 
+if args == ["login", "--device-auth"]:     # waits for APPROVED (or DENIED) in CODEX_HOME: the owner's answer
+    home = os.environ.get("CODEX_HOME", "")
+    print("\nWelcome to Codex [v0.0.0-test]\n\x1b[2mOpenAI's command-line coding agent\x1b[0m\n")
+    print("Follow these steps to sign in with ChatGPT using device code authorization:\n")
+    print("1. Open this link in your browser and sign in to your account\n   \x1b[94mhttps://auth.openai.com/codex/device\x1b[0m\n")
+    print("2. Enter this one-time code \x1b[2m(expires in 15 minutes)\x1b[0m\n   \x1b[94mTEST-12345\x1b[0m\n", flush=True)
+    deadline = time.time() + 60
+    while time.time() < deadline:
+        if os.path.exists(os.path.join(home, "APPROVED")):
+            if os.path.exists(os.path.join(home, "logged-out")):
+                os.remove(os.path.join(home, "logged-out"))
+            with open(os.path.join(home, "auth.json"), "w") as handle:
+                handle.write("{}")
+            print("Successfully logged in", flush=True)
+            sys.exit(0)
+        if os.path.exists(os.path.join(home, "DENIED")):
+            print("Error logging in with device code: device authorization was denied", file=sys.stderr, flush=True)
+            sys.exit(1)
+        time.sleep(0.05)
+    sys.exit(1)
+
 if args == ["app-server"]:                  # answers the requests it gets, one JSON object per line, until stdin ends
     home = os.environ.get("CODEX_HOME", "")
     full = bool(home) and os.path.exists(os.path.join(home, "OUT_OF_QUOTA"))

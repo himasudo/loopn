@@ -272,14 +272,16 @@ class Effort(unittest.TestCase):
         (self.login / "logged-out").write_text("")
         ok, detail = adapter.probe()
         self.assertFalse(ok)
-        self.assertIn("has no login in %s: run `claude` once and sign in with /login" % self.login, detail)
+        self.assertIn("has no login in %s: sign in from the dashboard's Agents page, or run `claude` once and sign in "
+                      "with /login" % self.login, detail)
 
     def test_the_probe_says_when_codex_has_no_login(self):
         adapter = CodexAdapter(PlainRunner(), binary=TESTS / "fake_codex" / "codex", config_dir=self.login,
                                allow_unsandboxed=True)
         self.assertEqual(adapter.probe(), (True, "codex-cli 0.0.0-test"))
         (self.login / "logged-out").write_text("")
-        self.assertEqual(adapter.probe(), (False, "codex-cli 0.0.0-test starts, but has no login in %s: run `codex login`"
+        self.assertEqual(adapter.probe(), (False, "codex-cli 0.0.0-test starts, but has no login in %s: sign in from the dashboard's Agents page, "
+                                                   "or run `codex login`"
                                            % self.login))
 
     def test_an_effort_that_is_not_one_word_is_refused(self):

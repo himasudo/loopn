@@ -99,6 +99,17 @@ class Fleet:
             if hasattr(adapter, "on_limits"):         # a run that reports the login's limits keeps them current
                 adapter.on_limits = lambda reading, name=name: self._seen(name, reading)
 
+    def add(self, name, adapter, account=None):
+        """Take on an agent while running: one for a login added from the dashboard. The adapters are shared with
+        the pipeline and the limits watcher, so it is added there too; the accounts are replaced, not changed in
+        place, as other threads may be reading them."""
+        if name in self.adapters:
+            raise ValueError("there is an agent named %s already" % name)
+        if hasattr(adapter, "on_limits"):
+            adapter.on_limits = lambda reading, name=name: self._seen(name, reading)
+        self.accounts = {**self.accounts, name: account or name}
+        self.adapters[name] = adapter
+
     def reconfigure(self, *, order, planners, testers):
         """Change who does which job, as a running controller does when the configuration is edited."""
         lists = [list(names) for names in (order, planners, testers)]

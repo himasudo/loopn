@@ -104,6 +104,16 @@ export interface Settings {
 }
 export interface Change { path: string[]; value: unknown }
 
+/** A sign-in started from the page: the CLI's own login command, and what it printed. */
+export interface LoginRun {
+  id: string; kind: "claude" | "codex"; account: string; purpose: "add" | "renew";
+  state: "waiting" | "checking" | "done" | "failed" | "cancelled" | "expired";
+  link: string | null; code: string | null; message: string; started: number; ended: number | null;
+  result: { account?: string; agents?: string[]; cleared?: string[] } | null;
+  can_paste: boolean;
+}
+export interface Logins { runs: LoginRun[]; kinds: Record<"claude" | "codex", { installed: boolean }>; folder: string }
+
 export interface LiveEvent { at: number | null; k: string; x: string }
 export interface LiveChunk { events: LiveEvent[]; next: number; age: number | null; reset: boolean; more: boolean }
 export type LiveKind = "attempt" | "plan" | "tests";
@@ -178,4 +188,10 @@ export const api = {
     post<{ saved: boolean; policy?: { plans: number; tasks: number; waiting: number } | null }>("/api/settings", { changes }),
   refreshLimits: () => post<{ requested: boolean }>("/api/limits/refresh"),
   testNotice: () => post<{ delivered: Record<string, boolean> }>("/api/notify/test"),
+  logins: () => call<Logins>("/api/logins"),
+  addLogin: (kind: string, label: string, first: boolean) => post<LoginRun>("/api/logins", { kind, label, first }),
+  renewLogin: (account: string) => post<LoginRun>("/api/logins", { account }),
+  pasteCode: (run: string, code: string) => post<LoginRun>(`/api/logins/${run}/code`, { code }),
+  cancelLogin: (run: string) => post<LoginRun>(`/api/logins/${run}/cancel`),
+  removeAccount: (account: string) => post<{ removed: string[] }>("/api/accounts/remove", { account }),
 };

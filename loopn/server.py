@@ -32,7 +32,8 @@ import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from . import live, notify, settings
+from . import live, logins, notify, settings
+from .adapters.base import AUTH_EXPIRED
 from .agents import shared_down
 from .gitio import _env as git_env
 from .store import ApprovalLost, Conflict, InvalidPolicy, validate_policy
@@ -94,6 +95,7 @@ class Dashboard:
         self.config_path = Path(config_path) if config_path else None
         self.config_stamp = settings.stamp(self.config_path) if self.config_path else None
         self.lock = threading.Lock()
+        self.logins = logins.Logins()           # sign-ins started from the page
 
     def config(self):
         """The configuration as the file says now."""
@@ -410,6 +412,119 @@ class Dashboard:
             raise HttpError(409, "no way to send a notice is set up: turn on desktop notices or give an ntfy topic")
         return {"delivered": done}
 
+    # ---- logins ------------------------------------------------------------------------
+
+    def _tables(self, config):
+        from .cli import agent_tables
+        try:
+            return agent_tables(config)
+        except SystemExit as exc:
+            raise HttpError(409, str(exc)) from None
+
+    @staticmethod
+    def _configured_binary(tables, kind):
+        return next((table["binary"] for name, table in tables.items()
+                     if table.get("kind", name) == kind and table.get("binary")), None)
+
+    def logins_view(self):
+        """The sign-ins started here, and which CLIs this machine can sign in with."""
+        tables = self._tables(self.config())
+        return {"runs": self.logins.view(),
+                "kinds": {kind: {"installed": logins.find_binary(kind, self._configured_binary(tables, kind)) is not None}
+                          for kind in logins.KINDS},
+                "folder": settings.tilde(logins.logins_root())}
+
+    def start_login(self, kind=None, label=None, account=None, first=False):
+        """Start the CLI's own sign-in: for a new account (kind and label), or again for an account (its name).
+
+        A new account's agents are added to loopn.toml once the CLI says the login is there."""
+        from .cli import agent_account
+        config = self.config()
+        tables = self._tables(config)
+        if account is not None:
+            members = {name: table for name, table in tables.items() if agent_account(name, table) == account}
+            if not members:
+                raise HttpError(404, "no such account")
+            name, table = next(iter(members.items()))
+            kind = table.get("kind", name)
+            if kind not in logins.KINDS:
+                raise HttpError(409, "a %s agent has no login to sign in" % kind)
+            folder, binary = settings.login_folder(table, kind), logins.find_binary(kind, table.get("binary"))
+            purpose, created = "renew", False
+            after = lambda run: self._signed_in_again(sorted(members))
+        else:
+            if kind not in logins.KINDS:
+                raise HttpError(400, "kind is claude or codex")
+            if not isinstance(label, str) or not logins.LABEL.fullmatch(label):
+                raise HttpError(400, "give the account a short name: lowercase letters, digits and dashes, up to 20")
+            account = "%s-%s" % (kind, label)
+            folder = logins.logins_root() / account
+            binary = logins.find_binary(kind, self._configured_binary(tables, kind))
+            try:                                   # what would be refused after the sign-in is refused now
+                settings.plan_account(config, kind, label, folder, first, binary)
+            except settings.Refused as exc:
+                raise HttpError(409, str(exc)) from None
+            purpose, created = "add", not folder.exists()
+            after = lambda run: self._add_account(kind, label, folder, first, binary)
+        if binary is None:
+            raise HttpError(409, "the %s CLI is not installed on this machine" % kind)
+        run = logins.LoginRun(kind, binary, folder, account=account, purpose=purpose, after=after, created=created)
+        try:
+            self.logins.add(run)
+        except logins.LoginError as exc:
+            raise HttpError(409, str(exc)) from None
+        return run.view()
+
+    def _add_account(self, kind, label, folder, first, binary):
+        try:
+            plan = settings.add_account(self.config_path, self.config(), kind, label, folder, first, binary)
+        except (settings.Refused, HttpError) as exc:
+            raise RuntimeError("loopn.toml was not changed: %s" % exc) from None
+        with self.lock:
+            self.config_stamp = None
+            self.store.request_limits()
+        return {"account": plan["account"], "agents": list(plan["tables"])}
+
+    def _signed_in_again(self, names):
+        with self.lock:
+            down = self.store.agents_down()
+            expired = [name for name in names if down.get(name, {}).get("status") == AUTH_EXPIRED]
+            cleared = self.store.agents_ready(expired, _principal()) if expired else []
+            self.store.request_limits()
+        return {"cleared": cleared}
+
+    def _login(self, run_id):
+        try:
+            return self.logins.get(run_id)
+        except logins.LoginError as exc:
+            raise HttpError(404, str(exc)) from None
+
+    def paste_login_code(self, run_id, code):
+        run = self._login(run_id)
+        try:
+            run.paste(code)
+        except logins.LoginError as exc:
+            raise HttpError(409, str(exc)) from None
+        return run.view()
+
+    def cancel_login(self, run_id):
+        run = self._login(run_id)
+        try:
+            run.cancel()
+        except logins.LoginError as exc:
+            raise HttpError(409, str(exc)) from None
+        return run.view()
+
+    def remove_account(self, account):
+        """Take an account's agents out of loopn.toml. Its login folder is kept."""
+        try:
+            names = settings.remove_account(self.config_path, self.config(), account)
+        except settings.Refused as exc:
+            raise HttpError(409, str(exc)) from None
+        with self.lock:
+            self.config_stamp = None
+        return {"removed": names}
+
     def decide(self, phase_id, digest, approve):
         """Approve or reject a plan, bound to the manifest hash the owner was looking at."""
         with self.lock:
@@ -512,6 +627,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json(200, app.diff(match.group(1)))
             if path == "/api/settings":
                 return self._send_json(200, app.settings())
+            if path == "/api/logins":
+                return self._send_json(200, app.logins_view())
         elif method == "POST":
             if path == "/api/goals":
                 text = self._body().get("text")
@@ -549,6 +666,30 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/limits/refresh":
                 self._body()
                 return self._send_json(200, app.refresh_limits())
+            if path == "/api/logins":
+                body = self._body()
+                account, first = body.get("account"), body.get("first", False)
+                if not isinstance(first, bool):
+                    raise HttpError(400, "first must be true or false")
+                if account is not None:
+                    if not isinstance(account, str) or not 0 < len(account) <= 300:
+                        raise HttpError(400, "account must be an account's name")
+                    return self._send_json(200, app.start_login(account=account))
+                return self._send_json(200, app.start_login(kind=body.get("kind"), label=body.get("label"), first=first))
+            match = re.fullmatch(r"/api/logins/([0-9a-f]{16})/(code|cancel)", path)
+            if match:
+                body = self._body()
+                if match.group(2) == "cancel":
+                    return self._send_json(200, app.cancel_login(match.group(1)))
+                code = body.get("code")
+                if not isinstance(code, str) or not 0 < len(code) <= 1000:
+                    raise HttpError(400, "code is required")
+                return self._send_json(200, app.paste_login_code(match.group(1), code))
+            if path == "/api/accounts/remove":
+                account = self._body().get("account")
+                if not isinstance(account, str) or not 0 < len(account) <= 300:
+                    raise HttpError(400, "account must be an account's name")
+                return self._send_json(200, app.remove_account(account))
             if path == "/api/notify/test":
                 self._body()
                 return self._send_json(200, app.test_notice())
@@ -631,6 +772,10 @@ class Server(ThreadingHTTPServer):
     def server_bind(self):
         socketserver.TCPServer.server_bind(self)      # HTTPServer's own bind looks the host name up, which can hang
         self.server_name, self.server_port = self.server_address[:2]
+
+    def server_close(self):
+        self.app.logins.close()                       # a sign-in waiting for its owner ends with the page
+        super().server_close()
 
 
 def is_loopback(host):

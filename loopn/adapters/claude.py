@@ -189,7 +189,8 @@ class ClaudeAdapter:
             if code != 0:
                 return False, output.strip()[-200:]
             if not self.signed_in(scratch):
-                return False, ("%s starts, but has no login in %s: run `claude` once and sign in with /login"
+                return False, ("%s starts, but has no login in %s: sign in from the dashboard's Agents page, or run "
+                               "`claude` once and sign in with /login"
                                % (output.strip()[-80:], self.config_dir))
         return True, output.strip()[-200:]
 

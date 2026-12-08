@@ -16,6 +16,7 @@ The focus is not on generating more code. It is on making agent-generated change
 - **Sandboxing** — Linux bubblewrap and Landlock; agents do not receive the controller's GitHub token or repository history.
 - **GitHub delivery** — pull requests, required CI checks, verified commit SHAs and configurable approval policies.
 - **Dashboard** — follow goals, plans, tasks and agent output live; read each attempt's diff; approve plans and, in supervised mode, let a pull request merge; retry or cancel tasks; pause the controller; change models, routing, autonomy and notifications from a settings page that edits `loopn.toml`.
+- **Accounts from the dashboard** — add another Claude or ChatGPT account, sign an expired login in again, or remove one, from the Agents page: Loopn runs the CLI's own sign-in and shows its link and code, and a running controller takes the new account on at once.
 - **Real subscription limits** — each login's own meters (5-hour and weekly windows on Claude; Codex's windows) read without spending any of them; a used-up login is set aside until the exact reset time, then taken back.
 - **Notifications** — desktop notices, phone notices through an [ntfy](https://ntfy.sh) topic, and browser notices when a plan or pull request waits for you, a task is blocked, a login needs you, or a goal is done.
 - **Background service** — `loopn service install` runs `loopn up` as a systemd user service that survives closing the terminal and starts at login.
@@ -58,7 +59,7 @@ The demo requires no agent subscription, GitHub token or network access at runti
 
 ### Use with a GitHub repository
 
-Sign in to each CLI once on its own first (`claude`, then `/login`; `codex login`): Loopn uses those logins, and the desktop apps' logins are not shared with the CLIs. Then run these commands from a checkout of a test repository:
+Sign in to each CLI once on its own first (`claude`, then `/login`; `codex login`): Loopn uses those logins, and the desktop apps' logins are not shared with the CLIs. More accounts can be added later from the dashboard (Agents → Add account). Then run these commands from a checkout of a test repository:
 
 ```bash
 export GITHUB_TOKEN=...  # fine-grained token scoped to the target repository
