@@ -165,9 +165,39 @@ def review_settings(policy):
 
 # What Loopn may do without the owner. `autonomous` approves its own plans when they stay inside
 # these limits and merges its own pull requests; `assisted` only merges; `supervised` does neither.
+# `max_replans`: how many times Loopn plans what is left of a goal by itself when a task of it cannot be done.
 AUTONOMY_DEFAULTS = {"level": "autonomous", "max_tasks": 10, "max_attempts": 3, "paths": ["**"],
-                     "merge_method": "squash"}
+                     "merge_method": "squash", "max_replans": 2}
 LEVELS = ("autonomous", "assisted", "supervised")
+
+
+def autonomy_settings(policy):
+    """The policy's autonomy settings with defaults, also for a project registered before one of them existed."""
+    return {**AUTONOMY_DEFAULTS, **policy.get("autonomy", {})}
+
+
+BEHAVIOR_LENGTH = 300     # characters in one sentence of what a task's acceptance tests check
+
+
+def check_keepable(tests, canary, behaviors):
+    """Raise ValueError unless acceptance tests can be kept as they are: 1 to 20 files of tests and of canary at
+    relative paths, of at most 64 KiB each, and at most 10 short sentences saying what they check. The tester's
+    answer is checked with this before it is accepted (see tester.check_hidden), so what is accepted can be kept."""
+    if not isinstance(behaviors, (list, tuple)) or len(behaviors) > 10:
+        raise ValueError("say what the tests check in at most 10 sentences")
+    for number, sentence in enumerate(behaviors, 1):
+        if not isinstance(sentence, str) or not sentence.strip():
+            raise ValueError("behavior %d is empty" % number)
+        if len(sentence) > BEHAVIOR_LENGTH:
+            raise ValueError("behavior %d is %d characters long; keep each to one sentence of at most %d"
+                             % (number, len(sentence), BEHAVIOR_LENGTH))
+    for name, files in (("tests", tests), ("canary", canary)):
+        if not isinstance(files, dict) or not files or len(files) > 20:
+            raise ValueError("%s must be 1 to 20 files" % name)
+        for path, text in files.items():
+            check_relative_path(path)
+            if not isinstance(text, str) or len(text.encode()) > 65536:
+                raise ValueError("%s file %s is not text of at most 64 KiB" % (name, path))
 
 
 def check_relative_path(path):
@@ -208,7 +238,8 @@ def validate_policy(policy):
     if (autonomy["level"] not in LEVELS or autonomy["merge_method"] not in ("merge", "squash", "rebase")
             or not _strings(autonomy["paths"])
             or type(autonomy["max_tasks"]) is not int or not 1 <= autonomy["max_tasks"] <= 100
-            or type(autonomy["max_attempts"]) is not int or not 1 <= autonomy["max_attempts"] <= 3):
+            or type(autonomy["max_attempts"]) is not int or not 1 <= autonomy["max_attempts"] <= 3
+            or type(autonomy["max_replans"]) is not int or not 0 <= autonomy["max_replans"] <= 5):
         raise InvalidPolicy("invalid autonomy settings")
     acceptance = full["acceptance"]
     if not isinstance(acceptance, dict) or set(acceptance) - set(ACCEPTANCE_DEFAULTS):
@@ -248,7 +279,7 @@ CREATE TABLE IF NOT EXISTS phases(
  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id),
  revision INTEGER NOT NULL, hash TEXT NOT NULL, manifest TEXT NOT NULL,
  policy_hash TEXT NOT NULL, state TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1,
- authorized_until REAL,
+ authorized_until REAL, goal_id TEXT REFERENCES goals(id),
  UNIQUE(project_id,revision));
 CREATE TABLE IF NOT EXISTS tasks(
  id TEXT PRIMARY KEY, phase_id TEXT NOT NULL REFERENCES phases(id),
@@ -282,7 +313,8 @@ CREATE TABLE IF NOT EXISTS verdicts(
  PRIMARY KEY(base_sha,tree_sha,command_hash,policy_hash));
 CREATE TABLE IF NOT EXISTS goals(
  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), text TEXT NOT NULL,
- state TEXT NOT NULL, phase_id TEXT REFERENCES phases(id), reason TEXT, created REAL NOT NULL);
+ state TEXT NOT NULL, phase_id TEXT REFERENCES phases(id), reason TEXT, created REAL NOT NULL,
+ replans INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS hidden(
  task_id TEXT PRIMARY KEY REFERENCES tasks(id), tests TEXT NOT NULL, canary TEXT NOT NULL,
  behaviors TEXT NOT NULL, at REAL NOT NULL);
@@ -323,6 +355,13 @@ PR_MOVED = "pull request head changed after verification"
 # is why its agent was chosen, follows after NOTE_END and comes back when the wait is over.
 RATE_LIMIT_NOTE = "waiting: GitHub rate limit"
 NOTE_END = " | "
+# How the pipeline words a task for which no tester wrote acceptance tests that Loopn could use.
+TESTS_UNUSABLE = "could not write usable acceptance tests"
+# How a task's block is worded when planning what is left of its goal again may get past it: its work was rejected
+# on every attempt it had, or no tester could write its tests. A smaller task, or one stated more exactly, may go
+# through. Anything else is for the owner: they cancelled it, GitHub refused the merge, someone closed the pull
+# request, CI never reported, the policy changed, or Loopn itself could not go on.
+REPLANNABLE = JUDGED + (CONFLICT, TESTS_UNUSABLE)
 _TABLES = ("projects", "phases", "tasks", "approvals", "attempts", "operations", "verdicts", "goals", "hidden",
            "agent_health", "agent_runs", "events", "account_limits", "merge_approvals")
 GOAL_LIVE = ("QUEUED", "PLANNED", "NEEDS_OWNER", "RUNNING")
@@ -413,12 +452,15 @@ class Store:
                     except sqlite3.OperationalError as exc:
                         if "duplicate column" not in str(exc):    # another process upgraded it first
                             raise
-            if "extra" not in {row[1] for row in self._main.execute("PRAGMA table_info(tasks)")}:
-                try:        # attempts the owner granted beyond the plan's (see `retry`)
-                    self._main.execute("ALTER TABLE tasks ADD COLUMN extra INTEGER NOT NULL DEFAULT 0")
-                except sqlite3.OperationalError as exc:
-                    if "duplicate column" not in str(exc):
-                        raise
+            # attempts the owner granted beyond the plan's (see `retry`)
+            self._add_column("tasks", "extra", "INTEGER NOT NULL DEFAULT 0")
+            # how many times Loopn planned what was left of a goal by itself (see `replan_goal`)
+            self._add_column("goals", "replans", "INTEGER NOT NULL DEFAULT 0")
+            if self._add_column("phases", "goal_id", "TEXT REFERENCES goals(id)"):
+                # Plans made before a plan knew its goal: the goal that points at it is its goal. A plan a goal
+                # no longer points at (planned again since) stays without one; it was replaced long ago.
+                self._main.execute("UPDATE phases SET goal_id=(SELECT id FROM goals WHERE goals.phase_id=phases.id) "
+                                   "WHERE goal_id IS NULL")
             self._main.execute("DROP INDEX IF EXISTS one_active_attempt_per_project")
             self._main.executescript(INDEXES)
             with self.tx() as cursor:
@@ -426,6 +468,18 @@ class Store:
         except BaseException:
             self.close()
             raise
+
+    def _add_column(self, table, column, kind):
+        """Give a table made by an older Loopn a column it lacks. True when this call added it."""
+        if column in {row[1] for row in self._main.execute("PRAGMA table_info(%s)" % table)}:
+            return False
+        try:
+            self._main.execute("ALTER TABLE %s ADD COLUMN %s %s" % (table, column, kind))
+        except sqlite3.OperationalError as exc:
+            if "duplicate column" not in str(exc):    # another process upgraded it first
+                raise
+            return False
+        return True
 
     def _connect(self):
         """A new connection. Only the first one is made under the umask: the file exists by the time others are."""
@@ -534,13 +588,16 @@ class Store:
             return {"plans": plans, "tasks": tasks, "waiting": waiting}
 
     def phase(self, project_id, revision, manifest):
+        """Propose a plan by hand. It belongs to no goal, and replaces the plan proposed by hand before it."""
         validate_manifest(manifest)
         if type(revision) is not int or revision <= 0:
             raise ValueError("revision must be positive")
         with self.tx() as cursor:
             return self._phase(cursor, project_id, revision, manifest)
 
-    def _phase(self, cursor, project_id, revision, manifest):
+    def _phase(self, cursor, project_id, revision, manifest, goal_id=None):
+        """Record a plan awaiting approval. It replaces the plan of the same goal that has not finished, if there
+        is one (or the last plan proposed by hand, for a plan proposed by hand); the plans of other goals go on."""
         ident = secrets.token_hex(16)
         project = cursor.execute("SELECT policy_hash FROM projects WHERE id=?", (project_id,)).fetchone()
         if project is None:
@@ -551,15 +608,18 @@ class Store:
             revision = (previous or 0) + 1
         if previous is not None and revision <= previous:
             raise Conflict("phase revision is stale")
-        cursor.execute("UPDATE phases SET state='SUPERSEDED',version=version+1 WHERE project_id=? AND state IN ('AWAITING_APPROVAL','APPROVED')",
-                       (project_id,))
-        cursor.execute("UPDATE tasks SET state='BLOCKED',reason='phase superseded' WHERE state='QUEUED' AND phase_id IN (SELECT id FROM phases WHERE project_id=? AND state='SUPERSEDED')",
-                       (project_id,))
-        cursor.execute("UPDATE approvals SET state='SUPERSEDED' WHERE state='REQUESTED' AND phase_id IN (SELECT id FROM phases WHERE project_id=? AND state='SUPERSEDED')",
-                       (project_id,))
-        cursor.execute("INSERT INTO phases(id,project_id,revision,hash,manifest,policy_hash,state) VALUES(?,?,?,?,?,?,?)",
-                       (ident, project_id, revision, fingerprint(manifest), encode(manifest), project["policy_hash"], "AWAITING_APPROVAL"))
-        self.event(cursor, "phase", ident, "proposed", {"hash": fingerprint(manifest)})
+        replaced = [row["id"] for row in cursor.execute(
+            "SELECT id FROM phases WHERE project_id=? AND goal_id IS ? AND state IN ('AWAITING_APPROVAL','APPROVED')",
+            (project_id, goal_id))]
+        for old in replaced:
+            cursor.execute("UPDATE phases SET state='SUPERSEDED',version=version+1 WHERE id=?", (old,))
+            cursor.execute("UPDATE tasks SET state='BLOCKED',reason='phase superseded' WHERE state='QUEUED' AND phase_id=?",
+                           (old,))
+            cursor.execute("UPDATE approvals SET state='SUPERSEDED' WHERE state='REQUESTED' AND phase_id=?", (old,))
+        cursor.execute("INSERT INTO phases(id,project_id,revision,hash,manifest,policy_hash,state,goal_id) VALUES(?,?,?,?,?,?,?,?)",
+                       (ident, project_id, revision, fingerprint(manifest), encode(manifest), project["policy_hash"],
+                        "AWAITING_APPROVAL", goal_id))
+        self.event(cursor, "phase", ident, "proposed", {"hash": fingerprint(manifest), "goal_id": goal_id})
         return ident
 
     def request_approval(self, phase_id, principal, *, ttl=3600):
@@ -638,23 +698,35 @@ class Store:
         return ident
 
     def live_goals(self):
-        """The oldest unfinished goal of each project, with its phase's state and manifest and its project's policy."""
+        """The goals the controller moves on, each with its phase's state and manifest and its project's policy.
+
+        A project takes up one goal at a time. Every goal it has in hand is listed: one that waits for its plan's
+        approval, and every running one, so each is seen to finish (more than one runs only when the owner took a
+        blocked goal up again while another ran). Only when it has none in hand is a queued goal listed, the one
+        to plan next: a goal that has merged work and is to be planned again comes first, then the oldest. A
+        blocked goal holds nothing up.
+        """
         rows = self.db.execute("""SELECT g.*, pr.policy, pr.repository, ph.state AS phase_state, ph.manifest AS phase_manifest
             FROM goals g JOIN projects pr ON pr.id=g.project_id LEFT JOIN phases ph ON ph.id=g.phase_id
-            WHERE g.state IN ('QUEUED','PLANNED','NEEDS_OWNER','RUNNING') ORDER BY g.created, g.rowid""").fetchall()
-        first = {}
+            WHERE g.state IN ('QUEUED','PLANNED','NEEDS_OWNER','RUNNING')
+            ORDER BY g.state='QUEUED', g.phase_id IS NULL, g.created, g.rowid""").fetchall()
+        found, busy = [], set()
         for row in rows:
-            first.setdefault(row["project_id"], {**dict(row), "policy": json.loads(row["policy"])})
-        return list(first.values())
+            if row["state"] == "QUEUED" and row["project_id"] in busy:
+                continue
+            busy.add(row["project_id"])
+            found.append({**dict(row), "policy": json.loads(row["policy"])})
+        return found
 
     def plan_goal(self, goal_id, manifest):
-        """Record a planner's manifest as a phase awaiting approval, linked to the goal, in one transaction."""
+        """Record a planner's manifest as a phase awaiting approval, linked to the goal, in one transaction. It
+        replaces the goal's earlier plan, when the goal is planned again."""
         validate_manifest(manifest)
         with self.tx() as cursor:
             goal = cursor.execute("SELECT * FROM goals WHERE id=?", (goal_id,)).fetchone()
             if goal is None or goal["state"] != "QUEUED":
                 raise Conflict("goal is not waiting for a plan")
-            phase_id = self._phase(cursor, goal["project_id"], None, manifest)
+            phase_id = self._phase(cursor, goal["project_id"], None, manifest, goal_id)
             cursor.execute("UPDATE goals SET state='PLANNED',phase_id=? WHERE id=?", (phase_id, goal_id))
             self.event(cursor, "goal", goal_id, "planned", {"phase_id": phase_id})
             return phase_id
@@ -682,6 +754,42 @@ class Store:
                 return None, None
         stuck = next((task for task in tasks if task["state"] in ("BLOCKED", "CANCELLED")), None)
         return "BLOCKED", "task %s: %s" % (stuck["local_id"], stuck["reason"] or stuck["state"].lower()) if stuck else "no runnable task"
+
+    def replannable(self, goal_id):
+        """Why the goal's plan is stuck, when planning what is left of it again may get past that; else None.
+
+        It may when every task that stopped was blocked for something a new plan can change (see REPLANNABLE).
+        """
+        tasks = self.db.execute("""SELECT t.local_id, t.state, t.reason FROM tasks t JOIN goals g ON g.phase_id=t.phase_id
+            WHERE g.id=? AND t.state IN ('BLOCKED','CANCELLED') ORDER BY t.rowid""", (goal_id,)).fetchall()
+        if not tasks or any(task["state"] != "BLOCKED" or not (task["reason"] or "").startswith(REPLANNABLE)
+                            for task in tasks):
+            return None
+        return "; ".join("task %s: %s" % (task["local_id"], task["reason"]) for task in tasks)
+
+    def replan_goal(self, goal_id, why, limit):
+        """Queue a running goal whose plan is stuck to be planned again, from what is left of it. Loopn does this by
+        itself up to `limit` times for one goal; False once it has, and nothing is changed then."""
+        with self.tx() as cursor:
+            goal = cursor.execute("SELECT state, replans FROM goals WHERE id=?", (goal_id,)).fetchone()
+            if goal is None or goal["state"] != "RUNNING":
+                raise Conflict("only a running goal is planned again by Loopn")
+            if goal["replans"] >= limit:
+                return False
+            reason = "planning what is left again (%d of %d), because %s" % (goal["replans"] + 1, limit, why)
+            cursor.execute("UPDATE goals SET state='QUEUED',reason=?,replans=replans+1 WHERE id=?", (reason, goal_id))
+            self.event(cursor, "goal", goal_id, "state", {"state": "QUEUED", "reason": reason})
+            self.event(cursor, "goal", goal_id, "replanning", {"why": why, "replans": goal["replans"] + 1})
+            return True
+
+    def goal_history(self, goal_id):
+        """What became of the tasks of a goal that is planned again: every merged task of its earlier plans, and
+        every task of its latest plan, as [{"id", "acceptance", "state", "reason"}] in the order they were planned."""
+        rows = self.db.execute("""SELECT t.local_id, t.acceptance, t.state, t.reason, t.phase_id=g.phase_id AS latest
+            FROM goals g JOIN phases p ON p.goal_id=g.id OR p.id=g.phase_id JOIN tasks t ON t.phase_id=p.id
+            WHERE g.id=? ORDER BY p.revision, t.rowid""", (goal_id,)).fetchall()
+        return [{"id": row["local_id"], "acceptance": row["acceptance"], "state": row["state"], "reason": row["reason"]}
+                for row in rows if row["latest"] or row["state"] == "COMPLETED"]
 
     @staticmethod
     def _closure(tasks, local_id):
@@ -753,7 +861,8 @@ class Store:
             return "unknown phase"
         if phase["authorized_until"] is None:
             return "this plan was not approved before, so it is approved, not approved again"
-        newer = db.execute("SELECT MAX(revision) FROM phases WHERE project_id=?", (phase["project_id"],)).fetchone()[0]
+        newer = db.execute("SELECT MAX(revision) FROM phases WHERE project_id=? AND goal_id IS ?",
+                           (phase["project_id"], phase["goal_id"])).fetchone()[0]
         if phase["state"] == "SUPERSEDED" or newer != phase["revision"]:
             return "a newer plan has taken its place"
         if phase["state"] not in ("APPROVED", "PAUSED"):
@@ -1011,23 +1120,28 @@ class Store:
             return new_state
 
     def retry_goal(self, goal_id, by):
-        """The owner has a goal planned again whose plan never ran: the planner failed, or the plan was rejected.
+        """The owner has a blocked goal planned again. A goal whose plan ran is planned from what is left of it: the
+        planner is told what was merged and what could not be done, and the new plan replaces the old. One whose
+        plan never ran (the planner failed, or the owner rejected the plan) is planned afresh.
 
-        The goal goes back to the end of the queue, so a goal being worked on is not displaced (planning it would
-        supersede that goal's plan). A goal blocked by one of its tasks is taken up by retrying that task instead.
+        The goal keeps its place in the queue, and waits while another goal is in hand. Loopn may plan it again by
+        itself as many times as the policy allows, counted from here.
         """
         with self.tx() as cursor:
-            goal = cursor.execute("""SELECT g.*, ph.state AS phase_state FROM goals g
-                LEFT JOIN phases ph ON ph.id=g.phase_id WHERE g.id=?""", (goal_id,)).fetchone()
+            goal = cursor.execute("SELECT * FROM goals WHERE id=?", (goal_id,)).fetchone()
             if goal is None:
                 raise Conflict("unknown goal")
             if goal["state"] != "BLOCKED":
                 raise Conflict("the goal is %s, not blocked" % goal["state"].lower().replace("_", " "))
-            if goal["phase_id"] is not None and goal["phase_state"] not in ("REJECTED", "SUPERSEDED"):
-                raise Conflict("the goal's plan was approved; retry its blocked task instead")
-            cursor.execute("UPDATE goals SET state='QUEUED',reason=NULL,phase_id=NULL,created=? WHERE id=?",
-                           (self.clock(), goal_id))
-            self.event(cursor, "goal", goal_id, "retried", {"by": by, "was": goal["reason"]})
+            ran = goal["phase_id"] is not None and cursor.execute(
+                "SELECT 1 FROM tasks WHERE phase_id=?", (goal["phase_id"],)).fetchone() is not None
+            busy = cursor.execute("SELECT 1 FROM tasks WHERE phase_id=? AND state IN ('ACTIVE','STOPPING')",
+                                  (goal["phase_id"],)).fetchone()
+            if busy is not None:
+                raise Conflict("a task of the goal is still being worked on or stopped; try again when it has ended")
+            cursor.execute("UPDATE goals SET state='QUEUED',reason=NULL,replans=0,phase_id=? WHERE id=?",
+                           (goal["phase_id"] if ran else None, goal_id))
+            self.event(cursor, "goal", goal_id, "retried", {"by": by, "was": goal["reason"], "what_is_left": ran})
             return goal["text"]
 
     def retry(self, task_id, *, new_attempt=False, new_tests=False):
@@ -1056,10 +1170,14 @@ class Store:
                 phase = cursor.execute("SELECT * FROM phases WHERE id=?", (task["phase_id"],)).fetchone()
                 message = "task %s cannot go on: %s" % (task["local_id"], why_not)
                 if phase["state"] == "SUPERSEDED":
-                    goal = cursor.execute("SELECT id FROM goals WHERE phase_id=?", (phase["id"],)).fetchone()
-                    message += ("; a later plan replaced it, so plan what is left of its goal again: `loopn goal "
-                                "retry %s`, or Plan again on the dashboard" % goal["id"][:8] if goal else
-                                "; a later plan replaced it, so propose the work again in a new plan")
+                    goal = cursor.execute("SELECT id, state FROM goals WHERE id=?", (phase["goal_id"],)).fetchone()
+                    if goal is None:
+                        message += "; a later plan replaced it, so propose the work again in a new plan"
+                    elif goal["state"] == "BLOCKED":
+                        message += ("; a later plan of its goal replaced it, so plan what is left of the goal again: "
+                                    "`loopn goal retry %s`, or Plan again on the dashboard" % goal["id"][:8])
+                    else:
+                        message += "; its goal was planned again, and the new plan carries on with what was left"
                 if self._approval_gone(cursor, phase) and self._cannot_approve_again(cursor, phase) is None:
                     raise ApprovalLost(message, phase["id"], phase["hash"])
                 raise Conflict(message)
@@ -1406,16 +1524,7 @@ class Store:
         implementer is told when they fail.
         """
         behaviors = list(behaviors)
-        if (len(behaviors) > 10 or any(not isinstance(b, str) or not b.strip() or len(b) > 300
-                                       for b in behaviors)):
-            raise ValueError("behaviors must be at most 10 short sentences")
-        for name, files in (("tests", tests), ("canary", canary)):
-            if not isinstance(files, dict) or not files or len(files) > 20:
-                raise ValueError("%s must be 1 to 20 files" % name)
-            for path, text in files.items():
-                check_relative_path(path)
-                if not isinstance(text, str) or len(text.encode()) > 65536:
-                    raise ValueError("bad content in %s: %s" % (name, path))
+        check_keepable(tests, canary, behaviors)
         with self.tx() as cursor:
             if cursor.execute("SELECT 1 FROM tasks WHERE id=?", (task_id,)).fetchone() is None:
                 raise Conflict("unknown task")

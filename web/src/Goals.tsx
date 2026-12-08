@@ -146,6 +146,17 @@ function GoalCard({ goal, kinds, watch, review, expanded, toggle, openTasks, tog
               ))}
             </div>
           )}
+          {(goal.earlier || []).map((p) => (
+            <div key={p.id}>
+              <div className="small faint" style={{ padding: "10px 16px 4px" }}>
+                Plan v{p.revision}, replaced when what was left of the goal was planned again
+              </div>
+              {p.tasks.map((t) => (
+                <TaskRow key={t.id} task={t} siblings={p.tasks} kinds={kinds} watch={watch} review={review} open={openTasks.has(t.id)}
+                         toggle={() => toggleTask(t.id)} supervised={supervised} />
+              ))}
+            </div>
+          ))}
           {!goal.phase && goal.state === "QUEUED" && (
             <Empty>{planning ? "The planner is working on this goal…" : position > 0
               ? "Waiting for the goals before it to finish; Loopn works on one goal of a project at a time."
@@ -164,7 +175,7 @@ function Blocked({ goal }: { goal: Goal }) {
       <div className="callout bad row" style={{ alignItems: "flex-start" }}>
         <span className="grow">{goal.reason || "Blocked."}</span>
         {goal.replannable && goal.id && (
-          <button className="btn sm" disabled={busy} title="Plan this goal again; it goes to the end of the queue"
+          <button className="btn sm" disabled={busy} title="Plan what is left of this goal again; what was merged stays"
                   onClick={() => run(() => api.replan(goal.id!), "Goal queued to be planned again")}>
             <RotateCcw size={13} /> Plan again
           </button>

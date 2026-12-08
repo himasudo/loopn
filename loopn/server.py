@@ -143,9 +143,18 @@ class Dashboard:
         store, now = self.store, self.store.clock()
         projects = {row["id"]: dict(row) for row in db.execute("SELECT * FROM projects")}
         goals = db.execute("SELECT * FROM goals ORDER BY created DESC, rowid DESC LIMIT ?", (GOALS,)).fetchall()
-        manual = db.execute("""SELECT id FROM phases WHERE id NOT IN (SELECT phase_id FROM goals WHERE phase_id IS NOT NULL)
-            ORDER BY rowid DESC LIMIT ?""", (MANUAL_PHASES,)).fetchall()
-        wanted = [g["phase_id"] for g in goals if g["phase_id"]] + [row["id"] for row in manual]
+        manual = db.execute("""SELECT id FROM phases WHERE goal_id IS NULL
+            AND id NOT IN (SELECT phase_id FROM goals WHERE phase_id IS NOT NULL) ORDER BY rowid DESC LIMIT ?""",
+                            (MANUAL_PHASES,)).fetchall()
+        # The plans a goal had before it was planned again, those that ran: what they merged is part of the goal.
+        earlier = _rows(db, """SELECT p.id, p.goal_id FROM phases p JOIN goals g ON g.id=p.goal_id
+            WHERE p.goal_id IN %s AND p.id IS NOT g.phase_id AND EXISTS (SELECT 1 FROM tasks t WHERE t.phase_id=p.id)
+            ORDER BY p.revision""", [g["id"] for g in goals])
+        before = {}
+        for row in earlier:
+            before.setdefault(row["goal_id"], []).append(row["id"])
+        wanted = ([g["phase_id"] for g in goals if g["phase_id"]] + [row["id"] for row in manual]
+                  + [row["id"] for row in earlier])
         phases = {row["id"]: row for row in _rows(db, "SELECT * FROM phases WHERE id IN %s", wanted)}
         tasks = _rows(db, "SELECT * FROM tasks WHERE phase_id IN %s ORDER BY rowid", wanted)
         attempts = _rows(db, """SELECT a.* FROM attempts a JOIN tasks t ON t.id=a.task_id
@@ -206,12 +215,12 @@ class Dashboard:
 
         plans = [{"id": g["id"], "text": _clip(g["text"], 1500), "state": g["state"], "reason": _clip(g["reason"], 600),
                   "created": g["created"], "plan_live": "plan-%s.jsonl" % g["id"] in files,
-                  "replannable": g["state"] == "BLOCKED" and (
-                      not g["phase_id"] or phases[g["phase_id"]]["state"] in ("REJECTED", "SUPERSEDED")),
-                  "phase": phase(phases[g["phase_id"]]) if g["phase_id"] else None} for g in goals]
+                  "replannable": g["state"] == "BLOCKED", "replans": g["replans"],
+                  "phase": phase(phases[g["phase_id"]]) if g["phase_id"] else None,
+                  "earlier": [phase(phases[ident]) for ident in before.get(g["id"], [])]} for g in goals]
         plans += [{"id": None, "text": "Plan %d, proposed by hand" % phases[row["id"]]["revision"], "state": "MANUAL",
-                   "reason": "", "created": None, "plan_live": False, "replannable": False,
-                   "phase": phase(phases[row["id"]])} for row in manual]
+                   "reason": "", "created": None, "plan_live": False, "replannable": False, "replans": 0,
+                   "phase": phase(phases[row["id"]]), "earlier": []} for row in manual]
         project = next((p for p in projects.values() if p["repository"] == self.repository), None)
         policy = json.loads(project["policy"]) if project else {}
         running = bool(controller and now - controller["at"] <= CONTROLLER_FRESH)
@@ -341,7 +350,7 @@ class Dashboard:
             return {"how": done["how"], "n": done["n"], "of": done["of"]}
 
     def retry_goal(self, goal_id):
-        """Plan a blocked goal again, as `loopn goal retry` does."""
+        """Plan what is left of a blocked goal again, as `loopn goal retry` does."""
         with self.lock:
             if self.store.db.execute("SELECT 1 FROM goals WHERE id=?", (goal_id,)).fetchone() is None:
                 raise HttpError(404, "no such goal")

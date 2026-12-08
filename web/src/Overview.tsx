@@ -82,8 +82,8 @@ export function attention(state: State) {
         if (awaitsMerge(a, supervised))
           items.push({ tone: "info", icon: <GitMerge size={16} />, title: `Pull request #${a.pr} is ready to merge`,
                        detail: `${t.name} passed its checks; look at the change and let it merge`, view: "goals" });
-    if (g.replannable)
-      items.push({ tone: "bad", icon: <AlertTriangle size={16} />, title: "A goal could not be planned", detail: g.reason || g.text, view: "goals" });
+    if (g.replannable && !(g.phase?.tasks || []).some((t) => t.state === "BLOCKED"))     // a blocked task says it below
+      items.push({ tone: "bad", icon: <AlertTriangle size={16} />, title: "A goal is blocked", detail: g.reason || g.text, view: "goals" });
     for (const t of g.phase?.tasks || [])
       if (t.state === "BLOCKED") items.push({ tone: "bad", icon: <AlertTriangle size={16} />, title: `Task ${t.name} is blocked`, detail: t.reason || "", view: "goals" });
   }

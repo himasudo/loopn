@@ -208,7 +208,7 @@ class GoalRetry(PipelineCase):
         self.store.retry_goal(failed, "owner")
         self.assertEqual([g["id"] for g in self.store.live_goals()], [working])
 
-    def test_a_rejected_plan_can_be_planned_again_and_an_approved_one_cannot(self):
+    def test_a_rejected_plan_is_planned_afresh_and_one_that_ran_from_what_is_left(self):
         rejected = self.store.add_goal(self.project, "rejected")
         phase = self.store.plan_goal(rejected, manifest())
         self.store.decide(self.store.request_approval(phase, "owner"), "owner", grant=False)
@@ -222,8 +222,8 @@ class GoalRetry(PipelineCase):
         phase = self.store.plan_goal(approved, manifest())
         self.store.decide(self.store.request_approval(phase, "owner"), "owner", grant=True)
         self.store.set_goal(approved, "BLOCKED", "task mul: verification failed")
-        with self.assertRaisesRegex(Conflict, "retry its blocked task"):
-            self.store.retry_goal(approved, "owner")
+        self.store.retry_goal(approved, "owner")
+        self.assertEqual((self.goal("approved")["state"], self.goal("approved")["phase_id"]), ("QUEUED", phase))
         with self.assertRaisesRegex(Conflict, "unknown goal"):
             self.store.retry_goal("0" * 32, "owner")
 
@@ -429,7 +429,8 @@ class Commands(CliCase):
         self.query_write("UPDATE goals SET state='BLOCKED', reason='planner did not produce a usable plan' WHERE id='%s'" % goal)
         self.assertRegex(self.loopn("status").stdout, r"goal  BLOCKED\s+%s  a goal" % goal[:8])
         result = self.loopn("goal", "retry", goal[:6])
-        self.assertEqual((result.returncode, result.stdout), (0, "goal %s is queued to be planned again: a goal\n" % goal[:8]))
+        self.assertEqual((result.returncode, result.stdout),
+                         (0, "goal %s is queued to plan what is left of it again: a goal\n" % goal[:8]))
         self.assertIn("not blocked", self.loopn("goal", "retry", goal[:6]).stderr)
         self.assertIn("no goal with that id", self.loopn("goal", "retry", "ffffffff").stderr)
 

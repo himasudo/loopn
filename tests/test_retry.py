@@ -15,7 +15,7 @@ AUTONOMOUS = {"level": "autonomous", "paths": ["src/**"], "max_tasks": 3}
 
 
 class Retried(PipelineCase):
-    autonomy = AUTONOMOUS
+    autonomy = {**AUTONOMOUS, "max_replans": 0}       # the owner takes the task up; Loopn does not plan around it
 
     def retry(self, **options):
         return self.store.retry(self.task()["id"], **options)
