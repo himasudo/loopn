@@ -393,7 +393,8 @@ class RetryFromTheCommandLine(CliCase):
         self.assertEqual(self.loopn("approve", proposed[1], proposed[-1]).stdout.strip(), "GRANTED")
         result = self.loopn("retry", "mul")              # the blocked task's plan was replaced, and the new one is not blocked
         self.assertEqual((result.returncode, result.stdout, result.stderr),
-                         (1, "", "error: task mul cannot go on: its plan is superseded, not approved\n"))
+                         (1, "", "error: task mul cannot go on: its plan is superseded, not approved; a later plan "
+                                 "replaced it, so propose the work again in a new plan\n"))
         self.loopn("run", "--once")                                          # the new plan's task opens its pull request
         self.fake.set_check(self.fake.pulls[2]["head_sha"], "ci", "success")
         self.assertEqual(self.loopn("run", "--once").stdout.strip(), "idle")  # and GitHub refuses that merge too

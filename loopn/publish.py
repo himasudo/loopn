@@ -27,6 +27,21 @@ def branch_name(ctx):
     return "loopn/%s-%s-%d" % (ctx["local_id"], ctx["task_id"][:8], ctx["n"])
 
 
+TITLE_LENGTH = 72
+
+
+def pr_title(ctx):
+    """"<task id>: <first line of the acceptance>", which the planner is asked to make a short title; a longer
+    line is cut at a word and ends in an ellipsis."""
+    line = " ".join(ctx["acceptance"].strip().splitlines()[0].split())
+    if len(line) > TITLE_LENGTH:
+        cut = line[:TITLE_LENGTH - 1]
+        if " " in cut:
+            cut = cut.rsplit(" ", 1)[0]
+        line = cut.rstrip(" ,;:.") + "…"
+    return "%s: %s" % (ctx["local_id"], line)
+
+
 def marker(ctx):
     return "<!-- loopn:task=%s attempt=%d -->" % (ctx["task_id"], ctx["n"])
 
@@ -64,7 +79,7 @@ def publish(store, repo, github, attempt_id, fence):
     shipped = hidden["tests"] if hidden and acceptance_settings(policy)["publish_tests"] else {}
     if shipped:     # the verdict covers this exact tree plus these tests: they ran together on the candidate
         tree = repo.with_files(tree, shipped)
-    title = "%s: %s" % (ctx["local_id"], ctx["acceptance"].strip().splitlines()[0][:72])
+    title = pr_title(ctx)
     author = policy["author"]
     commit = repo.commit(tree, base, title + "\n\n" + ctx["acceptance"].strip() + "\n",
                          name=author["name"], email=author["email"], when=ctx["started"])

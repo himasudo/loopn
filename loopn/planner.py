@@ -46,7 +46,11 @@ Goal:
 
 Constraints:
 - At most {max_tasks} tasks. Task ids: letters, digits, '-' and '_' only.
-- Each task's "acceptance" says exactly what must be true when it is done.
+- Each task's "acceptance" starts with a one-line title of at most 60 characters saying what the task adds
+  or changes (it becomes the pull request's title), then says exactly what must be true when it is done.
+- Keep each task small. Before anyone implements it, a tester writes its acceptance tests and a working
+  reference solution of at most 10 file edits, so a task that would change more than about five files, or
+  several separate parts (a server, a page and a command), is too big: split it.
 - "depends_on" lists the ids of tasks that must be merged first.
 - "scope.paths" lists glob patterns the tasks may change, chosen from: {paths}.
   Never include tests or CI configuration: {protected}.

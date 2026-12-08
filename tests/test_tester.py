@@ -242,6 +242,12 @@ class Checks(unittest.TestCase):
     def test_a_good_answer_passes(self):
         self.check(GOOD)
 
+    def test_a_reference_with_too_many_edits_is_told_how_many_it_had(self):
+        many = [{"path": "src/f%d.py" % n, "old": "", "new": "x = %d\n" % n} for n in range(12)]
+        self.refused({**GOOD, "reference": many}, "1 to 10 edits (yours had 12 edits); replacing a whole file is one edit")
+        self.refused({**GOOD, "reference": []}, "(yours had 0 edits)")
+        self.refused({**GOOD, "reference": None}, "(yours had no list of edits)")
+
     def test_tests_must_be_inside_the_allowed_paths(self):
         self.refused({**GOOD, "tests": {"src/test_x.py": "x\n"}, "canary": {"src/test_x.py": "y\n"}}, "outside")
 

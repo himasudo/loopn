@@ -146,7 +146,9 @@ def check_hidden(hidden, existing, settings):
         raise ValueError("say in words what the tests check")
     reference = hidden.get("reference")
     if not isinstance(reference, list) or not 1 <= len(reference) <= 10:
-        raise ValueError("write a reference solution of 1 to 10 edits")
+        given = "%d edits" % len(reference) if isinstance(reference, list) else "no list of edits"
+        raise ValueError("write a reference solution of 1 to 10 edits (yours had %s); replacing a whole file "
+                         "is one edit" % given)
     for edit in reference:
         if (not isinstance(edit, dict) or set(edit) != {"path", "old", "new"}
                 or not all(isinstance(edit[key], str) for key in edit) or len(edit["new"]) > 200_000):
