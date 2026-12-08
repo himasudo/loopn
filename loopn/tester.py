@@ -22,7 +22,7 @@ class MockTester:
         self.script = script
         self.calls = []
 
-    def write(self, task_id, acceptance, workspace, policy, feedback=None, avoid=None):
+    def write(self, task_id, acceptance, workspace, policy, feedback=None, avoid=None, tried=()):
         self.calls.append((task_id, feedback))
         entry = self.script.get(task_id)
         if entry is None:
@@ -87,27 +87,30 @@ class AgentTester:
         self.adapter, self.timeout = adapter, timeout
         self.name = adapter.name
 
-    def write(self, task_id, acceptance, workspace, policy, feedback=None, avoid=None):
+    def write(self, task_id, acceptance, workspace, policy, feedback=None, avoid=None, tried=()):
         settings = acceptance_settings(policy)
         prompt = TEST_PROMPT.format(
             task=acceptance.strip(), command=" ".join(policy["test_command"]), paths=", ".join(settings["paths"]),
             max_files=settings["max_files"],
-            feedback="\nYour previous answer was refused: %s\nFix that.\n" % feedback if feedback else "")
+            feedback="\nAn earlier answer to this request was refused: %s\nAvoid that.\n" % feedback if feedback else "")
         try:
             value = self.adapter.structured(workspace, prompt, TESTER_SCHEMA, timeout=self.timeout, writable=True)
         except ValueError as exc:
             raise ValueError("tester " + str(exc)) from None
-        return {"tests": _files(value.get("tests")), "canary": _files(value.get("canary")),
+        return {"tests": _files(value.get("tests"), "tests"), "canary": _files(value.get("canary"), "canary"),
                 "behaviors": value.get("behaviors"), "reference": value.get("reference")}
 
 
-def _files(items):
+def _files(items, field):
+    """{path: content} from a list of {"path", "content"}; a ValueError says which entry is wrong and how."""
     if not isinstance(items, list):
-        raise ValueError("files must be a list")
+        raise ValueError('"%s" must be a list of files' % field)
     files = {}
-    for item in items:
-        if not isinstance(item, dict) or not isinstance(item.get("path"), str) or item["path"] in files:
-            raise ValueError("bad or repeated file path")
+    for number, item in enumerate(items, 1):
+        if not isinstance(item, dict) or not isinstance(item.get("path"), str) or not item["path"]:
+            raise ValueError('"%s" entry %d has no file path' % (field, number))
+        if item["path"] in files:
+            raise ValueError('"%s" lists %s twice; give each file once' % (field, item["path"]))
         files[item["path"]] = item.get("content")
     return files
 

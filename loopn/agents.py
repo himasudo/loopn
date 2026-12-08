@@ -284,9 +284,26 @@ class FleetTester:
     def __init__(self, fleet):
         self.fleet = fleet
 
-    def write(self, task_id, acceptance, workspace, policy, feedback=None, avoid=None):
-        names = self.fleet.testers
+    def write(self, task_id, acceptance, workspace, policy, feedback=None, avoid=None, tried=()):
+        """The tests from the first usable tester. Agents in `tried` (whose answers were refused) go after the
+        others, and `avoid` (the task's implementer) after all of them. The answer, or the ValueError for an
+        unusable one, names the agent in `agent`."""
+        names = [name for name in self.fleet.testers if name not in tried]
+        names += [name for name in tried if name in self.fleet.testers]
         if avoid in names and self.fleet.independent_tests:
             names = [name for name in names if name != avoid] + [avoid]
-        return self.fleet.call("write tests", names, lambda adapter: AgentTester(adapter, self.fleet.timeout),
-                               "write", task_id, acceptance, workspace, policy, feedback)
+        used = []
+
+        def build(adapter):
+            used.append(adapter)
+            return AgentTester(adapter, self.fleet.timeout)
+        try:
+            value = self.fleet.call("write tests", names, build, "write", task_id, acceptance, workspace, policy,
+                                    feedback)
+        except ValueError as exc:
+            exc.agent = self._name(used)
+            raise
+        return {**value, "agent": self._name(used)}
+
+    def _name(self, used):
+        return next((name for name, adapter in self.fleet.adapters.items() if used and adapter is used[-1]), None)

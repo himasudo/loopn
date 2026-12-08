@@ -188,6 +188,16 @@ def normalize(line, state=None):
         return []
 
 
+def note(path, text, limit=4000):
+    """Add a note to a live file, such as why Loopn refused what the agent gave. Never raises."""
+    try:
+        log = LiveLog(path)
+    except OSError:
+        return
+    log._put(event(NOTE, text, limit))
+    log.close()
+
+
 class LiveLog:
     """Receives raw output as it arrives and appends the normalized events to a file."""
 
