@@ -275,18 +275,20 @@ class Pipeline:
                 elif phase != "AWAITING_APPROVAL":
                     store.set_goal(goal["id"], "BLOCKED", "plan was %s" % phase.lower())
                     changed = True
-                elif state == "PLANNED":
-                    manifest = next(p for p in store.read("phases") if p["id"] == goal["phase_id"])["manifest"]
-                    reason = check_plan(json.loads(manifest), policy)
+                else:
+                    # Decided on every pass, under the policy as it is now: a plan that waits for the owner goes
+                    # ahead by itself once the policy allows it (the level became autonomous, the limits grew).
+                    reason = check_plan(json.loads(goal["phase_manifest"]), policy)
                     if policy["autonomy"]["level"] != "autonomous":
                         reason = "autonomy level is %s" % policy["autonomy"]["level"]
-                    if reason:
-                        store.set_goal(goal["id"], "NEEDS_OWNER", reason)
-                    else:
+                    if not reason:
                         store.approve(goal["phase_id"], AUTONOMY_PRINCIPAL)
                         crash_point("after_plan_approved")
                         store.set_goal(goal["id"], "RUNNING")
-                    changed = True
+                        changed = True
+                    elif state == "PLANNED" or reason != goal["reason"]:
+                        store.set_goal(goal["id"], "NEEDS_OWNER", reason)      # recorded once per reason
+                        changed = True
             elif state == "RUNNING":
                 finished, reason = store.goal_progress(goal["id"])
                 if finished:
