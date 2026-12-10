@@ -153,6 +153,13 @@ class Dashboard:
         before = {}
         for row in earlier:
             before.setdefault(row["goal_id"], []).append(row["id"])
+        needs = {}
+        for row in _rows(db, """SELECT n.goal_id, d.id, d.text, d.state, n.why, n.source FROM goal_needs n
+                JOIN goals d ON d.id=n.needs WHERE n.removed=0 AND n.goal_id IN %s ORDER BY d.created""",
+                         [g["id"] for g in goals]):
+            needs.setdefault(row["goal_id"], []).append({"id": row["id"], "text": _clip(row["text"], 300),
+                                                        "state": row["state"], "why": _clip(row["why"], 500),
+                                                        "source": row["source"]})
         wanted = ([g["phase_id"] for g in goals if g["phase_id"]] + [row["id"] for row in manual]
                   + [row["id"] for row in earlier])
         phases = {row["id"]: row for row in _rows(db, "SELECT * FROM phases WHERE id IN %s", wanted)}
@@ -217,10 +224,11 @@ class Dashboard:
                   "created": g["created"], "plan_live": "plan-%s.jsonl" % g["id"] in files,
                   "replannable": g["state"] == "BLOCKED", "replans": g["replans"],
                   "phase": phase(phases[g["phase_id"]]) if g["phase_id"] else None,
-                  "earlier": [phase(phases[ident]) for ident in before.get(g["id"], [])]} for g in goals]
+                  "earlier": [phase(phases[ident]) for ident in before.get(g["id"], [])],
+                  "needs": needs.get(g["id"], [])} for g in goals]
         plans += [{"id": None, "text": "Plan %d, proposed by hand" % phases[row["id"]]["revision"], "state": "MANUAL",
                    "reason": "", "created": None, "plan_live": False, "replannable": False, "replans": 0,
-                   "phase": phase(phases[row["id"]]), "earlier": []} for row in manual]
+                   "phase": phase(phases[row["id"]]), "earlier": [], "needs": []} for row in manual]
         project = next((p for p in projects.values() if p["repository"] == self.repository), None)
         policy = json.loads(project["policy"]) if project else {}
         running = bool(controller and now - controller["at"] <= CONTROLLER_FRESH)
@@ -359,6 +367,18 @@ class Dashboard:
             except Conflict as exc:
                 raise HttpError(409, str(exc)) from None
             return {"state": "QUEUED"}
+
+    def goal_needs(self, goal_id, needed, wanted, why):
+        """Make a goal wait for another goal, or stop waiting for it, as `loopn goal after` does."""
+        with self.lock:
+            try:
+                if wanted:
+                    self.store.add_need(goal_id, needed, _principal(), why or "the owner said so")
+                else:
+                    self.store.remove_need(goal_id, needed, _principal())
+            except Conflict as exc:
+                raise HttpError(404 if str(exc) == "unknown goal" else 409, str(exc)) from None
+            return {"needs": [need["id"] for need in self.store.needs(goal_id)]}
 
     def set_paused(self, paused):
         with self.lock:
@@ -652,6 +672,14 @@ class Handler(BaseHTTPRequestHandler):
             if match:
                 self._body()
                 return self._send_json(200, app.retry_goal(match.group(1)))
+            match = re.fullmatch(r"/api/goals/(%s)/needs" % HEX, path)
+            if match:
+                body = self._body()
+                needed, wanted, why = body.get("goal"), body.get("wait", True), body.get("why", "")
+                if (not isinstance(needed, str) or not re.fullmatch(HEX, needed) or not isinstance(wanted, bool)
+                        or not isinstance(why, str) or len(why) > 500):
+                    raise HttpError(400, "goal is the id of the goal to wait for; wait is true or false")
+                return self._send_json(200, app.goal_needs(match.group(1), needed, wanted, why))
             match = re.fullmatch(r"/api/tasks/(%s)/retry" % HEX, path)
             if match:
                 body = self._body()

@@ -434,6 +434,18 @@ class Commands(CliCase):
         self.assertIn("not blocked", self.loopn("goal", "retry", goal[:6]).stderr)
         self.assertIn("no goal with that id", self.loopn("goal", "retry", "ffffffff").stderr)
 
+    def test_make_a_goal_wait_for_another_from_the_command_line(self):
+        self.loopn("project", "add")
+        first = self.loopn("goal", "add", "add the index").stdout.strip()
+        second = self.loopn("goal", "add", "show the index").stdout.strip()
+        result = self.loopn("goal", "after", second[:6], first[:6], "--why", "it reads the index")
+        self.assertEqual(result.stdout, "goal %s now waits for goal %s: add the index\n" % (second[:8], first[:8]))
+        self.assertIn("      after goal %s (queued): it reads the index" % first[:8], self.loopn("status").stdout)
+        self.assertIn("wait for each other", self.loopn("goal", "after", first[:6], second[:6]).stderr)
+        result = self.loopn("goal", "after", second[:6], first[:6], "--remove")
+        self.assertEqual(result.stdout, "goal %s no longer waits for goal %s\n" % (second[:8], first[:8]))
+        self.assertNotIn("after goal", self.loopn("status").stdout)
+
     def test_clear_a_cooldown_from_the_command_line(self):
         self.loopn("project", "add")
         self.assertIn("was not cooling down", self.loopn("agents", "--ready", "mock").stdout)

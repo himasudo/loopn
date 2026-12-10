@@ -353,9 +353,9 @@ A goal whose planner failed, for example on a model the login cannot use, is blo
 
 ## Recovering a goal
 
-A project works on one goal at a time, and a plan belongs to its goal: a goal that is blocked keeps its plan while the next goal in the queue is planned and run, so its blocked task can still be taken up with `loopn retry`.
+A project works on one goal at a time, and a plan belongs to its goal: a goal that is blocked keeps its plan while the next goal in the queue is planned and run, so its blocked task can still be taken up with `loopn retry`. A goal that builds on a blocked goal waits for it instead (see Goals that build on each other).
 
-When a task of a running goal cannot be done, Loopn plans what is left of the goal again by itself, if a new plan may get past what stopped it: the task's work was rejected on every attempt it had (verification, CI, a review, the agent failing, work that did not fit the branch), or no tester wrote acceptance tests Loopn could use. The planner is told what became of each task of the plan (merged, could not be done and why, not done) and is asked to plan only what is left, differently from what failed: smaller tasks, or ones stated more exactly. The new plan replaces the old one, is approved as any plan is (by Loopn when it is inside the limits and the level is `autonomous`, otherwise by the owner), and what was merged stays merged. The dashboard shows the replaced plan's tasks under the goal. `policy.autonomy.max_replans` (2 by default, 0 turns it off) is how many times Loopn does this for one goal; after that the goal is blocked, and its reason says so.
+When a task of a running goal cannot be done, Loopn plans what is left of the goal again by itself, if a new plan may get past what stopped it: the task's work was rejected on every attempt it had (verification, CI, a review, the agent failing, work that did not fit the branch), or no tester wrote acceptance tests Loopn could use. The planner is told what became of each task of the plan (merged, could not be done and why, not done) and is asked to plan only what is left, differently from what failed: smaller tasks, or ones stated more exactly. The new plan replaces the old one, is approved as any plan is (by Loopn when it is inside the limits and the level is `autonomous`, otherwise by the owner), and what was merged stays merged. The dashboard shows the replaced plan's tasks under the goal. `policy.autonomy.max_replans` (2 by default, 0 turns it off) is how many times Loopn does this for one goal; after that the goal is blocked, and its reason says so. A goal that was blocked in this way before (by a Loopn without this, or under a lower limit) is planned again in the same way when the controller next looks, in its turn.
 
 A task blocked for something a new plan cannot change waits for the owner: the owner cancelled it, GitHub refused the merge, someone closed the pull request or pushed to its branch, CI never reported, the policy changed, or Loopn could not get past an error (below). `loopn goal retry` or **Plan again** plans what is left of any blocked goal again, in the same way, and gives Loopn its `max_replans` again; the goal keeps its place in the queue and waits while another goal is in hand.
 
@@ -363,7 +363,22 @@ A task's acceptance tests are asked of each tester in `[tester] agents` in turn 
 
 An error the pipeline does not handle is sorted by where it comes from. One from outside Loopn (the network, GitHub, git, the disk, a busy database) keeps the attempt, which is taken up again after the poll interval, doubled each time in a row up to 15 minutes, for as long as it lasts. Any other error comes from what Loopn was given or from Loopn itself and would come back the same way: the second time in a row a step fails the same way, the attempt ends, the task is blocked with the error as its reason (without spending an attempt), and the owner is told, instead of the step, and any agent it runs, being run again and again.
 
+The dashboard's **Needs attention** lists what the owner can act on: one item for each stuck goal, with what stopped it, how many goals wait for it, and **Plan again** on the item itself. What a finished goal or a replaced plan left blocked is history: it stays under its goal on the Goals page and is not listed. Plans made before plans knew their goal are given their goal from the event that recorded its planning, so they show under it.
+
 `tests/test_recovery.py`.
+
+## Goals that build on each other
+
+When a goal is planned while other goals of the project are not done, the planner is shown them and says in `needs` which of them this goal builds on, and why (it uses something that goal adds). If one of them is not done, Loopn does not keep the plan: the goal waits, its reason says for which goal and why, and it is planned once that goal is done, on the code that has what it added. A need that would make two goals wait for each other is dropped. Goals still run one at a time, oldest first, so this matters when the goal it builds on is blocked, or was added later.
+
+A goal that waits for a stuck goal is not listed under **Needs attention** on its own: the stuck goal's item says how many goals wait for it, and **Plan again** on it is the way on. Each goal on the Goals page shows **Runs after**, the goals it waits for (hovering shows who said so and why); the owner removes one with its ×, or adds one from the list. From the command line:
+
+```bash
+loopn goal after GOAL OTHER --why "it uses the index OTHER adds"
+loopn goal after GOAL OTHER --remove
+```
+
+A need is looked at when the goal is about to be planned: it holds back a queued goal, not one already planned or running. A need the owner removed is not put back by the planner. `loopn status` lists each unfinished goal's needs under it. `tests/test_goal_order.py`.
 
 Limits, stated on purpose: the model preferences are the names the CLIs accepted when this was written. A plan uses only one call per goal, so the expensive tier costs little; the hidden tests and every attempt use the efficient one.
 

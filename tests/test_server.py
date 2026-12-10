@@ -678,6 +678,21 @@ class Controls(ServerCase):
         self.assertEqual(self.post("/api/goals/%s/retry" % held["id"])[0], 200)    # what is left of it is planned again
         self.assertEqual(next(g for g in self.store.read("goals") if g["id"] == held["id"])["phase_id"], task["phase_id"])
 
+    def test_make_a_goal_wait_for_another_from_the_page(self):
+        self.project()
+        first = self.store.add_goal(self.project_id, "add the index")
+        second = self.store.add_goal(self.project_id, "show what the index holds")
+        status, body, _ = self.post("/api/goals/%s/needs" % second, {"goal": first, "why": "it reads the index"})
+        self.assertEqual((status, body), (200, {"needs": [first]}))
+        page = next(g for g in self.state()["goals"] if g["id"] == second)
+        self.assertEqual([(n["id"], n["state"], n["why"], n["source"]) for n in page["needs"]],
+                         [(first, "QUEUED", "it reads the index", "owner")])
+        self.assertEqual(self.post("/api/goals/%s/needs" % first, {"goal": second})[0], 409)    # each other
+        self.assertEqual(self.post("/api/goals/%s/needs" % second, {"goal": "0" * 32})[0], 404)
+        self.assertEqual(self.post("/api/goals/%s/needs" % second, {"goal": first, "wait": "no"})[0], 400)
+        self.assertEqual(self.post("/api/goals/%s/needs" % second, {"goal": first, "wait": False})[1], {"needs": []})
+        self.assertEqual(next(g for g in self.state()["goals"] if g["id"] == second)["needs"], [])
+
     def test_mark_an_account_ready_from_the_page(self):
         self.store.agent_down("claude-work", "quota_exhausted", 1000 + 600, "limit")
         status, body, _ = self.post("/api/agents/claude-plan/ready")

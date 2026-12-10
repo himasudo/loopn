@@ -200,7 +200,7 @@ class Schema(unittest.TestCase):
 
     def test_required_and_enum_survive(self):
         cleaned = strict_schema(MANIFEST_SCHEMA)
-        self.assertEqual(cleaned["required"], ["tasks", "scope", "limits"])
+        self.assertEqual(cleaned["required"], ["tasks", "scope", "limits", "needs"])
         self.assertEqual(cleaned["properties"]["tasks"]["items"]["properties"]["kind"]["enum"], ["code"])
 
 

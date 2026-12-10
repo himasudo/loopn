@@ -70,7 +70,11 @@ export interface Goal {
   replans: number;
   /** The plans the goal had before it was planned again, that ran, oldest first. */
   earlier: Phase[];
+  /** The goals it builds on: it is planned only once each of them is done. */
+  needs: Need[];
 }
+
+export interface Need { id: string; text: string; state: string; why: string; source: "planner" | "owner" }
 
 export interface LoopnEvent { seq: number; at: number; entity: string; id: string; action: string; detail: Record<string, unknown> }
 export interface Run { agent: string; job: string; started: number; ended: number; status: string }
@@ -183,6 +187,8 @@ export const api = {
   retry: (task: string, newAttempt = false, newTests = false) =>
     post<{ how: string; n: number; of: number }>(`/api/tasks/${task}/retry`, { new_attempt: newAttempt, new_tests: newTests }),
   replan: (goal: string) => post<{ state: string }>(`/api/goals/${goal}/retry`),
+  needs: (goal: string, other: string, wait: boolean) =>
+    post<{ needs: string[] }>(`/api/goals/${goal}/needs`, { goal: other, wait }),
   pause: (paused: boolean) => post<{ changed: boolean }>("/api/control", { paused }),
   ready: (agent: string) => post<{ cleared: string[]; agents: string[] }>(`/api/agents/${encodeURIComponent(agent)}/ready`),
   diff: (attempt: string) => call<Diff>(`/api/attempts/${attempt}/diff`),

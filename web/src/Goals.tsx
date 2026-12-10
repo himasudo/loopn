@@ -4,6 +4,7 @@ import { api, type Goal, type State, type Task } from "./api";
 import type { DiffTarget } from "./Diff";
 import { GOAL, TASK, ago, awaitsMerge, plural, progress, safeUrl } from "./format";
 import type { LiveTarget } from "./Live";
+import { liveGoal, stuckTask } from "./Overview";
 import { Badge, Card, ConfirmButton, Empty, Meter, Steps, Vendor, useAction } from "./ui";
 
 type Filter = "all" | "active" | "attention" | "done";
@@ -16,8 +17,8 @@ export function Goals({ state, watch, review, open, setOpen }: {
   const supervised = state.project?.autonomy === "supervised";
   const [filter, setFilter] = useState<Filter>("all");
   const kinds = useMemo(() => new Map(state.agents.map((a) => [a.name, a.kind])), [state.agents]);
-  const needs = (g: Goal) => g.phase?.state === "AWAITING_APPROVAL" || g.state === "BLOCKED"
-    || !!g.phase?.tasks.some((t) => t.state === "BLOCKED" || t.attempts.some((a) => awaitsMerge(a, supervised)));
+  const needs = (g: Goal) => liveGoal(g) && (g.phase?.state === "AWAITING_APPROVAL" || g.state === "BLOCKED"
+    || !!g.phase?.tasks.some((t) => stuckTask(t) || t.attempts.some((a) => awaitsMerge(a, supervised))));
   // Loopn works on the oldest unfinished goal of a project; the others wait their turn in order of age.
   const queue = useMemo(() => state.goals.filter((g) => ACTIVE.has(g.state) && g.id).sort((a, b) => (a.created || 0) - (b.created || 0)),
                         [state.goals]);
@@ -63,7 +64,7 @@ export function Goals({ state, watch, review, open, setOpen }: {
           return next;
         });
         return <GoalCard key={key} goal={g} kinds={kinds} watch={watch} review={review} expanded={expanded} toggle={flip} openTasks={open}
-                         toggleTask={toggle} position={position(g)} supervised={supervised} />;
+                         toggleTask={toggle} position={position(g)} supervised={supervised} goals={state.goals} />;
       })}
     </div>
   );
@@ -100,10 +101,12 @@ function Composer({ disabled }: { disabled: boolean }) {
   );
 }
 
-function GoalCard({ goal, kinds, watch, review, expanded, toggle, openTasks, toggleTask, position, supervised }: {
+function GoalCard({ goal, kinds, watch, review, expanded, toggle, openTasks, toggleTask, position, supervised, goals }: {
   goal: Goal; kinds: Map<string, string>; watch: (t: LiveTarget) => void; review: (t: DiffTarget) => void; expanded: boolean;
   toggle: () => void; openTasks: Set<string>; toggleTask: (key: string) => void; position: number; supervised: boolean;
+  goals: Goal[];
 }) {
+  const waiting = (goal.needs || []).filter((n) => n.state !== "DONE");
   const [label, tone] = GOAL[goal.state] || [goal.state, "neutral"];
   const tasks = goal.phase?.tasks || [];
   const done = tasks.filter((t) => t.state === "COMPLETED").length;
@@ -119,6 +122,11 @@ function GoalCard({ goal, kinds, watch, review, expanded, toggle, openTasks, tog
             {goal.state === "QUEUED" && position > 0 && <span>{position === 1 ? "next up" : `#${position + 1} in line`}</span>}
             {goal.created && <span>added {ago(goal.created)}</span>}
             {goal.phase && <span>plan v{goal.phase.revision}</span>}
+            {goal.state !== "DONE" && waiting.length > 0 && (
+              <span className="ellipsis" style={{ maxWidth: 360 }}>
+                waits for {waiting.map((n) => `“${n.text.slice(0, 40)}”${n.state === "BLOCKED" ? " (stuck)" : ""}`).join(", ")}
+              </span>
+            )}
             {goal.reason && goal.state !== "RUNNING" && <span className="ellipsis" style={{ maxWidth: 420 }}>{goal.reason}</span>}
           </div>
         </div>
@@ -137,6 +145,7 @@ function GoalCard({ goal, kinds, watch, review, expanded, toggle, openTasks, tog
       {expanded && (
         <div className="goal-body">
           {goal.state === "BLOCKED" && (goal.reason || goal.replannable) && <Blocked goal={goal} />}
+          {goal.id && goal.state !== "DONE" && <RunsAfter goal={goal} goals={goals} />}
           {goal.phase?.state === "AWAITING_APPROVAL" && goal.phase.planned && <PlanReview goal={goal} />}
           {tasks.length > 0 && (
             <div>
@@ -181,6 +190,41 @@ function Blocked({ goal }: { goal: Goal }) {
           </button>
         )}
       </div>
+    </div>
+  );
+}
+
+/** The goals this one builds on: it is planned only once each is done. The planner adds them; the owner can too. */
+function RunsAfter({ goal, goals }: { goal: Goal; goals: Goal[] }) {
+  const [busy, run] = useAction();
+  const needs = goal.needs || [];
+  const choices = goals.filter((o) => o.id && o.id !== goal.id && o.state !== "DONE" && o.state !== "MANUAL"
+                                      && !needs.some((n) => n.id === o.id));
+  if (!needs.length && !choices.length) return null;
+  return (
+    <div className="row wrap small" style={{ padding: "10px 16px 0", gap: 8 }}>
+      <span className="faint">Runs after</span>
+      {needs.length === 0 && <span className="faint">no other goal</span>}
+      {needs.map((n) => (
+        <span key={n.id} className="row" style={{ gap: 4 }} title={`${n.source === "planner" ? "The planner said" : "You said"}: ${n.why}`}>
+          <Badge tone={n.state === "DONE" ? "ok" : n.state === "BLOCKED" ? "bad" : "neutral"}>
+            {n.text.slice(0, 50)}{n.state === "DONE" ? " · done" : n.state === "BLOCKED" ? " · stuck" : ""}
+          </Badge>
+          <button className="btn sm ghost" disabled={busy} title="Do not wait for this goal"
+                  onClick={() => run(() => api.needs(goal.id!, n.id, false), "The goal no longer waits for it")}>
+            <X size={12} />
+          </button>
+        </span>
+      ))}
+      {choices.length > 0 && (
+        <select value="" disabled={busy} onChange={(e) => {
+          const other = e.target.value;
+          if (other) run(() => api.needs(goal.id!, other, true), "The goal waits for it now");
+        }}>
+          <option value="">Add a goal it builds on…</option>
+          {choices.map((o) => <option key={o.id!} value={o.id!}>{o.text.slice(0, 70)}</option>)}
+        </select>
+      )}
     </div>
   );
 }
