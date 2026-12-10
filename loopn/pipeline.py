@@ -29,22 +29,34 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
+import subprocess
 import threading
 
 from . import ci, live, review
 from .adapters.base import ADAPTER_UNAVAILABLE, OK
 from .agents import AgentsUnavailable, Fleet
 from .github import GitHubError, RateLimited, TokenRefused
-from .gitio import Repo, UnsafeWorkspace
-from .planner import check_plan
+from .gitio import GitError, Repo, UnsafeWorkspace
+from .planner import check_plan, history_text
 from .publish import crash_point, publish
-from .store import (AUTONOMY_PRINCIPAL, CONFLICT, PR_CLOSED, PR_MOVED, RATE_LIMIT_NOTE, Cancelled, Conflict,
-                    InvalidManifest, StaleFence, acceptance_settings, ci_timeout_seconds, review_settings)
+from .store import (AUTONOMY_PRINCIPAL, CONFLICT, PR_CLOSED, PR_MOVED, RATE_LIMIT_NOTE, TESTS_UNUSABLE, Cancelled,
+                    Conflict, InvalidManifest, StaleFence, acceptance_settings, autonomy_settings, ci_timeout_seconds,
+                    review_settings)
 from .tester import check_hidden
 from .verify import check_tests, command_hash, verify
 
 IDLE, PROGRESS, WAITING = "idle", "progress", "waiting"
 MAX_PARALLEL = 8
+MAX_TESTERS = 4     # answers asked for a task's acceptance tests before it is given up
+
+# Errors from outside Loopn, which may go away by themselves: the network, GitHub, git, the disk, the database being
+# busy. An attempt that meets one is kept and taken up again later, sooner the first times. Any other error comes
+# from what Loopn was given or from Loopn itself, and the same step meets it again every time: it ends the attempt
+# the second time in a row (once may be a race), and the owner is told, instead of the step being run for ever.
+TRANSIENT = (OSError, GitError, GitHubError, sqlite3.OperationalError, subprocess.SubprocessError)
+STUCK_AFTER = 2
+LONGEST_WAIT = 900  # seconds between tries of an attempt held up by an error from outside
 
 # Every place the tests can kill the controller. tests/test_crash_matrix.py kills at each one.
 KILL_POINTS = (
@@ -66,6 +78,7 @@ class Pipeline:
         self.parallel = parallel
         self._driving, self._guard = set(), threading.Lock()   # attempts a thread of this process is working on
         self._goals_lock = threading.Lock()                    # goals are planned one at a time
+        self._errors = {}                                      # attempt id -> (what failed, times in a row)
         self.failure = None                                    # what stopped a worker thread, for the caller
         self.adapters, self.github, self.runner = adapters, github, runner
         self.planner, self.tester = planner, tester
@@ -123,7 +136,9 @@ class Pipeline:
     def _attempt(self, attempt_id, fence):
         crash_point("after_claim")
         try:
-            return self._drive(attempt_id, fence)
+            done = self._drive(attempt_id, fence)
+            self._errors.pop(attempt_id, None)
+            return done
         except Cancelled:
             self.store.fail(attempt_id, fence, "cancelled by owner")
             self._cleanup(attempt_id)
@@ -142,13 +157,34 @@ class Pipeline:
             except Conflict:
                 pass
             return WAITING
-        except Exception:
-            # Unexpected or transient (network, git). Keep the attempt; retry later.
+        except Exception as exc:
+            return self._error(attempt_id, fence, exc)
+
+    def _error(self, attempt_id, fence, exc):
+        """An attempt met an error nothing above handles. Keep it and take it up again later, or, when the same step
+        failed the same way the time before and the error is not one from outside (see TRANSIENT), end it."""
+        stage = (self.store.db.execute("SELECT stage FROM attempts WHERE id=?", (attempt_id,)).fetchone()
+                 or {"stage": "?"})["stage"]
+        what = (stage, type(exc).__name__, str(exc))
+        seen, times = self._errors.get(attempt_id, (None, 0))
+        times = times + 1 if seen == what else 1
+        self._errors[attempt_id] = (what, times)
+        if not isinstance(exc, TRANSIENT) and times >= STUCK_AFTER:
+            self._errors.pop(attempt_id, None)
             try:
-                self.store.release(attempt_id, fence, retry_in=self.poll)
-            except Conflict:
+                self.store.fail(attempt_id, fence, "Loopn could not get past an error at %s, %d times in a row: %s: %s"
+                                % (stage, times, type(exc).__name__, " ".join(str(exc).split())[:500]),
+                                consume=False, retry=False)
+            except (Conflict, StaleFence):
                 pass
-            raise
+            self._cleanup(attempt_id)
+            return PROGRESS
+        try:
+            wait = min(self.poll * 2 ** (times - 1), LONGEST_WAIT) if isinstance(exc, TRANSIENT) else self.poll
+            self.store.release(attempt_id, fence, retry_in=wait)
+        except Conflict:
+            pass
+        raise exc
 
     def working(self):
         """True while some thread is partway through an attempt or a plan."""
@@ -291,6 +327,17 @@ class Pipeline:
                         changed = True
             elif state == "RUNNING":
                 finished, reason = store.goal_progress(goal["id"])
+                if finished == "BLOCKED":
+                    # A task could not be done. When a new plan may get past that, plan what is left again, up to the
+                    # policy's limit; the new plan is approved as any plan is. Otherwise the owner is needed.
+                    why, limit = store.replannable(goal["id"]), autonomy_settings(policy)["max_replans"]
+                    if why and store.replan_goal(goal["id"], why, limit):
+                        changed = True
+                        continue
+                    if why and goal["replans"]:
+                        times = {1: "once", 2: "twice"}.get(goal["replans"], "%d times" % goal["replans"])
+                        reason += (" (Loopn already planned what was left again %s, as many times as the policy "
+                                   "allows)" % times)
                 if finished:
                     store.set_goal(goal["id"], finished, reason)
                     changed = True
@@ -303,11 +350,14 @@ class Pipeline:
         work = self.home / "plan" / goal["id"]
         shutil.rmtree(work, ignore_errors=True)
         work.parent.mkdir(parents=True, exist_ok=True)
+        # A goal planned again is planned from what is left of it: the planner is told what became of its tasks.
+        history = history_text(store.goal_history(goal["id"])) if goal["phase_id"] else ""
         try:
             repo.export(repo.fetch(policy["remote"], policy["base"]), work)
             try:
                 with live.tee(self.live_file("plan", goal["id"]), "planner"):
-                    manifest = self.planner.plan(goal["text"], work, policy=policy)
+                    manifest = (self.planner.plan(goal["text"], work, policy=policy, history=history) if history
+                                else self.planner.plan(goal["text"], work, policy=policy))
                 crash_point("after_plan")
                 store.plan_goal(goal["id"], manifest)
             except AgentsUnavailable:
@@ -337,7 +387,10 @@ class Pipeline:
         try:
             existing = set(repo.entries(base))
             refused, refusals, tried = None, [], []
-            for turn in ("first", "second"):    # one retry, told why the first answer was refused
+            # One answer from each tester, at least two: each try after the first is told why the one before it was
+            # refused, and goes to a tester that has not answered yet when there is one.
+            tries = min(max(2, getattr(self.tester, "tries", 2)), MAX_TESTERS)
+            for turn in ("first", "second", "third", "fourth")[:tries]:
                 shutil.rmtree(work, ignore_errors=True)
                 repo.export(base, work)         # a clean copy: nothing the first try wrote is left for the second
                 agent = None
@@ -362,7 +415,7 @@ class Pipeline:
                 summary = refused.split("\n", 1)[0]
                 refusals.append("%s answer%s: %s" % (turn, " (%s)" % agent if agent else "", summary))
             else:
-                return "could not write usable acceptance tests: " + "; ".join(refusals)
+                return TESTS_UNUSABLE + ": " + "; ".join(refusals)
             store.set_hidden(ctx["task_id"], hidden["tests"], hidden["canary"], hidden["behaviors"])
             crash_point("after_tests_written")
         finally:

@@ -495,7 +495,7 @@ def cmd_goal_retry(store, config, args):
         text = store.retry_goal(found[0]["id"], _user())
     except Conflict as exc:
         raise SystemExit("error: %s" % exc) from None
-    print("goal %s is queued to be planned again: %s" % (found[0]["id"][:8], _line(text, 60)))
+    print("goal %s is queued to plan what is left of it again: %s" % (found[0]["id"][:8], _line(text, 60)))
 
 
 def _cooldown(store, info):
@@ -1037,7 +1037,7 @@ def main(argv=None):
     goal_add = goal.add_parser("add")
     goal_add.add_argument("text")
     goal_add.set_defaults(func=cmd_goal_add)
-    goal_retry = goal.add_parser("retry", help="plan a blocked goal again (its planner failed or its plan was rejected)")
+    goal_retry = goal.add_parser("retry", help="plan what is left of a blocked goal again; what was merged stays")
     goal_retry.add_argument("goal", nargs="?", help="the goal's id or the start of it (default: the newest blocked goal)")
     goal_retry.set_defaults(func=cmd_goal_retry)
     propose = sub.add_parser("propose", help="propose a phase manifest (JSON) for approval")

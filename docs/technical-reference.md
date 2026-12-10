@@ -172,13 +172,14 @@ level = "autonomous"
 paths = ["src/**"]     # a plan may only ask to change these
 max_tasks = 10         # tasks in one plan
 max_attempts = 3       # attempts per task
+max_replans = 2        # times Loopn plans what is left of a goal again by itself (0 to 5)
 merge_method = "squash"
 ```
 
 Loopn stops and waits for the owner when:
 
 - a plan asks for paths, a task count or an attempt count outside the limits;
-- a task has used all its attempts;
+- a task has used all its attempts, and Loopn has planned what was left of its goal again as many times as `max_replans` allows (see Recovering a goal);
 - a required check has not reported two hours after the push (`ci_timeout_minutes` changes the limit; see How one task runs);
 - GitHub refuses the merge (the task's reason is GitHub's own message, such as a review or a check that branch protection requires), the pull request was closed by someone else, or its head is no longer the commit Loopn verified.
 
@@ -214,7 +215,7 @@ agents = ["claude"]
 | Check | Why |
 | --- | --- |
 | Written before the task's first attempt, once per task | The tester sees only the repository and the task text, never an implementation. |
-| Checked before any implementer runs | The tests must fail on the unmodified repository, pass once the tester's own reference solution (exact edits it also writes, used only for this check) is applied, and the canary must fail against that same solution. Tests that fail only because they are broken, or a canary that would reject a correct change, are sent back once with the reason; then the task is blocked and no attempt is spent. The second try starts from a clean copy of the repository and goes to another tester when one is listed and usable, the implementer still last; the blocked task's reason gives each answer's agent and why it was refused. When the tests fail against the tester's own reference solution, the end of the test output goes to the retry and to the tests' live view, never into the reason, which a later implementer may be shown. |
+| Checked before any implementer runs | The tests must fail on the unmodified repository, pass once the tester's own reference solution (exact edits it also writes, used only for this check) is applied, and the canary must fail against that same solution. Tests that fail only because they are broken, or a canary that would reject a correct change, are sent back with the reason, once to each listed tester (at least once, at most three times); then the task is blocked, no attempt is spent, and what is left of the goal may be planned again (see Recovering a goal). Each try starts from a clean copy of the repository and goes to a tester that has not answered yet when one is listed and usable, the implementer still last; the blocked task's reason gives each answer's agent and why it was refused. When the tests fail against the tester's own reference solution, the end of the test output goes to the retry and to the tests' live view, never into the reason, which a later implementer may be shown. |
 | Kept by Loopn, never in the agent's workspace | The agent cannot read them or aim at them. Once the change is accepted they are added to its pull request, so the repository keeps them as regression tests (`publish_tests = false` leaves them out). The canary is never published. |
 | Must pass on the candidate, and fail on the base commit again at verification | The result does what the task says. |
 | Canary: the same file with one expected value changed must fail on the candidate | A candidate that exits 0, patches the assertions or copies the expected value out of the test source passes the real tests and the canary alike, so the canary passing rejects it. |
@@ -348,7 +349,21 @@ While `loopn up` or `loopn run --watch` runs, each login is read when the contro
 
 A reading is what the CLI says. A reset time more than 31 days away is not believed, and an account with no reading falls back to the counts above and the fixed cooldown. `tests/test_limits.py`.
 
-A goal whose planner failed, for example on a model the login cannot use, is blocked with the CLI's message. Fix the cause, then plan it again with `loopn goal retry [ID]` or the dashboard's **Plan again**; it goes to the end of the queue, behind the goal being worked on. The same works for a goal whose plan was rejected. A goal blocked by one of its tasks stops where it is, and the next goal in the queue is planned; that plan replaces the blocked goal's, so the blocked task can no longer be retried, and retrying it says so and names `loopn goal retry`, which plans what is left of the goal again. The planner is asked to keep each task small enough for a tester to write a reference solution of at most 10 edits.
+A goal whose planner failed, for example on a model the login cannot use, is blocked with the CLI's message. Fix the cause, then plan it again with `loopn goal retry [ID]` or the dashboard's **Plan again**. The same works for a goal whose plan was rejected, and for a goal blocked by one of its tasks (see Recovering a goal). The planner is asked to keep each task small enough for a tester to write a reference solution of at most 10 edits.
+
+## Recovering a goal
+
+A project works on one goal at a time, and a plan belongs to its goal: a goal that is blocked keeps its plan while the next goal in the queue is planned and run, so its blocked task can still be taken up with `loopn retry`.
+
+When a task of a running goal cannot be done, Loopn plans what is left of the goal again by itself, if a new plan may get past what stopped it: the task's work was rejected on every attempt it had (verification, CI, a review, the agent failing, work that did not fit the branch), or no tester wrote acceptance tests Loopn could use. The planner is told what became of each task of the plan (merged, could not be done and why, not done) and is asked to plan only what is left, differently from what failed: smaller tasks, or ones stated more exactly. The new plan replaces the old one, is approved as any plan is (by Loopn when it is inside the limits and the level is `autonomous`, otherwise by the owner), and what was merged stays merged. The dashboard shows the replaced plan's tasks under the goal. `policy.autonomy.max_replans` (2 by default, 0 turns it off) is how many times Loopn does this for one goal; after that the goal is blocked, and its reason says so.
+
+A task blocked for something a new plan cannot change waits for the owner: the owner cancelled it, GitHub refused the merge, someone closed the pull request or pushed to its branch, CI never reported, the policy changed, or Loopn could not get past an error (below). `loopn goal retry` or **Plan again** plans what is left of any blocked goal again, in the same way, and gives Loopn its `max_replans` again; the goal keeps its place in the queue and waits while another goal is in hand.
+
+A task's acceptance tests are asked of each tester in `[tester] agents` in turn (at least two answers, at most four), each told why the answer before it was refused, before the task is given up. An answer is checked against everything the store needs to keep it, so a detail such as a sentence in `behaviors` longer than 300 characters is a refusal the next tester is told about.
+
+An error the pipeline does not handle is sorted by where it comes from. One from outside Loopn (the network, GitHub, git, the disk, a busy database) keeps the attempt, which is taken up again after the poll interval, doubled each time in a row up to 15 minutes, for as long as it lasts. Any other error comes from what Loopn was given or from Loopn itself and would come back the same way: the second time in a row a step fails the same way, the attempt ends, the task is blocked with the error as its reason (without spending an attempt), and the owner is told, instead of the step, and any agent it runs, being run again and again.
+
+`tests/test_recovery.py`.
 
 Limits, stated on purpose: the model preferences are the names the CLIs accepted when this was written. A plan uses only one call per goal, so the expensive tier costs little; the hidden tests and every attempt use the efficient one.
 

@@ -5,7 +5,7 @@ import unittest
 from loopn.github import GitHubError
 from loopn.pipeline import IDLE, WAITING
 from loopn.planner import check_plan
-from loopn.store import Conflict, validate_policy
+from loopn.store import validate_policy
 
 from support import BROKEN, MUL, PipelineCase, manifest
 
@@ -167,7 +167,7 @@ class Levels(PipelineCase):
 
 
 class Repair(PipelineCase):
-    autonomy = {"level": "autonomous"}
+    autonomy = {"level": "autonomous", "max_replans": 0}     # a task's own attempts; planning again: test_recovery
     plans = {"one task": manifest(max_attempts=2)}
 
     def test_failed_verification_is_fed_to_the_next_attempt(self):
@@ -203,27 +203,6 @@ class Repair(PipelineCase):
         self.assertEqual(self.goal()["state"], "BLOCKED")
         self.assertIn("task mul", self.goal()["reason"])
         self.assertEqual((self.fake.created(), self.fake.merges), (0, 0))
-
-
-class ABlockedGoalBehindAnother(PipelineCase):
-    autonomy = {"level": "autonomous"}
-    plans = {"one task": manifest(), "the next goal": manifest([("other", [])])}
-
-    def test_its_task_says_how_to_plan_what_is_left_once_a_later_plan_replaced_it(self):
-        self.store.add_goal(self.project, "one task")
-        self.store.add_goal(self.project, "the next goal")
-        pipeline = self.pipeline({"mul": [{"files": {"src/calc.py": BROKEN}}],
-                                  "other": [{"files": {"src/other.py": "X = 1\n"}}]})
-        self.run_with_ci(pipeline)
-        blocked = self.goal("one task")
-        self.assertEqual((blocked["state"], self.goal("the next goal")["state"]), ("BLOCKED", "DONE"))
-        with self.assertRaises(Conflict) as caught:
-            self.store.retry(self.task("mul")["id"])
-        self.assertEqual(str(caught.exception),
-                         "task mul cannot go on: its plan is superseded, not approved; a later plan replaced it, so "
-                         "plan what is left of its goal again: `loopn goal retry %s`, or Plan again on the dashboard"
-                         % blocked["id"][:8])
-        self.assertEqual(self.store.retry_goal(blocked["id"], "owner"), "one task")    # and that way is open
 
 
 class MergeSafety(PipelineCase):

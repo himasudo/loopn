@@ -66,6 +66,10 @@ export interface Phase {
 export interface Goal {
   id: string | null; text: string; state: string; reason: string | null; created: number | null;
   plan_live: boolean; replannable: boolean; phase: Phase | null;
+  /** How many times Loopn planned what was left of the goal by itself. */
+  replans: number;
+  /** The plans the goal had before it was planned again, that ran, oldest first. */
+  earlier: Phase[];
 }
 
 export interface LoopnEvent { seq: number; at: number; entity: string; id: string; action: string; detail: Record<string, unknown> }

@@ -9,7 +9,7 @@ from __future__ import annotations
 from fnmatch import fnmatchcase
 import json
 
-from .store import acceptance_settings, check_relative_path
+from .store import BEHAVIOR_LENGTH, acceptance_settings, check_keepable, check_relative_path
 from .verify import SECRET_PATTERNS
 
 
@@ -74,8 +74,8 @@ Rules:
   replaces the whole file, or creates it, with "new". Loopn uses it only to check that your tests and your
   canary behave as described; nobody implements from it. Do not touch the test paths.
 - You may run commands in this copy to check your work. Everything you change here is thrown away.
-- "behaviors": one short sentence for each thing you check, in words only. Do not write any concrete value
-  from your tests in it.
+- "behaviors": one short sentence for each thing you check, in words only, of at most {behavior_length}
+  characters. Do not write any concrete value from your tests in it.
 - Answer with the JSON only.
 {feedback}"""
 
@@ -91,7 +91,7 @@ class AgentTester:
         settings = acceptance_settings(policy)
         prompt = TEST_PROMPT.format(
             task=acceptance.strip(), command=" ".join(policy["test_command"]), paths=", ".join(settings["paths"]),
-            max_files=settings["max_files"],
+            max_files=settings["max_files"], behavior_length=BEHAVIOR_LENGTH,
             feedback="\nAn earlier answer to this request was refused: %s\nAvoid that.\n" % feedback if feedback else "")
         try:
             value = self.adapter.structured(workspace, prompt, TESTER_SCHEMA, timeout=self.timeout, writable=True)
@@ -144,6 +144,7 @@ def check_hidden(hidden, existing, settings):
     behaviors = hidden.get("behaviors")
     if not isinstance(behaviors, list) or not behaviors:
         raise ValueError("say in words what the tests check")
+    check_keepable(tests, canary, behaviors)      # what is accepted here has to be kept as it is
     reference = hidden.get("reference")
     if not isinstance(reference, list) or not 1 <= len(reference) <= 10:
         given = "%d edits" % len(reference) if isinstance(reference, list) else "no list of edits"

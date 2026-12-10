@@ -245,7 +245,7 @@ class WritingTests(FleetCase):
         self.assertEqual(self.store.hidden(self.task()["id"])["behaviors"], ["multiplies two integers"])
         self.assertEqual(self.attempt()["adapter"], "first")
 
-    def test_two_refused_answers_say_whose_they_were_and_why(self):
+    def test_each_refused_answer_says_whose_it_was_and_why(self):
         self.approve()
         twice = tests_answer()
         twice["tests"] = twice["tests"] * 2
@@ -256,7 +256,8 @@ class WritingTests(FleetCase):
                          "could not write usable acceptance tests: "
                          "first answer (second): ValueError: need tests and exactly one canary file; "
                          "second answer (third): ValueError: \"tests\" lists tests/test_acceptance_mul.py twice; "
-                         "give each file once")
+                         "give each file once; "
+                         "third answer (second): ValueError: need tests and exactly one canary file")   # one per tester
         self.assertEqual(first.calls, [])
         self.assertIsNone(self.store.hidden(self.task()["id"]))
 

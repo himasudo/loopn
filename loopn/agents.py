@@ -273,9 +273,9 @@ class FleetPlanner:
     def wait(self):
         return self.fleet.wait(self.fleet.planners)
 
-    def plan(self, goal, workspace, policy=None):
+    def plan(self, goal, workspace, policy=None, history=None):
         return self.fleet.call("plan", self.fleet.planners, lambda adapter: AgentPlanner(adapter, self.fleet.timeout),
-                               "plan", goal, workspace, policy=policy)
+                               "plan", goal, workspace, policy=policy, history=history)
 
 
 class FleetTester:
@@ -283,6 +283,12 @@ class FleetTester:
 
     def __init__(self, fleet):
         self.fleet = fleet
+
+    @property
+    def tries(self):
+        """How many answers a task's tests are asked for before the task is given up: one from each tester, and
+        at least two, so even a single tester is told once why its answer was refused."""
+        return max(2, len(self.fleet.testers))
 
     def write(self, task_id, acceptance, workspace, policy, feedback=None, avoid=None, tried=()):
         """The tests from the first usable tester. Agents in `tried` (whose answers were refused) go after the

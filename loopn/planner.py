@@ -15,12 +15,17 @@ class MockPlanner:
     def __init__(self, plans):
         self.plans = plans
         self.calls = []
+        self.histories = []     # what each call was told of the goal's earlier plan; None when there was none
 
-    def plan(self, goal, workspace, policy=None):
+    def plan(self, goal, workspace, policy=None, history=None):
         self.calls.append(goal)
+        self.histories.append(history)
         if goal not in self.plans:
             raise ValueError("no plan scripted for this goal")
-        return self.plans[goal]
+        plan = self.plans[goal]
+        if isinstance(plan, list):         # one plan per call for this goal; the last repeats
+            plan = plan[min(self.calls.count(goal), len(plan)) - 1]
+        return plan
 
 
 MANIFEST_SCHEMA = {
@@ -56,7 +61,40 @@ Constraints:
   Never include tests or CI configuration: {protected}.
 - "limits": max_attempts at most {max_attempts}; runtime_seconds between 60 and 3600.
 - Do not change any file. Answer with the plan only.
+{history}"""
+
+HISTORY = """
+This goal was planned before, and that plan did not finish. What became of its tasks:
+{tasks}
+The merged work is already in the repository: plan only what is left of the goal, and do not plan merged work
+again. A task that could not be done needs a different plan, not the same one: split it into smaller tasks, or
+say more exactly what must be true when it is done, as the reason it could not be done suggests.
 """
+
+
+def _clip(text, limit):
+    text = " ".join((text or "").split())
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def history_text(tasks):
+    """What the planner is told of a goal's earlier plan: each task, what became of it, and why one could not be
+    done (see Store.goal_history). Empty when there was no earlier plan."""
+    if not tasks:
+        return ""
+    lines = []
+    for task in tasks:
+        title = _clip(task["acceptance"].strip().split("\n", 1)[0], 120)
+        if task["state"] == "COMPLETED":
+            became = "merged"
+        elif task["state"] == "CANCELLED":
+            became = "cancelled by the owner"
+        elif task["state"] == "BLOCKED" and task["reason"] != "phase superseded":
+            became = "could not be done: " + _clip((task["reason"] or "no reason was recorded").split("\n", 1)[0], 500)
+        else:
+            became = "not done"
+        lines.append("- %s (%s): %s" % (task["id"], became, title))
+    return HISTORY.format(tasks="\n".join(lines))
 
 
 class AgentPlanner:
@@ -66,10 +104,11 @@ class AgentPlanner:
         self.adapter, self.timeout = adapter, timeout
         self.name = adapter.name
 
-    def plan(self, goal, workspace, policy=None):
+    def plan(self, goal, workspace, policy=None, history=None):
         limits = policy["autonomy"]
         prompt = PLAN_PROMPT.format(goal=goal, max_tasks=limits["max_tasks"], paths=", ".join(limits["paths"]),
-                                    protected=", ".join(policy["protected"]), max_attempts=limits["max_attempts"])
+                                    protected=", ".join(policy["protected"]), max_attempts=limits["max_attempts"],
+                                    history=history or "")
         try:
             return self.adapter.structured(workspace, prompt, MANIFEST_SCHEMA, timeout=self.timeout, writable=False)
         except ValueError as exc:
