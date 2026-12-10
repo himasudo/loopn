@@ -1,9 +1,9 @@
 import { useMemo } from "react";
 import {
   AlertTriangle, Brain, CheckCircle2, CircleDot, FlaskConical, Gauge, GitMerge, GitPullRequest, Hammer, Inbox, Layers, PauseCircle,
-  PowerOff, RefreshCw, ShieldAlert, Target, Trash2,
+  PowerOff, RefreshCw, RotateCcw, ShieldAlert, Target, Trash2,
 } from "lucide-react";
-import { api, type Account, type Agent, type Run, type State } from "./api";
+import { api, type Account, type Agent, type Goal, type Run, type State } from "./api";
 import { describe, names } from "./events";
 import {
   HEALTH, ROLE, ago, awaitsMerge, clock, duration, fullness, kindLabel, planLabel, plural, progress, resetsAt, until, type Tone,
@@ -67,14 +67,24 @@ function Kpi({ icon, label, value, of, sub }: { icon: React.ReactNode; label: st
 
 // ---- what needs the owner -------------------------------------------------------------------------------
 
+/** A task that stops its goal, as opposed to one of a plan that was replaced, which is only history. */
+export const stuckTask = (t: { state: string; reason: string | null }) => t.state === "BLOCKED" && t.reason !== "phase superseded";
+
+/** Whether anything of the goal can still need the owner: not done, and not a plan proposed by hand that was replaced. */
+export const liveGoal = (g: Goal) =>
+  g.state !== "DONE" && !(g.state === "MANUAL" && !["APPROVED", "PAUSED", "AWAITING_APPROVAL"].includes(g.phase?.state || ""));
+
+type Item = { tone: Tone; icon: React.ReactNode; title: string; detail: string; view: View; replan?: string };
+
 export function attention(state: State) {
-  const items: { tone: Tone; icon: React.ReactNode; title: string; detail: string; view: View }[] = [];
+  const items: Item[] = [];
   if (state.controller.paused)
     items.push({ tone: "warn", icon: <PauseCircle size={16} />, title: "Loopn is paused", detail: `by ${state.controller.paused.by}; nothing new starts until you resume`, view: "overview" });
   else if (!state.controller.running)
     items.push({ tone: "warn", icon: <PowerOff size={16} />, title: "The controller is not running", detail: "start it with `loopn up` (or `loopn run --watch`)", view: "overview" });
   const supervised = state.project?.autonomy === "supervised";
   for (const g of state.goals) {
+    if (!liveGoal(g)) continue;                  // what a done goal or a replaced plan left blocked is history
     if (g.phase?.state === "AWAITING_APPROVAL")
       items.push({ tone: "info", icon: <Inbox size={16} />, title: "A plan is waiting for your approval", detail: g.text, view: "goals" });
     for (const t of g.phase?.tasks || [])
@@ -82,10 +92,16 @@ export function attention(state: State) {
         if (awaitsMerge(a, supervised))
           items.push({ tone: "info", icon: <GitMerge size={16} />, title: `Pull request #${a.pr} is ready to merge`,
                        detail: `${t.name} passed its checks; look at the change and let it merge`, view: "goals" });
-    if (g.replannable && !(g.phase?.tasks || []).some((t) => t.state === "BLOCKED"))     // a blocked task says it below
-      items.push({ tone: "bad", icon: <AlertTriangle size={16} />, title: "A goal is blocked", detail: g.reason || g.text, view: "goals" });
+    if (g.state === "BLOCKED") {
+      // One item for the goal, with what stopped it and what it holds up; its tasks are not listed one by one.
+      const held = state.goals.filter((o) => liveGoal(o) && o.needs?.some((n) => n.id === g.id)).length;
+      items.push({ tone: "bad", icon: <AlertTriangle size={16} />, title: `Goal stuck: ${clip(g.text, 80)}`,
+                   detail: (g.reason || "blocked") + (held ? ` · ${held === 1 ? "1 goal waits" : `${held} goals wait`} for it` : ""),
+                   view: "goals", replan: g.replannable && g.id ? g.id : undefined });
+      continue;
+    }
     for (const t of g.phase?.tasks || [])
-      if (t.state === "BLOCKED") items.push({ tone: "bad", icon: <AlertTriangle size={16} />, title: `Task ${t.name} is blocked`, detail: t.reason || "", view: "goals" });
+      if (stuckTask(t)) items.push({ tone: "bad", icon: <AlertTriangle size={16} />, title: `Task ${t.name} is blocked`, detail: t.reason || "", view: "goals" });
   }
   for (const a of state.accounts) {
     if (a.status !== "ready") {
@@ -113,12 +129,25 @@ function Attention({ state, go }: { state: State; go: (v: View) => void }) {
             <div style={{ fontWeight: 550 }}>{item.title}</div>
             <div className="small muted ellipsis">{item.detail}</div>
           </div>
+          {item.replan && <PlanAgain goal={item.replan} />}
           {item.view !== "overview" && <button className="btn sm" onClick={() => go(item.view)}>Open</button>}
         </div>
       ))}
     </Card>
   );
 }
+
+function PlanAgain({ goal }: { goal: string }) {
+  const [busy, run] = useAction();
+  return (
+    <button className="btn sm" disabled={busy} title="Plan what is left of this goal again; what was merged stays"
+            onClick={() => run(() => api.replan(goal), "Goal queued to plan what is left of it again")}>
+      <RotateCcw size={13} /> Plan again
+    </button>
+  );
+}
+
+const clip = (text: string, n: number) => (text.length > n ? text.slice(0, n - 1) + "…" : text);
 
 // ---- model routing -----------------------------------------------------------------------------------------
 

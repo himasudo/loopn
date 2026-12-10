@@ -315,6 +315,10 @@ CREATE TABLE IF NOT EXISTS goals(
  id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), text TEXT NOT NULL,
  state TEXT NOT NULL, phase_id TEXT REFERENCES phases(id), reason TEXT, created REAL NOT NULL,
  replans INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS goal_needs(
+ goal_id TEXT NOT NULL REFERENCES goals(id), needs TEXT NOT NULL REFERENCES goals(id), source TEXT NOT NULL,
+ why TEXT NOT NULL, removed INTEGER NOT NULL DEFAULT 0, at REAL NOT NULL,
+ PRIMARY KEY(goal_id, needs));
 CREATE TABLE IF NOT EXISTS hidden(
  task_id TEXT PRIMARY KEY REFERENCES tasks(id), tests TEXT NOT NULL, canary TEXT NOT NULL,
  behaviors TEXT NOT NULL, at REAL NOT NULL);
@@ -362,7 +366,7 @@ TESTS_UNUSABLE = "could not write usable acceptance tests"
 # through. Anything else is for the owner: they cancelled it, GitHub refused the merge, someone closed the pull
 # request, CI never reported, the policy changed, or Loopn itself could not go on.
 REPLANNABLE = JUDGED + (CONFLICT, TESTS_UNUSABLE)
-_TABLES = ("projects", "phases", "tasks", "approvals", "attempts", "operations", "verdicts", "goals", "hidden",
+_TABLES = ("projects", "phases", "tasks", "approvals", "attempts", "operations", "verdicts", "goals", "goal_needs", "hidden",
            "agent_health", "agent_runs", "events", "account_limits", "merge_approvals")
 GOAL_LIVE = ("QUEUED", "PLANNED", "NEEDS_OWNER", "RUNNING")
 AUTONOMY_PRINCIPAL = "loopn:autonomy"
@@ -457,10 +461,10 @@ class Store:
             # how many times Loopn planned what was left of a goal by itself (see `replan_goal`)
             self._add_column("goals", "replans", "INTEGER NOT NULL DEFAULT 0")
             if self._add_column("phases", "goal_id", "TEXT REFERENCES goals(id)"):
-                # Plans made before a plan knew its goal: the goal that points at it is its goal. A plan a goal
-                # no longer points at (planned again since) stays without one; it was replaced long ago.
+                # Plans made before a plan knew its goal: the goal that points at it is its goal.
                 self._main.execute("UPDATE phases SET goal_id=(SELECT id FROM goals WHERE goals.phase_id=phases.id) "
                                    "WHERE goal_id IS NULL")
+            self._link_old_plans()
             self._main.execute("DROP INDEX IF EXISTS one_active_attempt_per_project")
             self._main.executescript(INDEXES)
             with self.tx() as cursor:
@@ -468,6 +472,19 @@ class Store:
         except BaseException:
             self.close()
             raise
+
+    def _link_old_plans(self):
+        """Give a plan made before plans knew their goal the goal it was made for, which the event recorded when
+        the goal was planned names. A goal that was planned again had stopped pointing at its earlier plan, which
+        then looked like a plan proposed by hand. Plans proposed by hand have no such event and keep no goal."""
+        try:
+            self._main.execute("""UPDATE phases SET goal_id=(SELECT e.entity_id FROM events e WHERE e.entity='goal'
+                    AND e.action='planned' AND json_extract(e.detail,'$.phase_id')=phases.id LIMIT 1)
+                WHERE goal_id IS NULL AND EXISTS (SELECT 1 FROM events e WHERE e.entity='goal' AND e.action='planned'
+                    AND json_extract(e.detail,'$.phase_id')=phases.id)""")
+        except sqlite3.OperationalError as exc:
+            if "json_extract" not in str(exc) and "locked" not in str(exc):   # an SQLite without JSON, or busy
+                raise
 
     def _add_column(self, table, column, kind):
         """Give a table made by an older Loopn a column it lacks. True when this call added it."""
@@ -704,11 +721,14 @@ class Store:
         approval, and every running one, so each is seen to finish (more than one runs only when the owner took a
         blocked goal up again while another ran). Only when it has none in hand is a queued goal listed, the one
         to plan next: a goal that has merged work and is to be planned again comes first, then the oldest. A
-        blocked goal holds nothing up.
+        queued goal that needs a goal that is not done yet waits (see `add_need`). A blocked goal holds up only
+        the goals that need it.
         """
         rows = self.db.execute("""SELECT g.*, pr.policy, pr.repository, ph.state AS phase_state, ph.manifest AS phase_manifest
             FROM goals g JOIN projects pr ON pr.id=g.project_id LEFT JOIN phases ph ON ph.id=g.phase_id
             WHERE g.state IN ('QUEUED','PLANNED','NEEDS_OWNER','RUNNING')
+              AND NOT (g.state='QUEUED' AND EXISTS (SELECT 1 FROM goal_needs n JOIN goals d ON d.id=n.needs
+                       WHERE n.goal_id=g.id AND n.removed=0 AND d.state!='DONE'))
             ORDER BY g.state='QUEUED', g.phase_id IS NULL, g.created, g.rowid""").fetchall()
         found, busy = [], set()
         for row in rows:
@@ -768,12 +788,14 @@ class Store:
         return "; ".join("task %s: %s" % (task["local_id"], task["reason"]) for task in tasks)
 
     def replan_goal(self, goal_id, why, limit):
-        """Queue a running goal whose plan is stuck to be planned again, from what is left of it. Loopn does this by
-        itself up to `limit` times for one goal; False once it has, and nothing is changed then."""
+        """Queue a goal whose plan is stuck to be planned again, from what is left of it. Loopn does this by itself up
+        to `limit` times for one goal; False once it has, and nothing is changed then. A goal is running when it
+        gets stuck; it is blocked already when it got stuck under an older Loopn, or before the owner raised the
+        limit."""
         with self.tx() as cursor:
             goal = cursor.execute("SELECT state, replans FROM goals WHERE id=?", (goal_id,)).fetchone()
-            if goal is None or goal["state"] != "RUNNING":
-                raise Conflict("only a running goal is planned again by Loopn")
+            if goal is None or goal["state"] not in ("RUNNING", "BLOCKED"):
+                raise Conflict("only a running or blocked goal is planned again by Loopn")
             if goal["replans"] >= limit:
                 return False
             reason = "planning what is left again (%d of %d), because %s" % (goal["replans"] + 1, limit, why)
@@ -781,6 +803,78 @@ class Store:
             self.event(cursor, "goal", goal_id, "state", {"state": "QUEUED", "reason": reason})
             self.event(cursor, "goal", goal_id, "replanning", {"why": why, "replans": goal["replans"] + 1})
             return True
+
+    def blocked_goals(self):
+        """The blocked goals, with their project's policy: Loopn looks at each for one it can plan again."""
+        rows = self.db.execute("""SELECT g.*, pr.policy FROM goals g JOIN projects pr ON pr.id=g.project_id
+            WHERE g.state='BLOCKED' ORDER BY g.created, g.rowid""").fetchall()
+        return [{**dict(row), "policy": json.loads(row["policy"])} for row in rows]
+
+    # ---- goals that build on each other ---------------------------------------------------
+
+    def unfinished_goals(self, goal_id):
+        """The other goals of the goal's project that are not done, oldest first, as [{"id", "text", "state"}]:
+        the planner is asked whether the goal builds on one of them."""
+        return [dict(row) for row in self.db.execute("""SELECT o.id, o.text, o.state FROM goals g JOIN goals o
+            ON o.project_id=g.project_id AND o.id!=g.id WHERE g.id=? AND o.state!='DONE' ORDER BY o.created, o.rowid""",
+            (goal_id,))]
+
+    def needs(self, goal_id):
+        """The goals this goal waits for, as [{"id", "text", "state", "why", "source"}], oldest first."""
+        return [dict(row) for row in self.db.execute("""SELECT d.id, d.text, d.state, n.why, n.source FROM goal_needs n
+            JOIN goals d ON d.id=n.needs WHERE n.goal_id=? AND n.removed=0 ORDER BY d.created, d.rowid""", (goal_id,))]
+
+    def add_need(self, goal_id, needed, by, why, *, source="owner"):
+        """Record that a goal builds on another: it is not planned while that one is not done. `source` is
+        "planner" when the planner said so, and then a need the owner took away is not put back. A need that would
+        make two goals wait for each other is refused. True when it was recorded."""
+        if not isinstance(why, str) or not why.strip():
+            raise ValueError("say why the goal needs the other")
+        with self.tx() as cursor:
+            both = cursor.execute("SELECT id, project_id FROM goals WHERE id IN (?,?)", (goal_id, needed)).fetchall()
+            if goal_id == needed:
+                raise Conflict("a goal cannot wait for itself")
+            if len(both) != 2:
+                raise Conflict("unknown goal")
+            if both[0]["project_id"] != both[1]["project_id"]:
+                raise Conflict("the goals belong to different projects")
+            row = cursor.execute("SELECT removed FROM goal_needs WHERE goal_id=? AND needs=?", (goal_id, needed)).fetchone()
+            if row is not None and (source == "planner" or not row["removed"]):
+                return False
+            if goal_id in self._needed_by(cursor, needed):
+                if source == "planner":
+                    return False
+                raise Conflict("the other goal waits for this one already, so they would wait for each other")
+            cursor.execute("INSERT OR REPLACE INTO goal_needs(goal_id,needs,source,why,removed,at) VALUES(?,?,?,?,0,?)",
+                           (goal_id, needed, source, " ".join(why.split())[:500], self.clock()))
+            self.event(cursor, "goal", goal_id, "needs", {"goal": needed, "by": by, "source": source})
+            return True
+
+    def remove_need(self, goal_id, needed, by):
+        """The goal no longer waits for the other. True when it did."""
+        with self.tx() as cursor:
+            changed = cursor.execute("UPDATE goal_needs SET removed=1 WHERE goal_id=? AND needs=? AND removed=0",
+                                     (goal_id, needed)).rowcount
+            if changed:
+                self.event(cursor, "goal", goal_id, "needs_removed", {"goal": needed, "by": by})
+            return bool(changed)
+
+    @staticmethod
+    def _needed_by(cursor, goal_id):
+        """Every goal `goal_id` waits for, directly or through others."""
+        found, todo = set(), [goal_id]
+        while todo:
+            for row in cursor.execute("SELECT needs FROM goal_needs WHERE goal_id=? AND removed=0", (todo.pop(),)):
+                if row["needs"] not in found:
+                    found.add(row["needs"])
+                    todo.append(row["needs"])
+        return found
+
+    def wait_for(self, goal_id, why):
+        """A queued goal found to need a goal that is not done: it is not planned now, and says why."""
+        with self.tx() as cursor:
+            cursor.execute("UPDATE goals SET reason=? WHERE id=? AND state='QUEUED'", (why, goal_id))
+            self.event(cursor, "goal", goal_id, "waiting", {"why": why})
 
     def goal_history(self, goal_id):
         """What became of the tasks of a goal that is planned again: every merged task of its earlier plans, and

@@ -295,6 +295,12 @@ class Pipeline:
         the planner run, which has no external effect.
         """
         store, changed = self.store, False
+        for goal in store.blocked_goals():
+            # A goal that got stuck under an older Loopn, or before the owner raised the limit, is planned again as
+            # one that gets stuck now would be. It takes its turn in the queue like any other.
+            why = store.replannable(goal["id"])
+            if why and store.replan_goal(goal["id"], why, autonomy_settings(goal["policy"])["max_replans"]):
+                changed = True
         for goal in store.live_goals():
             state, policy = goal["state"], goal["policy"]
             if state == "QUEUED":
@@ -351,14 +357,22 @@ class Pipeline:
         shutil.rmtree(work, ignore_errors=True)
         work.parent.mkdir(parents=True, exist_ok=True)
         # A goal planned again is planned from what is left of it: the planner is told what became of its tasks.
+        # It is also shown the project's other unfinished goals, and says whether this goal builds on one of them.
+        told = {}
         history = history_text(store.goal_history(goal["id"])) if goal["phase_id"] else ""
+        if history:
+            told["history"] = history
+        others = store.unfinished_goals(goal["id"])
+        if others:
+            told["others"] = others
         try:
             repo.export(repo.fetch(policy["remote"], policy["base"]), work)
             try:
                 with live.tee(self.live_file("plan", goal["id"]), "planner"):
-                    manifest = (self.planner.plan(goal["text"], work, policy=policy, history=history) if history
-                                else self.planner.plan(goal["text"], work, policy=policy))
+                    manifest = dict(self.planner.plan(goal["text"], work, policy=policy, **told))
                 crash_point("after_plan")
+                if self._needs(goal, manifest.pop("needs", None), others):
+                    return True             # planned after the goal it builds on; this plan is not kept
                 store.plan_goal(goal["id"], manifest)
             except AgentsUnavailable:
                 return False
@@ -369,6 +383,27 @@ class Pipeline:
         finally:
             shutil.rmtree(work, ignore_errors=True)
         return True
+
+    def _needs(self, goal, needs, others):
+        """Record the goals the planner said this goal builds on. True when one of them is not done yet: the goal then
+        waits for it, and is planned once it is done, on the code that has what that goal adds."""
+        if not isinstance(needs, list) or not others:
+            return False
+        waiting = []
+        for need in needs:
+            if not isinstance(need, dict) or not isinstance(need.get("goal"), str) or not str(need.get("why", "")).strip():
+                continue
+            ref = need["goal"].strip().lower()
+            found = [other for other in others if len(ref) >= 4 and other["id"].startswith(ref)]
+            if len(found) != 1:
+                continue                    # not one of the goals it was shown
+            self.store.add_need(goal["id"], found[0]["id"], "planner", str(need["why"]), source="planner")
+        for need in self.store.needs(goal["id"]):
+            if need["state"] != "DONE":
+                waiting.append("goal %s (%s): %s" % (need["id"][:8], need["state"].lower().replace("_", " "), need["why"]))
+        if waiting:
+            self.store.wait_for(goal["id"], "waiting for " + "; ".join(waiting))
+        return bool(waiting)
 
     def _ensure_tests(self, ctx, repo, base, attempt_id, implementer=None):
         """Write the task's acceptance tests once, before its first attempt does any work.

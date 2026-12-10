@@ -16,10 +16,12 @@ class MockPlanner:
         self.plans = plans
         self.calls = []
         self.histories = []     # what each call was told of the goal's earlier plan; None when there was none
+        self.others = []        # the other unfinished goals each call was shown; None when there were none
 
-    def plan(self, goal, workspace, policy=None, history=None):
+    def plan(self, goal, workspace, policy=None, history=None, others=None):
         self.calls.append(goal)
         self.histories.append(history)
+        self.others.append(others)
         if goal not in self.plans:
             raise ValueError("no plan scripted for this goal")
         plan = self.plans[goal]
@@ -29,7 +31,7 @@ class MockPlanner:
 
 
 MANIFEST_SCHEMA = {
-    "type": "object", "required": ["tasks", "scope", "limits"], "additionalProperties": False,
+    "type": "object", "required": ["tasks", "scope", "limits", "needs"], "additionalProperties": False,
     "properties": {
         "tasks": {"type": "array", "minItems": 1, "items": {
             "type": "object", "required": ["id", "kind", "depends_on", "acceptance"], "additionalProperties": False,
@@ -40,8 +42,13 @@ MANIFEST_SCHEMA = {
                   "properties": {"paths": {"type": "array", "minItems": 1, "items": {"type": "string"}}}},
         "limits": {"type": "object", "required": ["max_attempts", "runtime_seconds"], "additionalProperties": False,
                    "properties": {"max_attempts": {"type": "integer"}, "runtime_seconds": {"type": "integer"}}},
+        "needs": {"type": "array", "items": {
+            "type": "object", "required": ["goal", "why"], "additionalProperties": False,
+            "properties": {"goal": {"type": "string"}, "why": {"type": "string"}}}},
     },
 }
+# The planner's answer: a manifest, and in "needs" the other goals it builds on, which the pipeline takes off
+# before the manifest is checked (see Pipeline._needs).
 
 PLAN_PROMPT = """You are planning work in the repository in the current directory. Read it, then split the
 goal below into the smallest set of tasks that can each be done and tested on their own.
@@ -60,8 +67,26 @@ Constraints:
 - "scope.paths" lists glob patterns the tasks may change, chosen from: {paths}.
   Never include tests or CI configuration: {protected}.
 - "limits": max_attempts at most {max_attempts}; runtime_seconds between 60 and 3600.
+- "needs": [] unless other unfinished goals are listed below and this goal builds on one of them.
 - Do not change any file. Answer with the plan only.
-{history}"""
+{history}{others}"""
+
+OTHERS = """
+Other goals of this project are not done yet:
+{goals}
+If this goal builds on what one of them adds (it uses a feature, file or interface that goal creates, so it
+cannot be done well before that goal is), list that goal in "needs" by its id, with why in one sentence.
+Loopn then plans this goal after that one is done, on the code that has it, and does not keep this plan. Only a
+real need counts: two goals that merely touch the same files do not need each other.
+"""
+
+
+def others_text(goals):
+    """What the planner is told of the project's other unfinished goals (see Store.unfinished_goals)."""
+    if not goals:
+        return ""
+    return OTHERS.format(goals="\n".join("- %s (%s): %s" % (goal["id"][:8], goal["state"].lower().replace("_", " "),
+                                                             _clip(goal["text"], 300)) for goal in goals))
 
 HISTORY = """
 This goal was planned before, and that plan did not finish. What became of its tasks:
@@ -104,11 +129,11 @@ class AgentPlanner:
         self.adapter, self.timeout = adapter, timeout
         self.name = adapter.name
 
-    def plan(self, goal, workspace, policy=None, history=None):
+    def plan(self, goal, workspace, policy=None, history=None, others=None):
         limits = policy["autonomy"]
         prompt = PLAN_PROMPT.format(goal=goal, max_tasks=limits["max_tasks"], paths=", ".join(limits["paths"]),
                                     protected=", ".join(policy["protected"]), max_attempts=limits["max_attempts"],
-                                    history=history or "")
+                                    history=history or "", others=others_text(others))
         try:
             return self.adapter.structured(workspace, prompt, MANIFEST_SCHEMA, timeout=self.timeout, writable=False)
         except ValueError as exc:

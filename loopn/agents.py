@@ -273,9 +273,9 @@ class FleetPlanner:
     def wait(self):
         return self.fleet.wait(self.fleet.planners)
 
-    def plan(self, goal, workspace, policy=None, history=None):
+    def plan(self, goal, workspace, policy=None, history=None, others=None):
         return self.fleet.call("plan", self.fleet.planners, lambda adapter: AgentPlanner(adapter, self.fleet.timeout),
-                               "plan", goal, workspace, policy=policy, history=history)
+                               "plan", goal, workspace, policy=policy, history=history, others=others)
 
 
 class FleetTester:

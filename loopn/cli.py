@@ -480,6 +480,30 @@ def cmd_goal_add(store, config, args):
     print(store.add_goal(_project_id(store, config), args.text))
 
 
+def _one_goal(store, prefix):
+    found = [goal for goal in store.read("goals") if goal["id"].startswith(prefix.lower())]
+    if len(found) != 1:
+        raise SystemExit("no goal with id %s" % prefix if not found else "%d goals start with %s; give more of the id" % (
+            len(found), prefix))
+    return found[0]
+
+
+def cmd_goal_after(store, config, args):
+    goal, other = _one_goal(store, args.goal), _one_goal(store, args.other)
+    try:
+        if args.remove:
+            changed = store.remove_need(goal["id"], other["id"], _user())
+        else:
+            changed = store.add_need(goal["id"], other["id"], _user(), args.why or "the owner said so")
+    except Conflict as exc:
+        raise SystemExit("error: %s" % exc) from None
+    if args.remove:
+        print("goal %s %s for goal %s" % (goal["id"][:8], "no longer waits" if changed else "was not waiting", other["id"][:8]))
+    else:
+        print("goal %s %s for goal %s: %s" % (goal["id"][:8], "now waits" if changed else "already waits",
+                                              other["id"][:8], _line(other["text"], 60)))
+
+
 def cmd_goal_retry(store, config, args):
     blocked = [goal for goal in store.read("goals") if goal["state"] == "BLOCKED"]
     if args.goal:
@@ -556,6 +580,10 @@ def cmd_status(store, config, args):
     for goal in store.read("goals"):
         reason = _line(goal["reason"], 200)
         print("goal  %-12s %s  %s%s" % (goal["state"], goal["id"][:8], goal["text"][:60], "  [%s]" % reason if reason else ""))
+        if goal["state"] != "DONE":
+            for need in store.needs(goal["id"]):
+                print("      after goal %s (%s): %s" % (need["id"][:8], need["state"].lower().replace("_", " "),
+                                                     _line(need["why"], 120)))
     for phase in store.read("phases"):
         if phase["state"] == "AWAITING_APPROVAL":
             print("plan  awaiting your approval: loopn approve %s %s" % (phase["id"], phase["hash"]))
@@ -1040,6 +1068,12 @@ def main(argv=None):
     goal_retry = goal.add_parser("retry", help="plan what is left of a blocked goal again; what was merged stays")
     goal_retry.add_argument("goal", nargs="?", help="the goal's id or the start of it (default: the newest blocked goal)")
     goal_retry.set_defaults(func=cmd_goal_retry)
+    goal_after = goal.add_parser("after", help="plan a goal only after another is done, because it builds on it")
+    goal_after.add_argument("goal", help="the goal that waits: its id or the start of it")
+    goal_after.add_argument("other", help="the goal it waits for")
+    goal_after.add_argument("--why", help="why it builds on the other (shown on the dashboard)")
+    goal_after.add_argument("--remove", action="store_true", help="stop waiting for the other goal")
+    goal_after.set_defaults(func=cmd_goal_after)
     propose = sub.add_parser("propose", help="propose a phase manifest (JSON) for approval")
     propose.add_argument("manifest")
     propose.set_defaults(func=cmd_propose)
