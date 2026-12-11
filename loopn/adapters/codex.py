@@ -21,7 +21,7 @@ import tempfile
 from .. import limits
 from ..sandbox import HOME
 from .base import (ADAPTER_UNAVAILABLE, AUTH_EXPIRED, CRASHED, FAILED, OK, QUOTA_EXHAUSTED, TIMEOUT,
-                   AdapterUnavailable, Result)
+                   AdapterUnavailable, Result, missing_cli)
 from .claude import check_effort, task_prompt
 
 _QUOTA = re.compile(r"usage[ _]limit|rate[ _]limit|quota|out of (credits|usage)|limit reached|credit balance|"
@@ -186,7 +186,8 @@ class CodexAdapter:
                 shutil.rmtree(scratch, ignore_errors=True)
 
     def run(self, workspace, *, task_id, attempt, prompt, timeout, feedback=None):
-        return classify(*self.ask(workspace, task_prompt(prompt, feedback), timeout=timeout))
+        code, output = self.ask(workspace, task_prompt(prompt, feedback), timeout=timeout)
+        return missing_cli(code, output) or classify(code, output)
 
     def structured(self, workspace, prompt, schema, *, timeout, writable=True):
         """One run that must answer with an object matching `schema` (planner and tester use this).
@@ -194,7 +195,7 @@ class CodexAdapter:
         Raises AdapterUnavailable when the CLI is out of quota or logged out, ValueError for any other failure.
         """
         code, output = self.ask(workspace, prompt, timeout=timeout, writable=writable, schema=schema)
-        outcome = classify(code, output)
+        outcome = missing_cli(code, output) or classify(code, output)
         if outcome.status in ADAPTER_UNAVAILABLE:
             raise AdapterUnavailable(outcome.status, outcome.detail)
         if outcome.status != OK:

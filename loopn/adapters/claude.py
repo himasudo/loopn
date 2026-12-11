@@ -15,8 +15,8 @@ import time
 
 from .. import limits
 from ..sandbox import HOME
-from .base import (ADAPTER_UNAVAILABLE, AUTH_EXPIRED, CRASHED, FAILED, OK, QUOTA_EXHAUSTED, TIMEOUT,
-                   AdapterUnavailable, Result)
+from .base import (ADAPTER_UNAVAILABLE, AUTH_EXPIRED, CRASHED, FAILED, NOT_INSTALLED, OK, QUOTA_EXHAUSTED, TIMEOUT,
+                   AdapterUnavailable, NotInstalled, Result, missing_cli)
 
 _QUOTA = re.compile(r"usage limit|rate limit|quota|out of (credits|usage)|limit reached|credit balance|"
                     r"\b429\b|overloaded", re.I)
@@ -111,16 +111,26 @@ def classify(code, output):
 class ClaudeAdapter:
     name = "claude"
 
-    def __init__(self, runner, *, binary, config_dir, model=None, effort=None, stream=True, allow_unsandboxed=False):
+    def __init__(self, runner, *, binary=None, config_dir, model=None, effort=None, stream=True, allow_unsandboxed=False):
         if not runner.isolated and not allow_unsandboxed:
             raise ValueError("the Claude Code adapter only runs inside the sandbox")
         self.runner = runner
-        self.binary = Path(binary).expanduser().resolve()
+        self.configured = binary         # the path the settings name, if any; it is looked for again on every run
         self.config_dir = Path(config_dir).expanduser().resolve()
         self.model = model
         self.effort = check_effort(effort)
         self.stream = stream             # stream-json lets the live view follow the run; the result line is the same
         self.on_limits = None            # called with each reading of the login's limits a run reports (limits.py)
+
+    @property
+    def binary(self):
+        """The CLI, found again each time (see logins.find_binary). Raises NotInstalled when there is none."""
+        from ..logins import find_binary            # logins imports the adapters
+        found = find_binary("claude", self.configured)
+        if found is None:
+            raise NotInstalled("Claude Code was not found: not at %s, not on PATH, not in ~/.local/bin, and not "
+                               "unpacked by the Claude desktop app" % (self.configured or "a path in the settings"))
+        return found.resolve()
 
     def ask(self, workspace, prompt, *, timeout, writable=True, schema=None):
         """One non-interactive CLI run. Returns (exit_code, output)."""
@@ -157,17 +167,24 @@ class ClaudeAdapter:
             pass
 
     def run(self, workspace, *, task_id, attempt, prompt, timeout, feedback=None):
-        return classify(*self.ask(workspace, task_prompt(prompt, feedback), timeout=timeout))
+        try:
+            code, output = self.ask(workspace, task_prompt(prompt, feedback), timeout=timeout)
+        except NotInstalled as exc:
+            return Result(NOT_INSTALLED, str(exc))
+        return missing_cli(code, output) or classify(code, output)
 
     def structured(self, workspace, prompt, schema, *, timeout, writable=True):
         """One run that must answer with an object matching `schema` (planner and tester use this).
 
         Raises AdapterUnavailable when the CLI is out of quota or logged out, ValueError for any other failure.
         """
-        code, output = self.ask(workspace, prompt, timeout=timeout, writable=writable, schema=schema)
+        try:
+            code, output = self.ask(workspace, prompt, timeout=timeout, writable=writable, schema=schema)
+        except NotInstalled as exc:
+            raise AdapterUnavailable(NOT_INSTALLED, str(exc)) from None
         result = parse_result(output)
         if code != 0 or result is None or result.get("is_error"):
-            outcome = classify(code, output)
+            outcome = missing_cli(code, output) or classify(code, output)
             if outcome.status in ADAPTER_UNAVAILABLE:
                 raise AdapterUnavailable(outcome.status, outcome.detail)
             raise ValueError("run failed: " + output.strip()[-200:])

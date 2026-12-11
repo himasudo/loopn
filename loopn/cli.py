@@ -141,7 +141,7 @@ def build_adapter(name, table, config, runner):
         script = json.loads((config["base_dir"] / table.get("script", "mock.json")).read_text())
         return MockAdapter(script)
     if kind == "claude":
-        return ClaudeAdapter(runner, binary=table.get("binary", "~/.local/bin/claude"),
+        return ClaudeAdapter(runner, binary=table.get("binary"),        # looked for again on every run
                              config_dir=table.get("config_dir", "~/.claude"), model=table.get("model"),
                              effort=table.get("effort"), stream=table.get("stream", True))
     if kind == "codex":

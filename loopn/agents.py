@@ -24,11 +24,13 @@ from collections import Counter
 import math
 
 from . import limits
-from .adapters.base import AUTH_EXPIRED, QUOTA_EXHAUSTED, AdapterUnavailable
+from .adapters.base import AUTH_EXPIRED, NOT_INSTALLED, QUOTA_EXHAUSTED, AdapterUnavailable
 from .planner import AgentPlanner
 from .tester import AgentTester
 
-COOLDOWNS = {QUOTA_EXHAUSTED: 1800, AUTH_EXPIRED: 900}
+# Seconds an agent is set aside for, unless its login says when it is back. A CLI that cannot be found is looked
+# for again after the shortest time: it may be an update that is halfway done.
+COOLDOWNS = {QUOTA_EXHAUSTED: 1800, AUTH_EXPIRED: 900, NOT_INSTALLED: 300}
 JOBS = {"plan": "plan", "write tests": "test", "implement": "implement"}
 STRATEGIES = ("order", "outcomes")
 MIN_JUDGED = 3          # judged attempts an agent needs before its record is trusted over trying it
@@ -160,6 +162,32 @@ class Fleet:
         """{agent: {status, until, reason, agent}} for every agent that cannot be used now, its account's included."""
         return shared_down(self.store.agents_down(), self.accounts)
 
+    # ---- spreading work over the accounts ------------------------------------------------
+
+    # How much of its tightest window an account has used, in the bands work is spread by. An account with less
+    # used goes first, so work is spread over the subscriptions instead of one being used up before the next is
+    # touched; the configured order decides within a band. An account with no reading is put in the middle band.
+    BANDS = (50, 80)
+
+    def band(self, name):
+        """0, 1 or 2: the band of how much the agent's account has used of its tightest window (see BANDS)."""
+        reading = self._readings.get(self.accounts.get(name, name))
+        used = [w.get("used") for w in (reading or {}).get("windows", []) if isinstance(w, dict)]
+        used = [u for u in used if isinstance(u, (int, float))]
+        if not used:
+            return 1
+        return sum(max(used) >= limit for limit in self.BANDS)
+
+    def by_room(self, names):
+        """`names` with the agents whose accounts have the most quota left first (see BANDS)."""
+        try:
+            self._readings = self.store.limits()
+        except Exception:                      # a reading that cannot be had never stops the work
+            self._readings = {}
+        return sorted(names, key=self.band)    # stable: within a band, the configured order
+
+    _readings = {}
+
     def _usable(self, names):
         down = self.down()
         return [name for name in names if name not in down]
@@ -186,12 +214,17 @@ class Fleet:
         usable = self._usable(self.order)
         if not usable:
             raise self._none("implement", self.order)
+        usable = self.by_room(usable)
         if self.strategy == "outcomes":
             return self._by_outcomes(usable, ctx)
         if self.repair == "other" and len(self.order) > 1:
             tried = Counter(self.store.task_adapters(ctx["task_id"]))
-            usable.sort(key=lambda name: tried[name])           # stable: ties keep the configured order
-        return usable[0]
+            usable.sort(key=lambda name: tried[name])           # stable: ties keep the order above
+        best = Choice(usable[0])
+        first = next(name for name in self.order if name in usable)
+        if best != first and self.band(best) < self.band(first):
+            best.why = "most quota left (%s has used more of its limits)" % first
+        return best
 
     def _by_outcomes(self, usable, ctx):
         """Pick among the usable agents by what became of their earlier attempts.
@@ -226,6 +259,8 @@ class Fleet:
                 best.why = "still being tried out"
             elif a[1] == 1 and a[2] != b[2]:
                 best.why = "best record"
+            elif self.band(best) < self.band(ranked[1]):
+                best.why = "most quota left"
             else:
                 best.why = "first in the configured order"
         best.why = "outcomes: %s, %d of %d judged attempts merged; %s" % (
@@ -274,8 +309,26 @@ class FleetPlanner:
         return self.fleet.wait(self.fleet.planners)
 
     def plan(self, goal, workspace, policy=None, history=None, others=None):
-        return self.fleet.call("plan", self.fleet.planners, lambda adapter: AgentPlanner(adapter, self.fleet.timeout),
-                               "plan", goal, workspace, policy=policy, history=history, others=others)
+        """The plan of the first planner that gives a usable answer. One whose run fails, or whose answer is not a
+        plan, is followed by the next, and the goal is given up only when each has failed; the error then says what
+        each said."""
+        failed, names = [], self.fleet.by_room(self.fleet.planners)
+        while names:
+            used = []
+
+            def build(adapter):
+                used.append(adapter)
+                return AgentPlanner(adapter, self.fleet.timeout)
+            try:
+                return self.fleet.call("plan", names, build, "plan", goal, workspace, policy=policy, history=history,
+                                       others=others)
+            except ValueError as exc:
+                name = next((n for n, a in self.fleet.adapters.items() if used and a is used[-1]), None)
+                failed.append("%s: %s" % (name or "a planner", exc))
+                if name not in names:
+                    break
+                names = names[names.index(name) + 1:]
+        raise ValueError("; ".join(failed) or "no planner could plan")
 
 
 class FleetTester:
@@ -294,8 +347,9 @@ class FleetTester:
         """The tests from the first usable tester. Agents in `tried` (whose answers were refused) go after the
         others, and `avoid` (the task's implementer) after all of them. The answer, or the ValueError for an
         unusable one, names the agent in `agent`."""
-        names = [name for name in self.fleet.testers if name not in tried]
-        names += [name for name in tried if name in self.fleet.testers]
+        testers = self.fleet.by_room(self.fleet.testers)
+        names = [name for name in testers if name not in tried]
+        names += [name for name in tried if name in testers]
         if avoid in names and self.fleet.independent_tests:
             names = [name for name in names if name != avoid] + [avoid]
         used = []

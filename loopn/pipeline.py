@@ -296,8 +296,11 @@ class Pipeline:
         """
         store, changed = self.store, False
         for goal in store.blocked_goals():
-            # A goal that got stuck under an older Loopn, or before the owner raised the limit, is planned again as
-            # one that gets stuck now would be. It takes its turn in the queue like any other.
+            # A goal that got stuck on its tasks under an older Loopn, or before the owner raised the limit, is planned
+            # again as one that gets stuck now would be, in its turn. One blocked for anything else, such as a planner
+            # that could not plan it, is not: planning it again would fail the same way and use up its re-plans.
+            if not (goal["reason"] or "").startswith("task "):
+                continue
             why = store.replannable(goal["id"])
             if why and store.replan_goal(goal["id"], why, autonomy_settings(goal["policy"])["max_replans"]):
                 changed = True
