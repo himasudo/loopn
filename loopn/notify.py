@@ -157,10 +157,14 @@ class Notifier:
         if entity == "agent" and action == "unavailable":
             account = self.accounts.get(ident, ident)
             status = detail.get("status")
-            kind = {"auth_expired": "login", "quota_exhausted": "limit"}.get(status)
+            kind = {"auth_expired": "login", "not_installed": "login", "quota_exhausted": "limit"}.get(status)
             if kind is None or self.clock() - self.recent.get((kind, account), -SAME) < SAME:
                 return []
             self.recent[(kind, account)] = self.clock()
+            if status == "not_installed":
+                return [("login", "%s: its CLI was not found" % account,
+                         "Loopn looks for it again every few minutes, the desktop app's newest copy included; work "
+                         "goes to the other agents meanwhile")]
             if kind == "login":
                 return [("login", "%s needs you to sign in again" % account,
                          "Its login expired; work goes to the other agents until you sign in again from the "

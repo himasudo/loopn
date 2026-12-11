@@ -231,7 +231,7 @@ Claude Code and Codex are both supported, and a project can use both. Each agent
 
 ```toml
 [agents.claude]
-binary = "~/.local/bin/claude"
+# binary = "/path/to/claude"   # optional; see Finding the CLIs below
 config_dir = "~/.claude"
 
 [agents.codex]
@@ -258,6 +258,8 @@ agents = ["codex", "claude"]
 | Situation | What Loopn does |
 | --- | --- |
 | An agent reports that it is out of quota, or that its login expired | The agent is marked unavailable for a cooldown (30 minutes for quota, 15 for login). The mark is stored, so a restart keeps it. |
+| An agent's CLI cannot be found | The same, for 5 minutes, after which it is looked for again (see Finding the CLIs). |
+| A planner's run fails or its answer is not a plan | The next planner in `[planner] agents` is asked. The goal is blocked only when every planner failed, and its reason says what each said. |
 | That happens in the middle of an attempt | In one transaction the attempt goes back to routing with a clean workspace. The agent's partial work is discarded, no attempt is used up, nothing is blocked, and the next available agent takes it. |
 | Every agent that can do the job is unavailable | The attempt, or the goal if the planner is the one missing, waits. Nobody is asked again until the first cooldown ends; then that agent is tried once more. `loopn status` says who is back when. |
 | An attempt was rejected | The next attempt goes to the agent that has failed this task fewer times, so a second model gets the repair. |
@@ -276,9 +278,17 @@ The record is counted over every task in this home alike, so it does not know th
 
 `loopn agents` runs each agent's `--version` inside the sandbox, and asks it whether it has a login (`claude auth status`, `codex login status`), with no model call, and lists the cooldowns. Install Codex however you like (`npm install -g @openai/codex` or its native release) and sign in once with `codex login`; the sandbox mounts only `~/.codex` for it. Install Claude Code with its own installer and sign in once: run `claude` and type `/login`. The Claude desktop app keeps its login to itself, so a CLI that only the desktop app has used has none, and `loopn doctor` says so.
 
-Limits, stated on purpose: a cooldown is a fixed length, not the reset time the provider names. Quota and login errors are recognized from the CLIs' output, so an error in words Loopn does not know is counted as a failed attempt, not as an unavailable agent. The Codex adapter has been run against a stand-in CLI and a captured failure of the real one, not yet with a signed-in Codex.
+Limits, stated on purpose: a cooldown is a fixed length, unless a reading of the login's limits names the reset time (see Subscriptions and model tiers). Quota and login errors are recognized from the CLIs' output, so an error in words Loopn does not know is counted as a failed attempt, not as an unavailable agent. The Codex adapter has been run against a stand-in CLI and a captured failure of the real one, not yet with a signed-in Codex.
 
-`tests/test_agents.py`, `tests/test_codex.py`.
+### Finding the CLIs
+
+An agent's CLI is looked for on every run, not once: the path in its `binary` setting if it is still there, else the one on PATH, else `~/.local/bin`, and for Claude Code, last, the newest copy the Claude desktop app has unpacked under `~/.config/Claude/claude-code/<version>/`. When the desktop app updates and removes the copy it had, the next run finds the new one by itself; no setting changes and nothing restarts. So `binary` is best left out, or pointed at a path that stays the same, such as the one `claude install stable` makes. A CLI that is found nowhere, or that the sandbox reports gone mid-run, makes the agent unavailable as above, and the work goes to the next agent; the dashboard's Agents page says "CLI not found".
+
+### Spreading work over the subscriptions
+
+Before the lists above are used, the agents are put in order of how much quota their accounts have left, from the latest reading of each login's limits (see Subscriptions and model tiers): those whose tightest window is under 50% used first, then those under 80% and those with no reading, then the rest. Within each band the configured order decides. So work moves to another subscription before one is used up, instead of the first in the list being drained and only then the next. It applies to implementing, planning and test writing alike; for tests, an agent whose answer was refused, and the implementer, still go last. An attempt that went to an agent for this reason says so (`most quota left (claude-work has used more of its limits)`).
+
+`tests/test_agents.py`, `tests/test_codex.py`, `tests/test_agent_lookup.py`.
 
 ## Subscriptions and model tiers
 

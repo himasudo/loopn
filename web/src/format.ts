@@ -64,7 +64,7 @@ export const TASK: Record<string, [string, Tone]> = {
   BLOCKED: ["Blocked", "bad"], CANCELLED: ["Cancelled", "neutral"],
 };
 export const HEALTH: Record<string, [string, Tone]> = {
-  ready: ["Ready", "ok"], quota_exhausted: ["Out of quota", "warn"], auth_expired: ["Login expired", "bad"],
+  ready: ["Ready", "ok"], quota_exhausted: ["Out of quota", "warn"], auth_expired: ["Login expired", "bad"], not_installed: ["CLI not found", "bad"],
 };
 export const ROLE: Record<string, string> = { plan: "Plan", implement: "Implement", test: "Test" };
 

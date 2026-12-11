@@ -44,14 +44,31 @@ def logins_root():
     return Path(os.environ.get("XDG_DATA_HOME") or "~/.local/share").expanduser() / "loopn" / "logins"
 
 
+# Where the Claude desktop app unpacks the Claude Code it ships, one folder per version: <version>/<build>/claude.
+DESKTOP_CLAUDE = ("~/.config/Claude/claude-code", "~/Library/Application Support/Claude/claude-code")
+
+
+def _version(path):
+    return tuple(int(part) if part.isdigit() else 0 for part in path.parent.parent.name.split("."))
+
+
+def desktop_claude():
+    """The newest Claude Code the desktop app has unpacked, or None. The app replaces it when it updates."""
+    found = [path for root in DESKTOP_CLAUDE for path in Path(root).expanduser().glob("*/*/claude")
+             if path.is_file() and os.access(path, os.X_OK)]
+    return max(found, key=_version) if found else None
+
+
 def find_binary(kind, configured=None):
-    """The CLI to sign in with: the one an agent names, else the one on PATH, else the usual place. None if none."""
+    """The agent's CLI, looked for each time it is needed, so that one that moves (an update) is found again: the
+    one the agent's settings name, if it is still there; else the one on PATH; else the usual place; else, for
+    Claude, the newest one the desktop app has unpacked. None if there is none."""
     for candidate in (configured, shutil.which(kind), DEFAULT_BINARIES[kind]):
         if candidate:
             path = Path(candidate).expanduser()
             if path.is_file() and os.access(path, os.X_OK):
                 return path
-    return None
+    return desktop_claude() if kind == "claude" else None
 
 
 _PASS = re.compile(r"(HOME|PATH|USER|LOGNAME|SHELL|LANG|LANGUAGE|LC_[A-Z]+|TZ|TMPDIR|XDG_[A-Z_]+|SSL_CERT_(FILE|DIR)|"
